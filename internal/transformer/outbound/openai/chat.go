@@ -104,7 +104,7 @@ func SanitizeRequestForOpenAICompat(request *model.InternalLLMRequest, baseURL s
 		return nil
 	}
 
-	effort, err := normalizeOpenAICompatReasoningIntent("", request.ReasoningEffort, request.ReasoningBudget)
+	effort, err := normalizeOpenAICompatReasoningIntent(request.Model, request.ReasoningEffort, request.ReasoningBudget)
 	if err != nil {
 		return fmt.Errorf("resolve OpenAI-compatible reasoning control: %w", err)
 	}

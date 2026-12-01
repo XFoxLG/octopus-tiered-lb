@@ -74,7 +74,10 @@ func (o *Outbound) TransformRequest(ctx context.Context, request *model.Internal
 	}
 
 	// Build the Responses API request from the internal format.
-	responsesReq := openai.ConvertToResponsesRequest(request)
+	responsesReq, err := openai.ConvertToResponsesRequest(request)
+	if err != nil {
+		return nil, fmt.Errorf("codex: resolve Responses request: %w", err)
+	}
 
 	// Codex-specific adjustments (matching Codex CLI behavior):
 	// store must be false; rm max_output_tokens and temperature.

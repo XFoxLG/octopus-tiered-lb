@@ -33,7 +33,10 @@ func (o *ResponseOutbound) TransformRequest(ctx context.Context, request *model.
 	}
 
 	// Convert to Responses API request format
-	openaiReq := openai.ConvertToResponsesRequest(request)
+	openaiReq, err := openai.ConvertToResponsesRequest(request)
+	if err != nil {
+		return nil, fmt.Errorf("resolve Responses request: %w", err)
+	}
 	openaiReq.Metadata = nil // volcengine not supported
 	if _, ok := supportedReasoningEffortModel[request.Model]; !ok {
 		openaiReq.Reasoning = nil

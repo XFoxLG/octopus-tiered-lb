@@ -34,7 +34,10 @@ func (o *ResponseOutbound) TransformRequest(ctx context.Context, request *model.
 	}
 
 	// Convert to Responses API request format
-	responsesReq := ConvertToResponsesRequest(request)
+	responsesReq, err := ConvertToResponsesRequest(request)
+	if err != nil {
+		return nil, fmt.Errorf("resolve Responses request: %w", err)
+	}
 
 	body, err := transformer.Marshal(responsesReq)
 	if err != nil {
@@ -476,10 +479,13 @@ type ResponsesStreamEvent struct {
 
 // Conversion functions
 
-func ConvertToResponsesRequest(req *model.InternalLLMRequest) *ResponsesRequest {
-	reasoningEffort, err := normalizeOpenAICompatReasoningIntent("", req.ReasoningEffort, req.ReasoningBudget)
+func ConvertToResponsesRequest(req *model.InternalLLMRequest) (*ResponsesRequest, error) {
+	if req == nil {
+		return nil, fmt.Errorf("request is nil")
+	}
+	reasoningEffort, err := normalizeOpenAICompatReasoningIntent(req.Model, req.ReasoningEffort, req.ReasoningBudget)
 	if err != nil {
-		reasoningEffort = ""
+		return nil, fmt.Errorf("resolve reasoning effort: %w", err)
 	}
 	if reasoningEffort == "none" {
 		reasoningEffort = ""
@@ -538,7 +544,7 @@ func ConvertToResponsesRequest(req *model.InternalLLMRequest) *ResponsesRequest 
 		}
 	}
 
-	return result
+	return result, nil
 }
 
 func convertInstructionsFromMessages(msgs []model.Message) string {

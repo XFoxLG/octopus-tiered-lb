@@ -1490,7 +1490,7 @@ func TestChatOutboundTransformRequest_PreservesOpenAIXHighReasoningEffort(t *tes
 	}
 }
 
-func TestChatOutboundTransformRequest_PreservesOpenAICompatibleEffortForGeminiModelAlias(t *testing.T) {
+func TestChatOutboundTransformRequest_MapsGeminiThinkingEffortForOpenAICompatibleEndpoint(t *testing.T) {
 	outbound := &ChatOutbound{}
 	tests := []struct {
 		model  string
@@ -1498,9 +1498,9 @@ func TestChatOutboundTransformRequest_PreservesOpenAICompatibleEffortForGeminiMo
 		want   string
 	}{
 		{model: "gemini-4-hydrogen", effort: "xhigh", want: "xhigh"},
-		{model: "gemini-4-neon", effort: "max", want: "max"},
-		{model: "gemini-4-carbon", effort: "xhigh", want: "xhigh"},
-		{model: "gemini-3.8-flash", effort: "minimal", want: "minimal"},
+		{model: "gemini-4-neon", effort: "max", want: "xhigh"},
+		{model: "gemini-4-carbon", effort: "xhigh", want: "high"},
+		{model: "gemini-3.8-flash", effort: "minimal", want: "low"},
 	}
 	for _, tc := range tests {
 		request := &model.InternalLLMRequest{
