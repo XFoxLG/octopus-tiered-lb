@@ -113,8 +113,8 @@ export type CustomHeader = {
 
 export type EndpointProtocol = 'chat' | 'responses' | 'messages' | 'gemini' | 'embeddings' | 'cloudflare' | 'volcengine' | 'codex';
 /** Connection-only protocol: rerank uses an exact endpoint and is not part of LLM probe protocol naming. */
-export type ChannelEndpointProtocol = EndpointProtocol | 'rerank';
-export type ChannelEndpointTransport = 'direct' | 'catie_tasks';
+export type ChannelEndpointProtocol = EndpointProtocol | 'rerank' | 'image_generation' | 'image_edit';
+export type ChannelEndpointTransport = 'direct' | 'catie_tasks' | 'lupi_image_tasks' | 'pipi_image_tasks';
 export type ChannelEndpoint = {
     id: string;
     protocol: ChannelEndpointProtocol;
@@ -125,10 +125,54 @@ export type ChannelEndpoint = {
     forward_mode?: '' | 'convert' | 'passthrough' | 'raw';
     transport?: ChannelEndpointTransport;
     task_api_url?: string;
+    background_replay?: boolean;
     headers?: CustomHeader[];
 };
+export type ChannelEndpointConnectivity = {
+    endpoint_id: string;
+    observed_at: number;
+    elapsed_ms: number;
+    status_code?: number;
+    error_code?: 'timeout' | 'network_error' | 'unsafe_endpoint' | 'request_error';
+};
+export type ChannelEndpointRequestObservation = {
+    endpoint_id: string;
+    protocol?: string;
+    model?: string;
+    attempt: number;
+    started_at?: number;
+    ended_at?: number;
+    http_status?: number;
+    status?: string;
+    terminal_source?: string;
+    error_code?: string;
+    network?: RelayNetworkDiagnostics;
+};
+export type ChannelEndpointDiagnostics = {
+    connectivity: ChannelEndpointConnectivity[];
+    recent_requests: ChannelEndpointRequestObservation[];
+};
+
+export function useChannelConnectionDiagnostics(channelId: number | undefined, enabled = true) {
+    return useQuery({
+        queryKey: ['channel', channelId, 'connection-diagnostics'],
+        queryFn: async ({ signal }) => {
+            if (!channelId) return { connectivity: [], recent_requests: [] } satisfies ChannelEndpointDiagnostics;
+            return apiClient.get<ChannelEndpointDiagnostics>(
+                `/api/v1/channel/${channelId}/connection-diagnostics`,
+                undefined,
+                true,
+                signal,
+            );
+        },
+        enabled: enabled && Boolean(channelId),
+        staleTime: 5_000,
+        refetchInterval: enabled ? 30_000 : false,
+        retry: false,
+    });
+}
 export type ConnectionConfig = {
-    version: 1 | 2;
+    version: 1 | 2 | 3;
     selection: 'same_protocol' | 'configured';
     endpoints: ChannelEndpoint[];
     catalog: { endpoint_id?: string; format: 'manual' | 'openai' | 'anthropic' | 'gemini' | 'cloudflare'; url?: string };

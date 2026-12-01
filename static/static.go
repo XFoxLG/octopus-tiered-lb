@@ -7,7 +7,7 @@ import (
 
 // Include underscore-prefixed export paths such as _next and _not-found.
 //
-//go:embed all:out all:out/**
+//go:embed all:out
 var embeddedFiles embed.FS
 
 // StaticFS is nil in source checkouts until frontend assets are bundled into the binary by the release pipeline.

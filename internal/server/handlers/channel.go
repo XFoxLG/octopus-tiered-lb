@@ -14,11 +14,13 @@ import (
 	"github.com/lingyuins/octopus/internal/op"
 	ch "github.com/lingyuins/octopus/internal/op/channel"
 	grp "github.com/lingyuins/octopus/internal/op/group"
+	"github.com/lingyuins/octopus/internal/op/relaylog"
 	st "github.com/lingyuins/octopus/internal/op/stats"
 	"github.com/lingyuins/octopus/internal/server/auth"
 	"github.com/lingyuins/octopus/internal/server/middleware"
 	"github.com/lingyuins/octopus/internal/server/resp"
 	"github.com/lingyuins/octopus/internal/server/router"
+	"github.com/lingyuins/octopus/internal/store"
 	"github.com/lingyuins/octopus/internal/task"
 	"github.com/lingyuins/octopus/internal/transformer/outbound"
 	"github.com/lingyuins/octopus/internal/utils/log"
@@ -110,6 +112,10 @@ func init() {
 		AddRoute(
 			router.NewRoute("/:id/capabilities", http.MethodGet).
 				Handle(listChannelCapabilities),
+		).
+		AddRoute(
+			router.NewRoute("/:id/connection-diagnostics", http.MethodGet).
+				Handle(getChannelConnectionDiagnostics),
 		).
 		AddRoute(router.NewRoute("/:id/connection-preview", http.MethodGet).Use(middleware.RequirePermission(auth.PermChannelsWrite)).Handle(previewChannelConnection)).
 		AddRoute(
@@ -284,6 +290,57 @@ func previewChannelConnection(c *gin.Context) {
 		model.ConnectionMigrationPreview
 		Groups []groupView `json:"groups"`
 	}{preview, groups})
+}
+
+func getChannelConnectionDiagnostics(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		resp.Error(c, http.StatusBadRequest, "invalid channel id")
+		return
+	}
+	channel, err := ch.Get(id, c.Request.Context())
+	if err != nil {
+		resp.Error(c, http.StatusNotFound, "channel not found")
+		return
+	}
+	diagnostics := model.ChannelEndpointDiagnostics{
+		Connectivity:   []model.ChannelEndpointConnectivity{},
+		RecentRequests: []model.ChannelEndpointRequestObservation{},
+	}
+	if channel.ConnectionConfig == nil {
+		resp.Success(c, diagnostics)
+		return
+	}
+	observed, err := store.GetChannelDelay().GetEndpointConnectivity(c.Request.Context(), id)
+	if err != nil {
+		log.Errorf("read endpoint connectivity diagnostics (channel=%d): %v", id, err)
+		resp.InternalError(c)
+		return
+	}
+	modelName := strings.TrimSpace(strings.Split(channel.Model+","+channel.CustomModel, ",")[0])
+	for _, endpoint := range channel.ConnectionConfig.Endpoints {
+		targetURL := endpoint.URL
+		if endpoint.EffectiveTransport() == model.EndpointTransportCatieTasks {
+			targetURL = endpoint.TaskAPIURL
+		} else {
+			targetURL, err = endpoint.BuildURL(modelName, false)
+			if err != nil {
+				log.Warnf("skip invalid endpoint diagnostic identity (channel=%d endpoint=%s): %v", id, endpoint.ID, err)
+				continue
+			}
+		}
+		if observation, ok := observed[endpoint.ID]; ok &&
+			observation.URLFingerprint == model.EndpointURLFingerprint(targetURL) {
+			diagnostics.Connectivity = append(diagnostics.Connectivity, observation)
+		}
+	}
+	diagnostics.RecentRequests, err = relaylog.RecentEndpointRequestObservations(c.Request.Context(), id, 20)
+	if err != nil {
+		log.Errorf("read recent endpoint request diagnostics (channel=%d): %v", id, err)
+		resp.InternalError(c)
+		return
+	}
+	resp.Success(c, diagnostics)
 }
 
 func enableChannel(c *gin.Context) {

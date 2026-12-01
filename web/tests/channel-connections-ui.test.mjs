@@ -192,6 +192,28 @@ test('rerank interfaces keep their root, preview /v1/rerank, and map to the Open
   assert.doesNotMatch(preview, /secret/);
 });
 
+test('image interfaces are media-only, preview exact paths, and select task recovery explicitly', () => {
+    const generation = { ...helpers.newEndpoint(), protocol: 'image_generation', url: 'https://image.example/proxy/v1' };
+    const edit = { ...helpers.newEndpoint(), protocol: 'image_edit', url: 'https://image.example/v1' };
+    assert.equal(helpers.connectionURLPreview(generation), 'https://image.example/proxy/v1/images/generations');
+    assert.equal(helpers.connectionURLPreview(edit), 'https://image.example/v1/images/edits');
+    assert.equal(helpers.canUseImageTaskTransport(generation, 'lupi_image_tasks'), true);
+    assert.equal(helpers.canUseImageTaskTransport(edit, 'lupi_image_tasks'), false);
+    assert.equal(helpers.canUseImageTaskTransport(edit, 'pipi_image_tasks'), true);
+    generation.transport = 'lupi_image_tasks';
+    const previews = helpers.imageTaskTransportPreviews(generation);
+    assert.equal(previews.submit, 'https://image.example/proxy/v1/images/generations');
+    assert.equal(previews.query, 'https://image.example/api/image-tasks?ids={task_id}');
+    assert.equal(helpers.normalizeConnectionConfig({ version: 1, endpoints: [generation] }).version, 3);
+});
+
+test('background replay is an explicit Chat endpoint field and raises config version', () => {
+    const endpoint = { ...helpers.newEndpoint(), url: 'https://image.example/v1', background_replay: true };
+    const normalized = helpers.normalizeConnectionConfig({ version: 1, selection: 'configured', endpoints: [endpoint], catalog: { format: 'manual' } });
+    assert.equal(normalized.version, 3);
+    assert.equal(normalized.endpoints[0].background_replay, true);
+});
+
 test('rerank is an explicit interface protocol without chat forwarding or compatibility controls', () => {
   const ui = fixture();
   const protocolSelect = all(ui.render(), (e) => e.type === 'select' && e.props.children?.some((child) => child?.props?.value === 'chat'))[0];
@@ -319,6 +341,28 @@ test('channel detail keeps a single test entry and drops the retired parallel bu
 test('channel detail metrics use two readable columns on narrow screens', () => {
     const card = read('../src/components/modules/channel/CardContent.tsx');
     assert.match(card, /grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-3/);
+});
+
+test('connection details distinguish HEAD reachability from real request timings', () => {
+    const card = read('../src/components/modules/channel/CardContent.tsx');
+    const api = read('../src/api/endpoints/channel.ts');
+    assert.match(card, /useChannelConnectionDiagnostics/);
+    assert.match(card, /connectionDiagnostics\?\.connectivity/);
+    assert.match(card, /connectionDiagnostics\?\.recent_requests/);
+    assert.match(card, /first_body_byte_at/);
+    assert.match(card, /first_effective_output_at/);
+    assert.match(card, /preparation_at/);
+    assert.doesNotMatch(api, /url_fingerprint/);
+
+    for (const locale of ['en', 'zh_hans', 'zh_hant']) {
+        const messages = JSON.parse(read(`../public/locale/${locale}.json`));
+        const labels = messages.channel.detail.endpointDiagnostics;
+        assert.ok(labels.connectivity);
+        assert.ok(labels.headHint);
+        assert.ok(labels.realRequests);
+        assert.ok(labels.firstBody);
+        assert.ok(labels.firstOutput);
+    }
 });
 
 const mixedProbe = {

@@ -12,10 +12,13 @@ import {
     Globe,
     Key,
     FlaskConical,
+    CircleAlert,
+    Timer,
 } from 'lucide-react';
 import {
     useUpdateChannel,
     useDeleteChannel,
+    useChannelConnectionDiagnostics,
     type Channel,
     type UpdateChannelRequest,
     type TestChannelSummary,
@@ -61,7 +64,7 @@ import { TestDialog } from './TestDialog';
 import { toast } from '@/components/common/Toast';
 
 export function CardContent({ channel, stats }: { channel: Channel; stats: StatsMetricsFormatted }) {
-    const { setIsOpen } = useMorphingDialog();
+    const { setIsOpen, isOpen } = useMorphingDialog();
     const updateChannel = useUpdateChannel();
     const deleteChannel = useDeleteChannel();
     const [isEditing, setIsEditing] = useState(false);
@@ -71,6 +74,11 @@ export function CardContent({ channel, stats }: { channel: Channel; stats: Stats
     const [showUnavailableDelete, setShowUnavailableDelete] = useState(false);
     // 统一的测试弹窗（手动触发，无后台定时）。
     const [isTestDialogOpen, setIsTestDialogOpen] = useState(false);
+    const connectionDiagnosticsQuery = useChannelConnectionDiagnostics(
+        channel.id,
+        isOpen && !isEditing && Boolean(channel.connection_config),
+    );
+    const connectionDiagnostics = connectionDiagnosticsQuery.data;
 
     // 可测试的模型列表：来自渠道自动同步的 model 与手动添加的 custom_model，去重。
     const availableModels = useMemo(() => {
@@ -521,7 +529,78 @@ export function CardContent({ channel, stats }: { channel: Channel; stats: Stats
                                         {t('sections.baseUrls')}
                                     </h4>
                                     <div className="space-y-2">
-                                        {channel.connection_config?.endpoints.map((endpoint) => <div key={endpoint.id} className="min-w-0 rounded-lg border border-border p-3"><span className="text-sm font-medium">{endpoint.protocol}</span><p className="break-all text-sm text-muted-foreground">{endpoint.url}</p></div>)}
+                                        {channel.connection_config?.endpoints.map((endpoint) => {
+                                            const connectivity = connectionDiagnostics?.connectivity.find((item) => item.endpoint_id === endpoint.id);
+                                            const recentRequests = (connectionDiagnostics?.recent_requests ?? [])
+                                                .filter((item) => item.endpoint_id === endpoint.id)
+                                                .slice(0, 3);
+                                            return <div key={endpoint.id} className="min-w-0 space-y-2 rounded-lg border border-border p-3">
+                                                <div className="flex min-w-0 items-center justify-between gap-2">
+                                                    <Badge variant="secondary" className="shrink-0">{endpoint.protocol}</Badge>
+                                                    {connectivity && <span className="inline-flex shrink-0 items-center gap-1 text-xs tabular-nums text-muted-foreground">
+                                                        <Timer className="size-3.5 text-chart-2" />
+                                                        {connectivity.elapsed_ms}ms
+                                                    </span>}
+                                                </div>
+                                                <p className="break-all text-sm text-muted-foreground">{endpoint.url}</p>
+                                                <div className="border-t border-border/50 pt-2 text-xs">
+                                                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                                        <span className="font-medium text-foreground/80">{t('endpointDiagnostics.connectivity')}</span>
+                                                        {connectivity ? <>
+                                                            <Badge variant="outline" className={cn(
+                                                                "h-5 px-1.5 text-[10px]",
+                                                                connectivity.status_code && connectivity.status_code < 400
+                                                                    ? "border-emerald-500/30 text-emerald-500"
+                                                                    : "border-amber-500/30 text-amber-500",
+                                                            )}>
+                                                                {connectivity.status_code ? `HTTP ${connectivity.status_code}` : t('endpointDiagnostics.noResponse')}
+                                                            </Badge>
+                                                            <span className="text-muted-foreground">
+                                                                {t('endpointDiagnostics.observedAt', { time: new Date(connectivity.observed_at).toLocaleString() })}
+                                                            </span>
+                                                        </> : connectionDiagnosticsQuery.isLoading
+                                                            ? <span className="text-muted-foreground">{t('endpointDiagnostics.loading')}</span>
+                                                            : <span className="text-muted-foreground">{t('endpointDiagnostics.noProbe')}</span>}
+                                                    </div>
+                                                    {connectivity?.error_code && <p className="mt-1 flex min-w-0 items-start gap-1 text-destructive">
+                                                        <CircleAlert className="mt-0.5 size-3 shrink-0" />
+                                                        <span>{t('endpointDiagnostics.probeError', { code: connectivity.error_code })}</span>
+                                                    </p>}
+                                                    <p className="mt-1 text-muted-foreground">{t('endpointDiagnostics.headHint')}</p>
+                                                </div>
+                                                <div className="border-t border-border/50 pt-2 text-xs">
+                                                    <span className="font-medium text-foreground/80">{t('endpointDiagnostics.realRequests')}</span>
+                                                    {recentRequests.length > 0 ? <ul className="mt-1 space-y-1.5">
+                                                        {recentRequests.map((request, index) => {
+                                                            const timing = request.network;
+                                                            const firstBody = timing?.first_body_byte_at && timing.preparation_at
+                                                                ? (timing.first_body_byte_at - timing.preparation_at) / 1000
+                                                                : undefined;
+                                                            const firstOutput = timing?.first_effective_output_at && timing.preparation_at
+                                                                ? (timing.first_effective_output_at - timing.preparation_at) / 1000
+                                                                : undefined;
+                                                            const elapsed = request.ended_at && request.started_at
+                                                                ? (request.ended_at - request.started_at) / 1000
+                                                                : undefined;
+                                                            return <li key={`${request.started_at ?? 0}-${request.attempt}-${index}`} className="rounded-md bg-muted/35 px-2 py-1.5">
+                                                                <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground">
+                                                                    {request.status && <Badge variant="outline" className="h-5 px-1.5 text-[10px]">{request.status}</Badge>}
+                                                                    {request.http_status ? <span>HTTP {request.http_status}</span> : null}
+                                                                    {request.started_at ? <span>{new Date(request.started_at).toLocaleString()}</span> : null}
+                                                                    {request.model ? <span className="max-w-full break-all">{request.model}</span> : null}
+                                                                </div>
+                                                                <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-muted-foreground">
+                                                                    {firstBody !== undefined && <span>{t('endpointDiagnostics.firstBody', { seconds: firstBody.toFixed(2) })}</span>}
+                                                                    {firstOutput !== undefined && <span>{t('endpointDiagnostics.firstOutput', { seconds: firstOutput.toFixed(2) })}</span>}
+                                                                    {elapsed !== undefined && <span>{t('endpointDiagnostics.elapsed', { seconds: elapsed.toFixed(2) })}</span>}
+                                                                    {request.error_code && <span className="break-all text-destructive">{request.error_code}</span>}
+                                                                </div>
+                                                            </li>;
+                                                        })}
+                                                    </ul> : <p className="mt-1 text-muted-foreground">{t('endpointDiagnostics.noRequests')}</p>}
+                                                </div>
+                                            </div>;
+                                        })}
                                         {!channel.connection_config && channel.base_urls?.map((url, i) => (
                                             <div key={i} className="flex items-center justify-between gap-3 rounded-lg border border-border/25 bg-card p-3 shadow-sm">
                                                 <div className="flex flex-col gap-1 min-w-0">
