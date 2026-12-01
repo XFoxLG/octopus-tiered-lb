@@ -273,6 +273,7 @@ func TestForwardMediaRequestMultipartRewritesModelAndStreamsFiles(t *testing.T) 
 		context.Background(),
 		nil,
 		0,
+		nil,
 	)
 	if err != nil {
 		t.Fatalf("forwardMediaRequestMultipart() error = %v", err)

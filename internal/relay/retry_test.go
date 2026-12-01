@@ -103,6 +103,22 @@ func TestClassifyRelayError_Written(t *testing.T) {
 	}
 }
 
+func TestClassifyRelayError_FirstVisibleTimeoutExhaustsRequest(t *testing.T) {
+	got := ClassifyRelayError(http.StatusOK, fmt.Errorf("wrapped: %w", errFirstVisibleOutputTimeout), false)
+	if got.Scope != ScopeAbortAll {
+		t.Fatalf("first-visible timeout scope = %s, want %s", got.Scope, ScopeAbortAll)
+	}
+	if !got.IsError {
+		t.Fatal("first-visible timeout must remain an error")
+	}
+	if got.SkipFailureAccounting {
+		t.Fatal("upstream first-visible timeout should remain visible to channel failure accounting")
+	}
+	if shouldTryAdapterFallback(attemptResult{Err: errFirstVisibleOutputTimeout, Decision: got}, 0, 2) {
+		t.Fatal("request-wide first-visible timeout must not try another protocol adapter")
+	}
+}
+
 func TestClassifyRelayError_HTTP4xx(t *testing.T) {
 	tests := []struct {
 		name       string

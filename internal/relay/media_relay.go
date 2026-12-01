@@ -217,10 +217,28 @@ func MediaHandler(endpointType MediaEndpointType, c *gin.Context) {
 				routeIter.Skip(channel.ID, 0, channel.Name, "channel disabled")
 				continue
 			}
-			rerankPlan := channel.ResolveRerankConnectionPlan()
-			if channel.ConnectionConfig != nil && (endpointType != MediaEndpointRerank || rerankPlan == nil) {
-				routeIter.Skip(channel.ID, 0, channel.Name, "media forwarding requires a legacy media connection or explicit rerank endpoint")
-				continue
+			var connectionEndpoint *dbmodel.ChannelEndpoint
+			if channel.ConnectionConfig != nil {
+				var mediaPlan *dbmodel.ConnectionPlan
+				switch endpointType {
+				case MediaEndpointRerank:
+					mediaPlan = channel.ResolveRerankConnectionPlan()
+				case MediaEndpointImageGeneration:
+					mediaPlan = channel.ResolveMediaConnectionPlan("image_generation")
+				case MediaEndpointImageEdit:
+					mediaPlan = channel.ResolveMediaConnectionPlan("image_edit")
+				}
+				if mediaPlan == nil {
+					routeIter.Skip(channel.ID, 0, channel.Name, "no explicit connection endpoint for this media operation")
+					continue
+				}
+				connectionEndpoint = mediaPlan.Endpoint
+				if streamRequested &&
+					(connectionEndpoint.EffectiveTransport() == dbmodel.EndpointTransportLupiImageTasks ||
+						connectionEndpoint.EffectiveTransport() == dbmodel.EndpointTransportPipiImageTasks) {
+					routeIter.Skip(channel.ID, 0, channel.Name, "image task transport does not support streaming requests")
+					continue
+				}
 			}
 
 			resolvedModel := resolveCandidateModelName(requestModel, item)
@@ -335,10 +353,6 @@ func MediaHandler(endpointType MediaEndpointType, c *gin.Context) {
 					break
 				}
 				span := routeIter.StartAttempt(channel.ID, usedKey.ID, channel.Name, resolvedModel)
-				var rerankPlanEndpoint *dbmodel.ChannelEndpoint
-				if rerankPlan != nil {
-					rerankPlanEndpoint = rerankPlan.Endpoint
-				}
 				c.Set(mediaRerankUsageKey, mediaRerankUsage{})
 				statusCode, fwdErr := func() (int, error) {
 					finish, allowed, recoveryErr := balancer.AcquireCooldownProbe(operationCtx, channel.ID, usedKey.ID, resolvedModel)
@@ -351,7 +365,7 @@ func MediaHandler(endpointType MediaEndpointType, c *gin.Context) {
 					stopCancel := context.AfterFunc(operationCtx, func() { finish(false) })
 					defer stopCancel()
 					requestTrace.startDiagnosticAttempt(span.AttemptNumber(), channel.ID, channel.Type.String(), operationCtx)
-					status, err := forwardMediaRequest(c, cfg, group, channel, usedKey.ChannelKey, bodyBytes, requestModel, resolvedModel, streamRequested, operationCtx, requestTrace, span.AttemptNumber(), rerankPlanEndpoint)
+					status, err := forwardMediaRequest(c, cfg, group, channel, usedKey.ChannelKey, bodyBytes, requestModel, resolvedModel, streamRequested, operationCtx, requestTrace, span.AttemptNumber(), connectionEndpoint)
 					recordUpstreamRecovery(channel.ID, usedKey.ID, resolvedModel, ClassifyRelayError(status, err, false))
 					requestTrace.recordUpstreamError(span.AttemptNumber(), err)
 					requestTrace.endDiagnosticAttempt(span.AttemptNumber(), operationCtx, false, nil)
@@ -374,6 +388,23 @@ func MediaHandler(endpointType MediaEndpointType, c *gin.Context) {
 					span.End(dbmodel.AttemptCancelled, statusCode, "client disconnected")
 					allAttempts = append(allAttempts, routeIter.Attempts()...)
 					recordMediaRelayLog(apiKeyID, requestModel, logEndpointType, bodyBytes, channel.ID, channel.Name, resolvedModel, time.Since(startTime), allAttempts, errClientDisconnected, clientIP, mediaReportedIP, userAgent, requestTrace, mediaRerankUsageFromContext(c))
+					return
+				}
+				var taskNoRetry *mediaTaskNoRetryError
+				if errors.As(fwdErr, &taskNoRetry) {
+					lastErr = fwdErr
+					span.End(dbmodel.AttemptFailed, statusCode, fwdErr.Error())
+					st.ChannelUpdate(channel.ID, dbmodel.StatsMetrics{
+						WaitTime:      span.Duration().Milliseconds(),
+						RequestFailed: 1,
+					})
+					allAttempts = append(allAttempts, routeIter.Attempts()...)
+					recordMediaRelayLog(apiKeyID, requestModel, logEndpointType, bodyBytes, channel.ID, channel.Name, resolvedModel, time.Since(startTime), allAttempts, fwdErr, clientIP, mediaReportedIP, userAgent, requestTrace, mediaRerankUsageFromContext(c))
+					c.AbortWithStatusJSON(http.StatusBadGateway, gin.H{"error": gin.H{
+						"message": fwdErr.Error(),
+						"type":    "api_error",
+						"code":    taskNoRetry.Code,
+					}})
 					return
 				}
 
@@ -783,12 +814,12 @@ func forwardMediaRequest(
 	operationCtx context.Context,
 	requestTrace *relayRequestTrace,
 	attemptNumber int,
-	rerankEndpoint *dbmodel.ChannelEndpoint,
+	connectionEndpoint *dbmodel.ChannelEndpoint,
 ) (int, error) {
 	if cfg.MultipartInput && len(bodyBytes) == 0 {
-		return forwardMediaRequestMultipart(c, cfg, group, channel, key, requestModel, resolvedModel, streamRequested, operationCtx, requestTrace, attemptNumber)
+		return forwardMediaRequestMultipart(c, cfg, group, channel, key, requestModel, resolvedModel, streamRequested, operationCtx, requestTrace, attemptNumber, connectionEndpoint)
 	}
-	return forwardMediaRequestJSON(c, cfg, group, channel, key, bodyBytes, requestModel, resolvedModel, streamRequested, operationCtx, requestTrace, attemptNumber, rerankEndpoint)
+	return forwardMediaRequestJSON(c, cfg, group, channel, key, bodyBytes, requestModel, resolvedModel, streamRequested, operationCtx, requestTrace, attemptNumber, connectionEndpoint)
 }
 
 // forwardMediaRequestJSON handles JSON-based media endpoint forwarding.
@@ -805,7 +836,7 @@ func forwardMediaRequestJSON(
 	operationCtx context.Context,
 	requestTrace *relayRequestTrace,
 	attemptNumber int,
-	rerankEndpoint *dbmodel.ChannelEndpoint,
+	connectionEndpoint *dbmodel.ChannelEndpoint,
 ) (int, error) {
 	ctx := operationCtx
 
@@ -833,8 +864,12 @@ func forwardMediaRequestJSON(
 	// Build upstream URL. Explicit endpoint URLs are authoritative and never
 	// fall back to legacy base URLs.
 	var upstreamURL string
-	if rerankEndpoint != nil {
-		upstreamURL, err = rerankEndpoint.BuildURL(resolvedModel, false)
+	if connectionEndpoint != nil {
+		if connectionEndpoint.Protocol == "rerank" {
+			upstreamURL, err = connectionEndpoint.BuildURL(resolvedModel, false)
+		} else {
+			upstreamURL, err = buildMediaUpstreamURL(connectionEndpoint.URL, cfg.UpstreamPath)
+		}
 	} else {
 		upstreamURL, err = buildMediaUpstreamURL(channel.GetBaseUrl(), cfg.UpstreamPath)
 	}
@@ -844,7 +879,7 @@ func forwardMediaRequestJSON(
 
 	// 透传（信息体）：保留客户端原始请求路径与查询串，仅改写请求体中的
 	// model 字段（与对话分组的出站格式 "raw" 语义一致）。
-	if rerankEndpoint == nil && strings.EqualFold(strings.TrimSpace(group.EndpointProvider), "raw") {
+	if connectionEndpoint == nil && strings.EqualFold(strings.TrimSpace(group.EndpointProvider), "raw") {
 		upstreamURL, err = buildRawPassthroughUpstreamURL(channel.GetBaseUrl(), c)
 		if err != nil {
 			return 0, fmt.Errorf("failed to build raw passthrough url: %w", err)
@@ -858,8 +893,8 @@ func forwardMediaRequestJSON(
 	}
 
 	copyMediaForwardHeaders(req, c, group, channel, key, "application/json", streamRequested)
-	if rerankEndpoint != nil {
-		channel.ApplyConnectionHeaders(req, dbmodel.ConnectionPlan{Endpoint: rerankEndpoint, AdapterType: -1}, key)
+	if connectionEndpoint != nil {
+		channel.ApplyConnectionHeaders(req, dbmodel.ConnectionPlan{Endpoint: connectionEndpoint, AdapterType: -1}, key)
 	}
 
 	// MiMo Chat Completions API only accepts application/json, but the
@@ -899,6 +934,24 @@ func forwardMediaRequestJSON(
 	// 先包装才能让 defer 调到 watchdog 的 Close（否则 watchdog 收不到退出信号）。
 	transformerModel.AttachNonChatTiming(response, req)
 	response.Body = wrapMediaResponseBody(response.Body, mediaBodyIdleTimeout)
+	response, err = recoverImageTaskResponse(
+		operationCtx,
+		c.Request.Context(),
+		httpClient,
+		channel,
+		group,
+		connectionEndpoint,
+		key,
+		response,
+		func(snapshot dbmodel.RelayTaskDiagnostics) {
+			if requestTrace != nil {
+				requestTrace.recordExternalTaskSnapshot(attemptNumber, snapshot)
+			}
+		},
+	)
+	if err != nil {
+		return responseStatusForTaskError(err), err
+	}
 	defer response.Body.Close()
 
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
@@ -935,11 +988,18 @@ func forwardMediaRequestMultipart(
 	operationCtx context.Context,
 	requestTrace *relayRequestTrace,
 	attemptNumber int,
+	connectionEndpoint *dbmodel.ChannelEndpoint,
 ) (int, error) {
 	ctx := operationCtx
 
 	// Build upstream URL
-	upstreamURL, err := buildMediaUpstreamURL(channel.GetBaseUrl(), cfg.UpstreamPath)
+	var upstreamURL string
+	var err error
+	if connectionEndpoint != nil {
+		upstreamURL, err = buildMediaUpstreamURL(connectionEndpoint.URL, cfg.UpstreamPath)
+	} else {
+		upstreamURL, err = buildMediaUpstreamURL(channel.GetBaseUrl(), cfg.UpstreamPath)
+	}
 	if err != nil {
 		return 0, fmt.Errorf("failed to build upstream URL: %w", err)
 	}
@@ -954,6 +1014,9 @@ func forwardMediaRequestMultipart(
 	}
 
 	copyMediaForwardHeaders(req, c, group, channel, key, contentType, streamRequested)
+	if connectionEndpoint != nil {
+		channel.ApplyConnectionHeaders(req, dbmodel.ConnectionPlan{Endpoint: connectionEndpoint, AdapterType: -1}, key)
+	}
 
 	// SSRF 防护（issue #219）
 	safeCtx, err := xurl.AssertSafeRequestWithPin(req)
@@ -975,6 +1038,24 @@ func forwardMediaRequestMultipart(
 	// 同 forwardMediaRequestJSON：multipart 路径的响应体读取同样必须有空闲上限，
 	// 且同样必须在 defer 之前替换（defer 语句执行时即固定方法接收者）。
 	response.Body = wrapMediaResponseBody(response.Body, mediaBodyIdleTimeout)
+	response, err = recoverImageTaskResponse(
+		operationCtx,
+		c.Request.Context(),
+		httpClient,
+		channel,
+		group,
+		connectionEndpoint,
+		key,
+		response,
+		func(snapshot dbmodel.RelayTaskDiagnostics) {
+			if requestTrace != nil {
+				requestTrace.recordExternalTaskSnapshot(attemptNumber, snapshot)
+			}
+		},
+	)
+	if err != nil {
+		return responseStatusForTaskError(err), err
+	}
 	defer response.Body.Close()
 
 	if response.StatusCode < 200 || response.StatusCode >= 300 {

@@ -329,3 +329,111 @@ func TestRerankEndpointIsExplicitAndStaysOutOfLLMPlans(t *testing.T) {
 		t.Fatalf("rerank leaked into embedding plans: %+v", plans)
 	}
 }
+
+func TestImageEndpointsAreMediaOnlyAndRequireVersionThree(t *testing.T) {
+	generation := connectionFixture("image_generation")
+	edit := connectionFixture("image_edit")
+	edit.ID = "edit"
+	config := &ConnectionConfig{
+		Version:   ConnectionConfigVersionMedia,
+		Selection: "configured",
+		Endpoints: []ChannelEndpoint{generation, edit},
+		Catalog:   ModelCatalog{Format: "manual"},
+	}
+	if err := config.Validate(); err != nil {
+		t.Fatalf("valid image endpoints rejected: %v", err)
+	}
+
+	channel := Channel{ConnectionConfig: config}
+	if plans := channel.ResolveConnectionPlans(connectionRequest(tm.APIFormatOpenAIChatCompletion), ""); len(plans) != 0 {
+		t.Fatalf("image endpoints leaked into chat plans: %+v", plans)
+	}
+	if channel.ResolveMediaConnectionPlan("image_generation").Endpoint.ID != generation.ID {
+		t.Fatal("generation endpoint was not resolved")
+	}
+	if channel.ResolveMediaConnectionPlan("image_edit").Endpoint.ID != edit.ID {
+		t.Fatal("edit endpoint was not resolved")
+	}
+	channel.SelectedEndpointID = "edit"
+	if channel.ResolveMediaConnectionPlan("image_generation") != nil {
+		t.Fatal("selected edit endpoint silently fell back to generation")
+	}
+
+	legacy := *config
+	legacy.Version = ConnectionConfigVersionDirect
+	if legacy.Validate() == nil {
+		t.Fatal("accepted image endpoints in a published v1 config")
+	}
+}
+
+func TestImageTaskTransportValidationIsProtocolSpecific(t *testing.T) {
+	generation := connectionFixture("image_generation")
+	generation.Transport = EndpointTransportLupiImageTasks
+	config := &ConnectionConfig{
+		Version:   ConnectionConfigVersionMedia,
+		Selection: "configured",
+		Endpoints: []ChannelEndpoint{generation},
+		Catalog:   ModelCatalog{Format: "manual"},
+	}
+	if err := config.Validate(); err != nil {
+		t.Fatalf("valid Lupi generation task endpoint rejected: %v", err)
+	}
+
+	for name, mutate := range map[string]func(*ConnectionConfig){
+		"lupi edit": func(cfg *ConnectionConfig) {
+			cfg.Endpoints[0].Protocol = "image_edit"
+		},
+		"task transport on chat": func(cfg *ConnectionConfig) {
+			cfg.Endpoints[0].Protocol = "chat"
+		},
+		"full URL": func(cfg *ConnectionConfig) {
+			cfg.Endpoints[0].URLMode = "full"
+		},
+		"custom task URL": func(cfg *ConnectionConfig) {
+			cfg.Endpoints[0].TaskAPIURL = "https://other.example/task"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			invalid := *config
+			invalid.Endpoints = append([]ChannelEndpoint(nil), config.Endpoints...)
+			mutate(&invalid)
+			if invalid.Validate() == nil {
+				t.Fatal("accepted invalid image task endpoint")
+			}
+		})
+	}
+}
+
+func TestBackgroundReplayRequiresOptedInDirectStandardChat(t *testing.T) {
+	chat := connectionFixture("chat")
+	chat.BackgroundReplay = true
+	config := &ConnectionConfig{
+		Version:   ConnectionConfigVersionMedia,
+		Selection: "configured",
+		Endpoints: []ChannelEndpoint{chat},
+		Catalog:   ModelCatalog{Format: "manual"},
+	}
+	if err := config.Validate(); err != nil {
+		t.Fatalf("valid background replay endpoint rejected: %v", err)
+	}
+
+	for name, mutate := range map[string]func(*ChannelEndpoint){
+		"non-chat": func(e *ChannelEndpoint) { e.Protocol = "responses" },
+		"raw":      func(e *ChannelEndpoint) { e.ForwardMode = "raw" },
+		"mimo":     func(e *ChannelEndpoint) { e.Compatibility = "mimo" },
+		"tasks": func(e *ChannelEndpoint) {
+			e.Transport = EndpointTransportCatieTasks
+			e.TaskAPIURL = "https://example.com/v1/openai/tasks"
+			e.Auth = "bearer"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			invalid := *config
+			invalid.Endpoints = append([]ChannelEndpoint(nil), config.Endpoints...)
+			mutate(&invalid.Endpoints[0])
+			if invalid.Validate() == nil {
+				t.Fatal("accepted unsupported background replay configuration")
+			}
+		})
+	}
+}

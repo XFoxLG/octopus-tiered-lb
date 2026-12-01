@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -396,20 +398,21 @@ var hopByHopHeaders = map[string]bool{
 }
 
 type relayRequest struct {
-	c                 *gin.Context
-	clientCtx         context.Context
-	operationCtx      context.Context
-	inAdapter         model.Inbound
-	internalRequest   *model.InternalLLMRequest
-	metrics           *RelayMetrics
-	apiKeyID          int
-	requestModel      string
-	groupEndpointType string
-	group             *dbmodel.Group // 新增：用于读取分组级推理缓冲策略
-	iter              *balancer.Iterator
-	streamSession     *relayStreamSession
-	hedgeAttempted    bool
-	hedgeRemaining    int
+	c                    *gin.Context
+	clientCtx            context.Context
+	operationCtx         context.Context
+	inAdapter            model.Inbound
+	internalRequest      *model.InternalLLMRequest
+	metrics              *RelayMetrics
+	apiKeyID             int
+	requestModel         string
+	groupEndpointType    string
+	group                *dbmodel.Group // 新增：用于读取分组级推理缓冲策略
+	iter                 *balancer.Iterator
+	streamSession        *relayStreamSession
+	hedgeAttempted       bool
+	hedgeRemaining       int
+	backgroundReplayUsed *atomic.Bool
 
 	// firstVisibleDeadline is request-wide state shared by serial retries,
 	// hedge lanes, and protocol fallback. It contains a mutex, so it must remain
@@ -438,6 +441,11 @@ type relayAttempt struct {
 	streamChunkControl        bool
 	outboundBudget            outboundBudgetSnapshot
 	taskState                 *catietasks.State
+	backgroundReplayEnabled   bool
+	backgroundReplayGetBody   func() (io.ReadCloser, error)
+	backgroundQueueText       string
+	backgroundQueuePrefix     bool
+	streamChunkReplayEligible bool
 	networkObserver           *dbmodel.RelayNetworkObserver
 	diagnosticHedgeLane       string
 
@@ -676,6 +684,17 @@ func ClassifyRelayError(statusCode int, err error, written bool) (decision Retry
 		return RetryDecision{
 			Scope:   ScopeAbortAll,
 			Reason:  "stream response already written before failure",
+			Code:    statusCode,
+			IsError: true,
+		}
+	}
+	// The first-visible timer is request-wide and shared by serial retries,
+	// hedges, and protocol fallback. Once it expires, no later candidate can
+	// produce a valid first response within the request's remaining budget.
+	if errors.Is(err, errFirstVisibleOutputTimeout) {
+		return RetryDecision{
+			Scope:   ScopeAbortAll,
+			Reason:  "request-wide first-visible output deadline expired",
 			Code:    statusCode,
 			IsError: true,
 		}

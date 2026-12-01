@@ -2,6 +2,8 @@ package model
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"github.com/lingyuins/octopus/internal/pkg/geminicli"
 	"net/http"
@@ -26,23 +28,66 @@ type ConnectionConfig struct {
 const (
 	ConnectionConfigVersionDirect = 1
 	ConnectionConfigVersionTasks  = 2
+	ConnectionConfigVersionMedia  = 3
 
-	EndpointTransportDirect     = "direct"
-	EndpointTransportCatieTasks = "catie_tasks"
+	EndpointTransportDirect         = "direct"
+	EndpointTransportCatieTasks     = "catie_tasks"
+	EndpointTransportLupiImageTasks = "lupi_image_tasks"
+	EndpointTransportPipiImageTasks = "pipi_image_tasks"
 )
 
 type ChannelEndpoint struct {
-	ID            string         `json:"id"`
-	Protocol      string         `json:"protocol"`
-	URL           string         `json:"url"`
-	URLMode       string         `json:"url_mode"`
-	Auth          string         `json:"auth"`
-	Compatibility string         `json:"compatibility,omitempty"`
-	ForwardMode   string         `json:"forward_mode,omitempty"`
-	Transport     string         `json:"transport,omitempty"`
-	TaskAPIURL    string         `json:"task_api_url,omitempty"`
-	Headers       []CustomHeader `json:"headers,omitempty"`
+	ID               string         `json:"id"`
+	Protocol         string         `json:"protocol"`
+	URL              string         `json:"url"`
+	URLMode          string         `json:"url_mode"`
+	Auth             string         `json:"auth"`
+	Compatibility    string         `json:"compatibility,omitempty"`
+	ForwardMode      string         `json:"forward_mode,omitempty"`
+	Transport        string         `json:"transport,omitempty"`
+	TaskAPIURL       string         `json:"task_api_url,omitempty"`
+	BackgroundReplay bool           `json:"background_replay,omitempty"`
+	Headers          []CustomHeader `json:"headers,omitempty"`
 }
+
+// ChannelEndpointConnectivity is a credential-free HEAD observation for one
+// configured endpoint. It is runtime diagnostics and is stored outside the
+// persisted channel configuration.
+type ChannelEndpointConnectivity struct {
+	EndpointID     string `json:"endpoint_id"`
+	URLFingerprint string `json:"-"`
+	ObservedAt     int64  `json:"observed_at"`
+	ElapsedMS      int64  `json:"elapsed_ms"`
+	StatusCode     int    `json:"status_code,omitempty"`
+	ErrorCode      string `json:"error_code,omitempty"`
+}
+
+func EndpointURLFingerprint(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
+
+// ChannelEndpointRequestObservation projects one real relay attempt's observed
+// network milestones for the channel detail page.
+type ChannelEndpointRequestObservation struct {
+	EndpointID     string                   `json:"endpoint_id"`
+	Protocol       string                   `json:"protocol,omitempty"`
+	Model          string                   `json:"model,omitempty"`
+	Attempt        int                      `json:"attempt"`
+	StartedAt      int64                    `json:"started_at,omitempty"`
+	EndedAt        int64                    `json:"ended_at,omitempty"`
+	HTTPStatus     int                      `json:"http_status,omitempty"`
+	Status         string                   `json:"status,omitempty"`
+	TerminalSource string                   `json:"terminal_source,omitempty"`
+	ErrorCode      string                   `json:"error_code,omitempty"`
+	Network        *RelayNetworkDiagnostics `json:"network,omitempty"`
+}
+
+type ChannelEndpointDiagnostics struct {
+	Connectivity   []ChannelEndpointConnectivity       `json:"connectivity"`
+	RecentRequests []ChannelEndpointRequestObservation `json:"recent_requests"`
+}
+
 type ModelCatalog struct {
 	EndpointID string `json:"endpoint_id,omitempty"`
 	Format     string `json:"format"`
@@ -83,8 +128,20 @@ func (e ChannelEndpoint) AdapterType() outbound.OutboundType {
 	case "rerank":
 		// Rerank is media-only and intentionally has no LLM adapter identity.
 		return -1
+	case "image_generation", "image_edit":
+		// Image endpoints are media-only and do not enter the LLM adapter pipeline.
+		return -1
 	default:
 		return -1
+	}
+}
+
+func isMediaConnectionProtocol(protocol string) bool {
+	switch protocol {
+	case "rerank", "image_generation", "image_edit":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -99,7 +156,7 @@ func (config *ConnectionConfig) Validate() error {
 	if config == nil {
 		return nil
 	}
-	if config.Version != ConnectionConfigVersionDirect && config.Version != ConnectionConfigVersionTasks {
+	if config.Version != ConnectionConfigVersionDirect && config.Version != ConnectionConfigVersionTasks && config.Version != ConnectionConfigVersionMedia {
 		return fmt.Errorf("unsupported connection config version")
 	}
 	if config.Selection != "same_protocol" && config.Selection != "configured" {
@@ -110,6 +167,9 @@ func (config *ConnectionConfig) Validate() error {
 	}
 	ids := map[string]bool{}
 	taskEndpoints := 0
+	mediaTaskEndpoints := 0
+	mediaProtocols := map[string]bool{}
+	hasMediaFeature := false
 	for _, e := range config.Endpoints {
 		if e.ID == "" || len(e.ID) > 64 || ids[e.ID] {
 			return fmt.Errorf("invalid or duplicate endpoint id")
@@ -117,8 +177,24 @@ func (config *ConnectionConfig) Validate() error {
 		ids[e.ID] = true
 		protocolOnly := e
 		protocolOnly.ForwardMode = ""
-		if protocolOnly.AdapterType() < 0 && e.Protocol != "rerank" {
+		if protocolOnly.AdapterType() < 0 && !isMediaConnectionProtocol(e.Protocol) {
 			return fmt.Errorf("unsupported endpoint protocol: %s", e.Protocol)
+		}
+		if e.Protocol == "image_generation" || e.Protocol == "image_edit" {
+			hasMediaFeature = true
+			if mediaProtocols[e.Protocol] {
+				return fmt.Errorf("only one %s endpoint may be configured per channel", e.Protocol)
+			}
+			mediaProtocols[e.Protocol] = true
+			if e.URLMode != "base" {
+				return fmt.Errorf("image endpoints require base URL mode")
+			}
+			if e.ForwardMode != "" && e.ForwardMode != "convert" {
+				return fmt.Errorf("image endpoints require standard forwarding")
+			}
+			if e.Compatibility != "" {
+				return fmt.Errorf("image endpoints do not support compatibility profiles")
+			}
 		}
 		if e.URLMode != "base" && e.URLMode != "full" {
 			return fmt.Errorf("invalid endpoint URL mode")
@@ -137,8 +213,26 @@ func (config *ConnectionConfig) Validate() error {
 			if err := validateCatieTaskEndpoint(e, parsedURL); err != nil {
 				return err
 			}
+		case EndpointTransportLupiImageTasks:
+			mediaTaskEndpoints++
+			if err := validateImageTaskEndpoint(e, parsedURL, EndpointTransportLupiImageTasks); err != nil {
+				return err
+			}
+		case EndpointTransportPipiImageTasks:
+			mediaTaskEndpoints++
+			if err := validateImageTaskEndpoint(e, parsedURL, EndpointTransportPipiImageTasks); err != nil {
+				return err
+			}
 		default:
 			return fmt.Errorf("invalid endpoint transport: %s", e.Transport)
+		}
+		if e.BackgroundReplay {
+			hasMediaFeature = true
+			if e.Protocol != "chat" || e.EffectiveTransport() != EndpointTransportDirect ||
+				(e.URLMode != "base" && e.URLMode != "full") || (e.ForwardMode != "" && e.ForwardMode != "convert") ||
+				e.Compatibility != "" {
+				return fmt.Errorf("background replay requires a direct standard Chat endpoint using base or full URL mode")
+			}
 		}
 		if strings.Contains(e.URL, "{model}") && (!strings.Contains(parsedURL.Path, "{model}") || strings.Contains(parsedURL.RawQuery, "{model}") || strings.Contains(parsedURL.Host, "{model}")) {
 			return fmt.Errorf("model placeholder must occur only in the URL path")
@@ -159,6 +253,9 @@ func (config *ConnectionConfig) Validate() error {
 				return fmt.Errorf("unsupported passthrough configuration")
 			}
 		}
+		if mediaTaskEndpoints > 0 && (e.Protocol == "image_generation" || e.Protocol == "image_edit") {
+			hasMediaFeature = true
+		}
 		if strings.Contains(e.URL, "{model}") && (e.URLMode != "full" || (e.Protocol != "gemini" && e.Protocol != "cloudflare")) {
 			return fmt.Errorf("model placeholder is only allowed for native full URLs")
 		}
@@ -174,11 +271,17 @@ func (config *ConnectionConfig) Validate() error {
 			}
 		}
 	}
-	if config.Version == ConnectionConfigVersionDirect && taskEndpoints != 0 {
+	if config.Version == ConnectionConfigVersionDirect && (taskEndpoints != 0 || mediaTaskEndpoints != 0 || hasMediaFeature) {
 		return fmt.Errorf("task transport requires connection config version %d", ConnectionConfigVersionTasks)
 	}
 	if config.Version == ConnectionConfigVersionTasks && taskEndpoints == 0 {
 		return fmt.Errorf("connection config version %d requires at least one task endpoint", ConnectionConfigVersionTasks)
+	}
+	if config.Version == ConnectionConfigVersionTasks && (mediaTaskEndpoints != 0 || hasMediaFeature) {
+		return fmt.Errorf("image endpoints and background replay require connection config version %d", ConnectionConfigVersionMedia)
+	}
+	if config.Version == ConnectionConfigVersionMedia && !hasMediaFeature {
+		return fmt.Errorf("connection config version %d requires an image endpoint or background replay", ConnectionConfigVersionMedia)
 	}
 	switch config.Catalog.Format {
 	case "manual", "openai", "anthropic", "gemini", "cloudflare":
@@ -188,10 +291,39 @@ func (config *ConnectionConfig) Validate() error {
 	if config.Catalog.Format != "manual" && !ids[config.Catalog.EndpointID] {
 		return fmt.Errorf("model catalog endpoint does not exist")
 	}
+	if config.Catalog.Format != "manual" {
+		for _, endpoint := range config.Endpoints {
+			if endpoint.ID == config.Catalog.EndpointID && (endpoint.Protocol == "image_generation" || endpoint.Protocol == "image_edit") {
+				return fmt.Errorf("image endpoint cannot be used as a model catalog source")
+			}
+		}
+	}
 	if config.Catalog.URL != "" {
 		if _, err := validateConnectionURL(config.Catalog.URL); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func validateImageTaskEndpoint(e ChannelEndpoint, endpointURL *url.URL, transport string) error {
+	if e.Protocol != "image_generation" && e.Protocol != "image_edit" {
+		return fmt.Errorf("%s transport requires an image endpoint", transport)
+	}
+	if e.Protocol == "image_edit" && transport == EndpointTransportLupiImageTasks {
+		return fmt.Errorf("Lupi image task transport supports generation endpoints only")
+	}
+	if e.URLMode != "base" || (e.ForwardMode != "" && e.ForwardMode != "convert") || e.Compatibility != "" {
+		return fmt.Errorf("%s transport requires a standard image endpoint in base URL mode", transport)
+	}
+	if e.Auth != "default" && e.Auth != "bearer" {
+		return fmt.Errorf("%s transport requires Bearer authentication", transport)
+	}
+	if strings.TrimSpace(e.TaskAPIURL) != "" {
+		return fmt.Errorf("%s transport derives task URLs from the endpoint origin", transport)
+	}
+	if endpointURL == nil {
+		return fmt.Errorf("invalid image endpoint URL")
 	}
 	return nil
 }
@@ -299,7 +431,7 @@ func (c *Channel) ResolveConnectionPlans(r *tm.InternalLLMRequest, groupFormat s
 	plans := []ConnectionPlan{}
 	for i := range c.ConnectionConfig.Endpoints {
 		e := &c.ConnectionConfig.Endpoints[i]
-		if e.Protocol == "rerank" {
+		if isMediaConnectionProtocol(e.Protocol) {
 			continue
 		}
 		if c.SelectedEndpointID != "" && e.ID != c.SelectedEndpointID {
@@ -329,6 +461,28 @@ func (c *Channel) ResolveRerankConnectionPlan() *ConnectionPlan {
 	for i := range c.ConnectionConfig.Endpoints {
 		e := &c.ConnectionConfig.Endpoints[i]
 		if e.Protocol != "rerank" {
+			continue
+		}
+		if c.SelectedEndpointID != "" && e.ID != c.SelectedEndpointID {
+			continue
+		}
+		return &ConnectionPlan{Endpoint: e, AdapterType: -1}
+	}
+	return nil
+}
+
+// ResolveMediaConnectionPlan resolves an explicitly configured media endpoint.
+// It does not fall back to a legacy channel URL or to an unrelated protocol.
+func (c *Channel) ResolveMediaConnectionPlan(protocol string) *ConnectionPlan {
+	if c == nil || c.ConnectionConfig == nil || c.ConnectionConfig.Validate() != nil {
+		return nil
+	}
+	if protocol != "image_generation" && protocol != "image_edit" {
+		return nil
+	}
+	for i := range c.ConnectionConfig.Endpoints {
+		e := &c.ConnectionConfig.Endpoints[i]
+		if e.Protocol != protocol {
 			continue
 		}
 		if c.SelectedEndpointID != "" && e.ID != c.SelectedEndpointID {
@@ -402,6 +556,10 @@ func (e ChannelEndpoint) BuildURL(modelName string, stream bool) (string, error)
 			u.Path = root + "/responses"
 		case "rerank":
 			u.Path = root + "/rerank"
+		case "image_generation":
+			u.Path = root + "/images/generations"
+		case "image_edit":
+			u.Path = root + "/images/edits"
 		case "messages":
 			u.Path = root + "/messages"
 		case "embeddings":
