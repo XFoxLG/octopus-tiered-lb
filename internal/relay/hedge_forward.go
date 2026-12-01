@@ -120,7 +120,7 @@ func (ra *relayAttempt) canHedge() bool {
 		return false
 	}
 	plan, err := ra.channel.ConnectionPlanFor(ra.adapterType)
-	if err != nil || (plan.Endpoint != nil && plan.Endpoint.EffectiveTransport() != dbmodel.EndpointTransportDirect) {
+	if err != nil || (plan.Endpoint != nil && (plan.Endpoint.EffectiveTransport() != dbmodel.EndpointTransportDirect || plan.Endpoint.BackgroundReplay)) {
 		return false
 	}
 	switch req.inAdapter.(type) {

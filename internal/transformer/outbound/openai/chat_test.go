@@ -1489,3 +1489,47 @@ func TestChatOutboundTransformRequest_PreservesOpenAIXHighReasoningEffort(t *tes
 		t.Fatalf("expected openai reasoning_effort xhigh, got %q", got.ReasoningEffort)
 	}
 }
+
+func TestChatOutboundTransformRequest_MapsGeminiThinkingEffortForOpenAICompatibleEndpoint(t *testing.T) {
+	outbound := &ChatOutbound{}
+	tests := []struct {
+		model  string
+		effort string
+		want   string
+	}{
+		{model: "gemini-4-hydrogen", effort: "xhigh", want: "xhigh"},
+		{model: "gemini-4-neon", effort: "max", want: "xhigh"},
+		{model: "gemini-4-carbon", effort: "xhigh", want: "high"},
+		{model: "gemini-3.8-flash", effort: "minimal", want: "low"},
+	}
+	for _, tc := range tests {
+		request := &model.InternalLLMRequest{
+			Model:           tc.model,
+			ReasoningEffort: tc.effort,
+			Messages: []model.Message{{
+				Role: "user",
+				Content: model.MessageContent{
+					Content: loPtr("hello"),
+				},
+			}},
+		}
+
+		httpReq, err := outbound.TransformRequest(context.Background(), request, "https://proxy.example/v1", "sk-test")
+		if err != nil {
+			t.Fatalf("%s/%s TransformRequest() error = %v", tc.model, tc.effort, err)
+		}
+		body, err := io.ReadAll(httpReq.Body)
+		if err != nil {
+			t.Fatalf("%s/%s failed to read request body: %v", tc.model, tc.effort, err)
+		}
+		var got struct {
+			ReasoningEffort string `json:"reasoning_effort,omitempty"`
+		}
+		if err := transformer.Unmarshal(body, &got); err != nil {
+			t.Fatalf("%s/%s failed to unmarshal request body: %v", tc.model, tc.effort, err)
+		}
+		if got.ReasoningEffort != tc.want {
+			t.Fatalf("%s/%s reasoning_effort = %q, want %q", tc.model, tc.effort, got.ReasoningEffort, tc.want)
+		}
+	}
+}

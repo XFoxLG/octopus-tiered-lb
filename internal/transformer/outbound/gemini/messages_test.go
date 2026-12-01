@@ -2,10 +2,117 @@ package gemini
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
+	"github.com/lingyuins/octopus/internal/transformer"
 	"github.com/lingyuins/octopus/internal/transformer/model"
 )
+
+func TestGeminiThinkingLevelFamiliesWireUseThinkingLevelOnly(t *testing.T) {
+	cases := []struct {
+		model     string
+		effort    string
+		budget    int64
+		useBudget bool
+		wantLevel string
+	}{
+		{model: "gemini-4-carbon", effort: "xhigh", wantLevel: "high"},
+		{model: "gemini-4-hydrogen", effort: "xhigh", wantLevel: "xhigh"},
+		{model: "gemini-4-neon", effort: "xhigh", wantLevel: "xhigh"},
+		{model: "gemini-4-carbon", budget: 32768, useBudget: true, wantLevel: "high"},
+		{model: "gemini-4-hydrogen", budget: 32768, useBudget: true, wantLevel: "xhigh"},
+		{model: "gemini-3.8-flash", effort: "minimal", wantLevel: "low"},
+		{model: "gemini-robotics-er-2-preview", effort: "xhigh", wantLevel: "high"},
+		{model: "gemini-nano-banana-2.1", effort: "low", wantLevel: "minimal"},
+	}
+	for _, tc := range cases {
+		testName := tc.model + "/" + tc.effort
+		if tc.useBudget {
+			testName += "/budget"
+		}
+		t.Run(testName, func(t *testing.T) {
+			text := "hello"
+			request := &model.InternalLLMRequest{
+				Model:           tc.model,
+				ReasoningEffort: tc.effort,
+				Messages: []model.Message{{
+					Role:    "user",
+					Content: model.MessageContent{Content: &text},
+				}},
+			}
+			if tc.useBudget {
+				request.ReasoningBudget = &tc.budget
+			}
+			geminiRequest, err := convertLLMToGeminiRequest(request)
+			if err != nil {
+				t.Fatalf("convertLLMToGeminiRequest() error = %v", err)
+			}
+			body, err := transformer.Marshal(geminiRequest)
+			if err != nil {
+				t.Fatalf("marshal Gemini request: %v", err)
+			}
+
+			var payload map[string]any
+			if err := json.Unmarshal(body, &payload); err != nil {
+				t.Fatalf("decode Gemini request: %v", err)
+			}
+			generationConfig, ok := payload["generationConfig"].(map[string]any)
+			if !ok {
+				t.Fatalf("generationConfig missing from %s", body)
+			}
+			thinkingConfig, ok := generationConfig["thinkingConfig"].(map[string]any)
+			if !ok {
+				t.Fatalf("thinkingConfig missing from %s", body)
+			}
+			if got := thinkingConfig["thinkingLevel"]; got != tc.wantLevel {
+				t.Fatalf("thinkingLevel = %v, want %q (body %s)", got, tc.wantLevel, body)
+			}
+			if _, ok := thinkingConfig["thinkingBudget"]; ok {
+				t.Fatalf("thinking-level model wire body must omit thinkingBudget: %s", body)
+			}
+		})
+	}
+}
+
+func TestGemini25FlashLiteWireUsesThinkingBudget(t *testing.T) {
+	text := "hello"
+	request := &model.InternalLLMRequest{
+		Model:           "gemini-2.5-flash-lite",
+		ReasoningEffort: "high",
+		Messages: []model.Message{{
+			Role:    "user",
+			Content: model.MessageContent{Content: &text},
+		}},
+	}
+	geminiRequest, err := convertLLMToGeminiRequest(request)
+	if err != nil {
+		t.Fatalf("convertLLMToGeminiRequest() error = %v", err)
+	}
+	body, err := transformer.Marshal(geminiRequest)
+	if err != nil {
+		t.Fatalf("marshal Gemini request: %v", err)
+	}
+
+	var payload map[string]any
+	if err := json.Unmarshal(body, &payload); err != nil {
+		t.Fatalf("decode Gemini request: %v", err)
+	}
+	generationConfig, ok := payload["generationConfig"].(map[string]any)
+	if !ok {
+		t.Fatalf("generationConfig missing from %s", body)
+	}
+	thinkingConfig, ok := generationConfig["thinkingConfig"].(map[string]any)
+	if !ok {
+		t.Fatalf("thinkingConfig missing from %s", body)
+	}
+	if got := thinkingConfig["thinkingBudget"]; got != float64(24576) {
+		t.Fatalf("thinkingBudget = %v, want 24576 (body %s)", got, body)
+	}
+	if _, ok := thinkingConfig["thinkingLevel"]; ok {
+		t.Fatalf("Gemini 2.5 Flash-Lite wire body must omit thinkingLevel: %s", body)
+	}
+}
 
 func TestCleanGeminiSchemaRemovesNewlyUnsupportedKeywords(t *testing.T) {
 	schema := map[string]any{

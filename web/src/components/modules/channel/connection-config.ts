@@ -9,15 +9,25 @@ export function newConnectionConfig(): ConnectionConfig {
 }
 
 export function normalizeConnectionConfig(config: ConnectionConfig): ConnectionConfig {
+    const mediaFeature = config.endpoints.some((endpoint) =>
+        endpoint.protocol === 'image_generation' || endpoint.protocol === 'image_edit' || endpoint.background_replay
+        || endpoint.transport === 'lupi_image_tasks' || endpoint.transport === 'pipi_image_tasks');
     return {
         ...config,
-        version: config.endpoints.some((endpoint) => endpoint.transport === 'catie_tasks') ? 2 : 1,
+        version: mediaFeature ? 3 : config.endpoints.some((endpoint) => endpoint.transport === 'catie_tasks') ? 2 : 1,
     };
 }
 
 export function canUseTaskTransport(endpoint: ChannelEndpoint): boolean {
     return endpoint.protocol === 'chat' && (!endpoint.forward_mode || endpoint.forward_mode === 'convert')
         && !endpoint.compatibility && ['default', 'bearer'].includes(endpoint.auth);
+}
+
+export function canUseImageTaskTransport(endpoint: ChannelEndpoint, transport: 'lupi_image_tasks' | 'pipi_image_tasks'): boolean {
+    if (!['image_generation', 'image_edit'].includes(endpoint.protocol)) return false;
+    if (transport === 'lupi_image_tasks' && endpoint.protocol !== 'image_generation') return false;
+    return (!endpoint.forward_mode || endpoint.forward_mode === 'convert') && !endpoint.compatibility
+        && ['default', 'bearer'].includes(endpoint.auth) && endpoint.url_mode === 'base';
 }
 
 export function taskURLProblem(endpoint: ChannelEndpoint): 'required' | 'invalid' | 'origin' | 'query' | undefined {
@@ -53,6 +63,20 @@ export function catalogFormatForEndpointProtocol(protocol: ChannelEndpoint['prot
     return CATALOG_FORMAT_BY_PROTOCOL[protocol];
 }
 
+export function imageTaskTransportPreviews(endpoint: ChannelEndpoint): { submit: string; query: string } | null {
+    if (!['lupi_image_tasks', 'pipi_image_tasks'].includes(endpoint.transport || '')) return null;
+    try {
+        const base = new URL(endpoint.url);
+        if (!['http:', 'https:'].includes(base.protocol)) return null;
+        const submit = connectionURLPreview(endpoint);
+        const origin = safePreview(new URL(base.origin));
+        const query = endpoint.transport === 'lupi_image_tasks'
+            ? `${origin}api/image-tasks?ids={task_id}`
+            : `${origin}api/v1/tasks/{task_id}`;
+        return { submit, query };
+    } catch { return null; }
+}
+
 /**
  * 目录格式与生成接口协议是独立设置；只有当前格式确实是“旧接口协议的默认格式”时，
  * 切换来源接口才自动跟随，避免覆盖用户特意选好的解析器。
@@ -79,7 +103,7 @@ export function connectionURLPreview(endpoint: ChannelEndpoint, model = 'MODEL',
             url.pathname = decodeURI(url.pathname).replaceAll('{model}', model.replace(/^models\//, ''));
         } else {
             const root = url.pathname.replace(/\/+$/, '') || (endpoint.protocol === 'gemini' ? '/v1beta' : endpoint.protocol === 'cloudflare' ? '' : '/v1');
-            const suffix = { chat: '/chat/completions', responses: '/responses', messages: '/messages', embeddings: '/embeddings', rerank: '/rerank', gemini: `/models/${model.replace(/^models\//, '')}:generateContent`, cloudflare: `/ai/run/${model}`, volcengine: '/responses', codex: '/responses' }[endpoint.protocol];
+            const suffix = { chat: '/chat/completions', responses: '/responses', messages: '/messages', embeddings: '/embeddings', rerank: '/rerank', image_generation: '/images/generations', image_edit: '/images/edits', gemini: `/models/${model.replace(/^models\//, '')}:generateContent`, cloudflare: `/ai/run/${model}`, volcengine: '/responses', codex: '/responses' }[endpoint.protocol];
             url.pathname = root + suffix;
         }
         if (endpoint.protocol === 'gemini' && stream) {

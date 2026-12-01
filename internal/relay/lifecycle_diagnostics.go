@@ -64,6 +64,46 @@ func (trace *relayRequestTrace) recordTaskSnapshot(attempt int, snapshot catieta
 	})
 }
 
+func (trace *relayRequestTrace) recordExternalTaskSnapshot(attempt int, task model.RelayTaskDiagnostics) {
+	if trace == nil || task.Transport == "" {
+		return
+	}
+	taskCopy := task
+	trace.mutex.Lock()
+	defer trace.mutex.Unlock()
+	diagnostics := trace.ensureDiagnosticsLocked()
+	diagnostics.Task = &taskCopy
+	for i := range diagnostics.Attempts {
+		if diagnostics.Attempts[i].Attempt == attempt {
+			diagnostics.Attempts[i].Task = &taskCopy
+			return
+		}
+	}
+	diagnostics.Attempts = append(diagnostics.Attempts, model.RelayAttemptDiagnostics{
+		Attempt: attempt,
+		Task:    &taskCopy,
+	})
+}
+
+func (trace *relayRequestTrace) recordBackgroundReplay(attempt int) {
+	if trace == nil {
+		return
+	}
+	trace.mutex.Lock()
+	defer trace.mutex.Unlock()
+	diagnostics := trace.ensureDiagnosticsLocked()
+	for i := range diagnostics.Attempts {
+		if diagnostics.Attempts[i].Attempt == attempt {
+			diagnostics.Attempts[i].BackgroundReplayCount++
+			return
+		}
+	}
+	diagnostics.Attempts = append(diagnostics.Attempts, model.RelayAttemptDiagnostics{
+		Attempt:               attempt,
+		BackgroundReplayCount: 1,
+	})
+}
+
 func (trace *relayRequestTrace) recordAttemptNetwork(attempt, channelID int, protocol string, network *model.RelayNetworkDiagnostics, endpointID, modelName string, keyID int, lane string) {
 	trace.mutex.Lock()
 	defer trace.mutex.Unlock()

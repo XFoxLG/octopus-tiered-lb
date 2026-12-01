@@ -26,9 +26,18 @@ func (o *ResponseOutbound) TransformRequest(ctx context.Context, request *model.
 	if request == nil {
 		return nil, fmt.Errorf("request is nil")
 	}
+	if err := model.ValidateReasoningEffort(request.ReasoningEffort); err != nil {
+		return nil, err
+	}
+	if _, err := normalizeOpenAICompatReasoningIntent(request.Model, request.ReasoningEffort, request.ReasoningBudget); err != nil {
+		return nil, fmt.Errorf("resolve Responses reasoning control: %w", err)
+	}
 
 	// Convert to Responses API request format
-	responsesReq := ConvertToResponsesRequest(request)
+	responsesReq, err := ConvertToResponsesRequest(request)
+	if err != nil {
+		return nil, fmt.Errorf("resolve Responses request: %w", err)
+	}
 
 	body, err := transformer.Marshal(responsesReq)
 	if err != nil {
@@ -470,8 +479,17 @@ type ResponsesStreamEvent struct {
 
 // Conversion functions
 
-func ConvertToResponsesRequest(req *model.InternalLLMRequest) *ResponsesRequest {
-	reasoningEffort := normalizeOpenAICompatReasoningEffort(req.ReasoningEffort)
+func ConvertToResponsesRequest(req *model.InternalLLMRequest) (*ResponsesRequest, error) {
+	if req == nil {
+		return nil, fmt.Errorf("request is nil")
+	}
+	reasoningEffort, err := normalizeOpenAICompatReasoningIntent(req.Model, req.ReasoningEffort, req.ReasoningBudget)
+	if err != nil {
+		return nil, fmt.Errorf("resolve reasoning effort: %w", err)
+	}
+	if reasoningEffort == "none" {
+		reasoningEffort = ""
+	}
 
 	result := &ResponsesRequest{
 		Model:             req.Model,
@@ -526,7 +544,7 @@ func ConvertToResponsesRequest(req *model.InternalLLMRequest) *ResponsesRequest 
 		}
 	}
 
-	return result
+	return result, nil
 }
 
 func convertInstructionsFromMessages(msgs []model.Message) string {

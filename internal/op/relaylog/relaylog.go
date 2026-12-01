@@ -1351,6 +1351,77 @@ func RelayLogList(ctx context.Context, filter LogFilter, page, pageSize int) ([]
 	return result, nil
 }
 
+// RecentEndpointRequestObservations returns bounded network evidence from
+// already-recorded real relay attempts. It never reads request/response blobs.
+func RecentEndpointRequestObservations(ctx context.Context, channelID, limit int) ([]model.ChannelEndpointRequestObservation, error) {
+	if channelID <= 0 {
+		return nil, fmt.Errorf("channel ID must be positive")
+	}
+	if limit <= 0 {
+		return nil, fmt.Errorf("endpoint observation limit must be positive")
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	logPage, err := RelayLogList(ctx, LogFilter{
+		ChannelID:       &channelID,
+		IncludeAttempts: true,
+	}, 1, 100)
+	if err != nil {
+		return nil, fmt.Errorf("list recent relay attempts for channel %d: %w", channelID, err)
+	}
+
+	result := make([]model.ChannelEndpointRequestObservation, 0, limit)
+	for _, entry := range logPage {
+		if entry.Diagnostics == nil {
+			continue
+		}
+		attemptStatuses := make(map[int]model.ChannelAttempt, len(entry.Attempts))
+		for _, attempt := range entry.Attempts {
+			if attempt.ChannelID == channelID {
+				attemptStatuses[attempt.AttemptNum] = attempt
+			}
+		}
+		for _, attempt := range entry.Diagnostics.Attempts {
+			if attempt.ChannelID != channelID || attempt.EndpointID == "" || attempt.Network == nil {
+				continue
+			}
+			observation := model.ChannelEndpointRequestObservation{
+				EndpointID:     attempt.EndpointID,
+				Protocol:       attempt.Protocol,
+				Model:          attempt.Model,
+				Attempt:        attempt.Attempt,
+				StartedAt:      attempt.StartedAt,
+				EndedAt:        attempt.EndedAt,
+				TerminalSource: attempt.TerminalSource,
+				Network:        attempt.Network,
+			}
+			if observation.StartedAt == 0 {
+				observation.StartedAt = attempt.Network.PreparationAt
+			}
+			if recorded, ok := attemptStatuses[attempt.Attempt]; ok {
+				observation.HTTPStatus = recorded.HTTPStatus
+				observation.Status = string(recorded.Status)
+			}
+			if attempt.UpstreamError != nil {
+				observation.ErrorCode = attempt.UpstreamError.Code
+				if observation.ErrorCode == "" {
+					observation.ErrorCode = attempt.UpstreamError.Category
+				}
+			}
+			result = append(result, observation)
+		}
+	}
+
+	slices.SortStableFunc(result, func(a, b model.ChannelEndpointRequestObservation) int {
+		return cmp.Compare(b.StartedAt, a.StartedAt)
+	})
+	if len(result) > limit {
+		result = result[:limit]
+	}
+	return result, nil
+}
+
 // SetCacheForTest replaces the in-memory relay log cache for testing.
 // Returns a cleanup function that restores the previous cache.
 func SetCacheForTest(logs []model.RelayLog) func() {

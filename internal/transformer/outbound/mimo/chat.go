@@ -18,7 +18,9 @@ type ChatOutbound struct {
 
 func (o *ChatOutbound) TransformRequest(ctx context.Context, request *transformermodel.InternalLLMRequest, baseURL, key string) (*http.Request, error) {
 	compatRequest := openaioutbound.CloneRequestForOpenAICompat(request)
-	openaioutbound.SanitizeRequestForOpenAICompat(compatRequest, baseURL, true)
+	if err := openaioutbound.SanitizeRequestForOpenAICompat(compatRequest, baseURL, true); err != nil {
+		return nil, err
+	}
 
 	for i := range compatRequest.Messages {
 		if compatRequest.Messages[i].Role == "developer" {

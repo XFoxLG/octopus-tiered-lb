@@ -11,7 +11,7 @@ import (
 	"github.com/lingyuins/octopus/internal/transformer/outbound"
 )
 
-func TestTaskConnectionAndProbeEvidenceBackupV5RoundTrip(t *testing.T) {
+func TestTaskImageConnectionAndProbeEvidenceBackupRoundTrip(t *testing.T) {
 	source := initBackupTestDB(t, "tasks-source.db")
 	if err := db.InitLogDB("", "", false); err != nil {
 		t.Fatal(err)
@@ -19,7 +19,20 @@ func TestTaskConnectionAndProbeEvidenceBackupV5RoundTrip(t *testing.T) {
 	if err := source.AutoMigrate(&model.ChannelProbeRun{}, &model.ChannelProbeResult{}); err != nil {
 		t.Fatal(err)
 	}
-	config := &model.ConnectionConfig{Version: 2, Selection: "configured", Catalog: model.ModelCatalog{Format: "manual"}, Endpoints: []model.ChannelEndpoint{{ID: "task-chat", Protocol: "chat", URL: "https://fixture.example/v1", URLMode: "base", Auth: "bearer", ForwardMode: "convert", Transport: "catie_tasks", TaskAPIURL: "https://fixture.example/v1/openai/tasks", Headers: []model.CustomHeader{{HeaderKey: "X-Fixture", HeaderValue: "preserved"}}}}}
+	config := &model.ConnectionConfig{
+		Version:   model.ConnectionConfigVersionMedia,
+		Selection: "configured",
+		Catalog:   model.ModelCatalog{Format: "manual"},
+		Endpoints: []model.ChannelEndpoint{
+			{ID: "task-chat", Protocol: "chat", URL: "https://fixture.example/v1", URLMode: "base", Auth: "bearer", ForwardMode: "convert", Transport: "catie_tasks", TaskAPIURL: "https://fixture.example/v1/openai/tasks", Headers: []model.CustomHeader{{HeaderKey: "X-Fixture", HeaderValue: "preserved"}}},
+			{ID: "chat-replay", Protocol: "chat", URL: "https://fixture.example/v1", URLMode: "base", Auth: "bearer", ForwardMode: "convert", BackgroundReplay: true},
+			{ID: "lupi-images", Protocol: "image_generation", URL: "https://image.fixture.example", URLMode: "base", Auth: "bearer", Transport: model.EndpointTransportLupiImageTasks},
+			{ID: "pipi-edits", Protocol: "image_edit", URL: "https://pipi.fixture.example", URLMode: "base", Auth: "bearer", Transport: model.EndpointTransportPipiImageTasks},
+		},
+	}
+	if err := config.Validate(); err != nil {
+		t.Fatalf("connection config invalid before backup: %v", err)
+	}
 	ch := model.Channel{ID: 8, Name: "synthetic-tasks", Type: outbound.OutboundTypeOpenAIChat, ConnectionConfig: config}
 	if err := source.Create(&ch).Error; err != nil {
 		t.Fatal(err)
@@ -28,12 +41,16 @@ func TestTaskConnectionAndProbeEvidenceBackupV5RoundTrip(t *testing.T) {
 	if err := source.Create(&run).Error; err != nil {
 		t.Fatal(err)
 	}
-	evidence := &model.ChannelProbeEvidence{Source: "draft", Transport: "catie_tasks", EndpointID: "task-chat", Protocol: "chat", Model: "full-prefixed-model", KeyID: 61, TerminalObserved: true, GenerationState: "completed", Network: &model.RelayNetworkDiagnostics{TimingSource: "task_submission", PreparationAt: 1000, DispatchAt: 1001, ResponseHeadersAt: 1002, FirstBodyByteAt: 1050}, Task: &model.RelayTaskDiagnostics{Transport: "catie_tasks", Status: "completed", Done: true, Cursor: 2, PollCount: 1, CancelState: "not_requested", DeadlineAt: 1801000}}
+	task := &model.RelayTaskDiagnostics{Transport: model.EndpointTransportLupiImageTasks, TaskID: "lupi-task-123", SubmissionState: "accepted", Status: "success", Done: true, PollCount: 2, CancelState: "not_requested", DeadlineAt: 1801000}
+	evidence := &model.ChannelProbeEvidence{Source: "draft", Transport: model.EndpointTransportLupiImageTasks, EndpointID: "lupi-images", Protocol: "image_generation", Model: "image-1", KeyID: 61, TerminalObserved: true, GenerationState: "completed", Network: &model.RelayNetworkDiagnostics{TimingSource: "image_task_submission", PreparationAt: 1000, DispatchAt: 1001, ResponseHeadersAt: 1002, FirstBodyByteAt: 1050}, Task: task}
 	probe := model.ChannelProbeResult{ID: 32, RunID: 31, ChannelID: 8, ModelName: "full-prefixed-model", Kind: model.ProbeKindCapability, Item: model.ProbeItemStreaming, Verdict: model.ProbeVerdictPass, Evidence: evidence}
 	if err := source.Create(&probe).Error; err != nil {
 		t.Fatal(err)
 	}
-	entry := model.RelayLog{ID: 91, Diagnostics: &model.RelayDiagnostics{Version: 3, SelectedAttempt: 1, Task: evidence.Task, Network: evidence.Network, Probe: evidence}}
+	entry := model.RelayLog{ID: 91, Diagnostics: &model.RelayDiagnostics{
+		Version: model.RelayDiagnosticsVersion, SelectedAttempt: 1, Task: evidence.Task, Network: evidence.Network, Probe: evidence,
+		Attempts: []model.RelayAttemptDiagnostics{{Attempt: 1, EndpointID: "chat-replay", BackgroundReplayCount: 1, Task: task}},
+	}}
 	if err := source.Create(&entry).Error; err != nil {
 		t.Fatal(err)
 	}

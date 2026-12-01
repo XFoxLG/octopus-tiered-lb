@@ -50,6 +50,16 @@ func channelSupportsEndpoint(channel dbmodel.Channel, endpointType string) bool 
 			return false
 		}
 		return false
+	case dbmodel.EndpointTypeImageGeneration:
+		if channel.ConnectionConfig != nil {
+			for _, e := range channel.ConnectionConfig.Endpoints {
+				if e.Protocol == "image_generation" || e.Protocol == "image_edit" {
+					return true
+				}
+			}
+			return false
+		}
+		return false
 	default:
 		return false
 	}

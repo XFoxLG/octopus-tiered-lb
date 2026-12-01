@@ -6,7 +6,7 @@ import { ArrowDown, ArrowUp, ChevronDown, Plus, RefreshCw, Trash2 } from 'lucide
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useChannelConnectionPreview, type ChannelEndpoint, type ConnectionConfig } from '@/api/endpoints/channel';
-import { autoCatalogFormatOnEndpointChange, canUseTaskTransport, connectionURLPreview, newConnectionConfig, newEndpoint, normalizeConnectionConfig, taskTransportPreviews, taskURLProblem } from './connection-config';
+import { autoCatalogFormatOnEndpointChange, canUseImageTaskTransport, canUseTaskTransport, connectionURLPreview, imageTaskTransportPreviews, newConnectionConfig, newEndpoint, normalizeConnectionConfig, taskTransportPreviews, taskURLProblem } from './connection-config';
 
 const selectClass = 'h-11 w-full min-w-0 rounded-lg border border-border bg-card px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 const detailsSummaryClass = 'flex min-h-8 cursor-pointer list-none content-center items-center justify-between gap-2 rounded-md text-sm font-medium transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden';
@@ -76,10 +76,13 @@ export function ConnectionEditor({ value, onChange, channelId, idPrefix }: {
                 const prefix = `${idPrefix}-endpoint-${endpoint.id}`;
                 const previewURL = connectionURLPreview(endpoint);
                 const taskPreviews = taskTransportPreviews(endpoint);
+                const imageTaskPreviews = imageTaskTransportPreviews(endpoint);
                 const usesTasks = endpoint.transport === 'catie_tasks';
+                const usesImageTasks = endpoint.transport === 'lupi_image_tasks' || endpoint.transport === 'pipi_image_tasks';
                 const taskProblem = usesTasks ? taskURLProblem(endpoint) : undefined;
                 const tasksAllowed = canUseTaskTransport(endpoint);
                 const supportsForward = ['chat', 'responses', 'messages'].includes(endpoint.protocol);
+                const isImageProtocol = endpoint.protocol === 'image_generation' || endpoint.protocol === 'image_edit';
                 const keepLegacyOption = ['cloudflare', 'volcengine', 'codex'].includes(endpoint.protocol) || endpoint.compatibility === 'legacy' || endpoint.compatibility === 'legacy_mimo';
                 const canSwitchToStandard = endpoint.compatibility === 'legacy' || endpoint.compatibility === 'legacy_mimo';
                 return <li key={endpoint.id} className="min-w-0 space-y-3 rounded-lg border border-border p-3">
@@ -98,7 +101,10 @@ export function ConnectionEditor({ value, onChange, channelId, idPrefix }: {
                         <label className="min-w-0 space-y-1 text-sm" htmlFor={`${prefix}-protocol`}><span>{t('protocol')}</span>
                             <select id={`${prefix}-protocol`} className={selectClass} value={endpoint.protocol} disabled={usesTasks} onChange={(e) => {
                                 const protocol = e.target.value as ChannelEndpoint['protocol'];
-                                const catalog = { ...config.catalog, format: autoCatalogFormatOnEndpointChange(endpoint.protocol, protocol, config.catalog.format) };
+                                const isMedia = protocol === 'image_generation' || protocol === 'image_edit';
+                                const catalog = isMedia && config.catalog.endpoint_id === endpoint.id
+                                    ? { format: 'manual' as const }
+                                    : { ...config.catalog, format: autoCatalogFormatOnEndpointChange(endpoint.protocol, protocol, config.catalog.format) };
                                 emit({
                                     ...config,
                                     endpoints: config.endpoints.map((entry) => entry.id === endpoint.id ? {
@@ -107,11 +113,14 @@ export function ConnectionEditor({ value, onChange, channelId, idPrefix }: {
                                         compatibility: '',
                                         forward_mode: 'convert',
                                         auth: 'default',
+                                        transport: undefined,
+                                        task_api_url: undefined,
+                                        background_replay: false,
                                     } : entry),
                                     catalog,
                                 });
                             }}>
-                                <option value="chat">Chat Completions</option><option value="responses">Responses</option><option value="messages">Anthropic Messages</option><option value="gemini">Gemini generateContent</option><option value="embeddings">Embeddings</option><option value="rerank">Rerank</option>
+                                <option value="chat">Chat Completions</option><option value="responses">Responses</option><option value="messages">Anthropic Messages</option><option value="gemini">Gemini generateContent</option><option value="embeddings">Embeddings</option><option value="rerank">Rerank</option><option value="image_generation">{t('imageGeneration')}</option><option value="image_edit">{t('imageEdit')}</option>
                                 {['cloudflare', 'volcengine', 'codex'].includes(endpoint.protocol) && <optgroup label={t('legacy')}><option value={endpoint.protocol}>{endpoint.protocol}</option></optgroup>}
                             </select>
                         </label>
@@ -161,6 +170,38 @@ export function ConnectionEditor({ value, onChange, channelId, idPrefix }: {
                             {taskProblem && <span id={`${prefix}-task-url-error`} role="status" className="block text-xs text-destructive">{t(`taskURLProblems.${taskProblem}`)}</span>}
                         </label>}
                     </div>}
+                    {endpoint.protocol === 'chat' && <label className="flex min-w-0 items-start gap-2 text-sm">
+                        <input
+                            type="checkbox"
+                            className="mt-1 size-4 shrink-0 accent-primary"
+                            checked={!!endpoint.background_replay}
+                            disabled={usesTasks || endpoint.url_mode !== 'base' || !!endpoint.compatibility || !!endpoint.forward_mode && endpoint.forward_mode !== 'convert'}
+                            onChange={(event) => update(endpoint.id, { background_replay: event.target.checked })}
+                        />
+                        <span><span className="font-medium">{t('backgroundReplay')}</span><span className="mt-1 block text-xs text-muted-foreground">{t('backgroundReplayHint')}</span></span>
+                    </label>}
+                    {isImageProtocol && <div className="space-y-3 rounded-md border border-border/60 p-3">
+                        <label className="block min-w-0 space-y-1 text-sm" htmlFor={`${prefix}-image-transport`}>
+                            <span>{t('transport')}</span>
+                            <select id={`${prefix}-image-transport`} className={selectClass} value={usesImageTasks ? endpoint.transport : 'direct'} onChange={(event) => {
+                                const transport = event.target.value;
+                                update(endpoint.id, {
+                                    transport: transport === 'direct' ? undefined : transport as ChannelEndpoint['transport'],
+                                    task_api_url: undefined,
+                                });
+                            }}>
+                                <option value="direct">{t('transportDirect')}</option>
+                                <option value="lupi_image_tasks" disabled={!canUseImageTaskTransport(endpoint, 'lupi_image_tasks')}>{t('transportLupiTasks')}</option>
+                                <option value="pipi_image_tasks" disabled={!canUseImageTaskTransport(endpoint, 'pipi_image_tasks')}>{t('transportPipiTasks')}</option>
+                            </select>
+                            {endpoint.protocol === 'image_edit' && <span className="block text-xs text-muted-foreground">{t('lupiEditUnsupported')}</span>}
+                        </label>
+                        {imageTaskPreviews && <dl className="grid min-w-0 gap-2 text-xs text-muted-foreground">
+                            <div className="min-w-0"><dt>{t('taskSubmit')}</dt><dd className="break-all font-mono">{imageTaskPreviews.submit}</dd></div>
+                            <div className="min-w-0"><dt>{t('taskQuery')}</dt><dd className="break-all font-mono">{imageTaskPreviews.query}</dd></div>
+                        </dl>}
+                        {usesImageTasks && <p className="text-xs text-muted-foreground">{t('imageTaskHint')}</p>}
+                    </div>}
                     {usesTasks && <div className="min-w-0 rounded-md border border-border/60 p-3 text-sm">
                         <p className="font-medium">{t('taskEndpoints')}</p>
                         {taskPreviews ? <dl className="mt-2 grid min-w-0 gap-2 text-xs text-muted-foreground">
@@ -207,14 +248,14 @@ export function ConnectionEditor({ value, onChange, channelId, idPrefix }: {
                 <label className="block space-y-1 text-sm"><span>{t('catalogFormat')}</span><select className={selectClass} value={config.catalog.format} onChange={(e) => emit({ ...config, catalog: { ...config.catalog, format: e.target.value as ConnectionConfig['catalog']['format'], endpoint_id: config.catalog.endpoint_id || config.endpoints[0]?.id } })}>
                     <option value="manual">{t('manual')}</option><option value="openai">OpenAI data[]</option><option value="anthropic">Anthropic data[]</option><option value="gemini">Gemini models[]</option>{config.catalog.format === 'cloudflare' && <option value="cloudflare">Cloudflare result[] ({t('legacy')})</option>}
                 </select></label>
-                {config.catalog.format !== 'manual' && <>
+                        {config.catalog.format !== 'manual' && <>
                     <label className="block space-y-1 text-sm"><span>{t('catalogEndpoint')}</span><select className={selectClass} value={config.catalog.endpoint_id || ''} required onChange={(e) => {
                         const previousEndpoint = config.endpoints.find((entry) => entry.id === config.catalog.endpoint_id);
                         const nextEndpoint = config.endpoints.find((entry) => entry.id === e.target.value);
                         const format = previousEndpoint && nextEndpoint ? autoCatalogFormatOnEndpointChange(previousEndpoint.protocol, nextEndpoint.protocol, config.catalog.format) : config.catalog.format;
                         emit({ ...config, catalog: { ...config.catalog, endpoint_id: e.target.value, format } });
                     }}>
-                        <option value="" disabled>{t('selectEndpoint')}</option>{config.endpoints.map((endpoint, i) => <option key={endpoint.id} value={endpoint.id}>{i + 1}. {endpoint.protocol}</option>)}
+                                <option value="" disabled>{t('selectEndpoint')}</option>{config.endpoints.filter((endpoint) => !['image_generation', 'image_edit'].includes(endpoint.protocol)).map((endpoint) => <option key={endpoint.id} value={endpoint.id}>{config.endpoints.indexOf(endpoint) + 1}. {endpoint.protocol}</option>)}
                     </select></label>
                     <label className="block space-y-1 text-sm"><span>{t('catalogURL')}</span><Input type="url" value={config.catalog.url || ''} placeholder="https://example.com/v1/models" required={config.endpoints.find((e) => e.id === config.catalog.endpoint_id)?.url_mode === 'full'} onChange={(e) => emit({ ...config, catalog: { ...config.catalog, url: e.target.value } })} /></label>
                 </>}

@@ -188,6 +188,9 @@ func Handler(endpointType string, inboundType inbound.InboundType, c *gin.Contex
 	if err != nil {
 		return
 	}
+	// Parse model-name reasoning suffixes before model allowlist checks, deny
+	// rules, and routing so every layer sees the authorized base model name.
+	applyModelThinkingSuffixForEndpoint(endpointType, internalRequest)
 	supportedModels := c.GetString("supported_models")
 	if supportedModels != "" {
 		supportedModelsArray := strings.Split(supportedModels, ",")
@@ -205,10 +208,6 @@ func Handler(endpointType string, inboundType inbound.InboundType, c *gin.Contex
 	}
 
 	requestModel := internalRequest.Model
-	// 模型名思考后缀（model(high) / model(8192)）在这一步解析：剥离后的名字才是
-	// 分组/渠道路由与上报上游用的模型名；后缀本身转成请求级推理覆盖。
-	applyModelThinkingSuffix(internalRequest)
-	requestModel = internalRequest.Model
 	apiKeyID := c.GetInt("api_key_id")
 	var streamSession *relayStreamSession
 	var streamSessionOwned bool
@@ -364,18 +363,19 @@ func Handler(endpointType string, inboundType inbound.InboundType, c *gin.Contex
 
 	// 请求级上下文
 	req := &relayRequest{
-		c:                 c,
-		clientCtx:         c.Request.Context(),
-		operationCtx:      operationCtx,
-		inAdapter:         inAdapter,
-		internalRequest:   internalRequest,
-		metrics:           metrics,
-		apiKeyID:          apiKeyID,
-		requestModel:      requestModel,
-		groupEndpointType: group.EndpointType,
-		group:             &group, // 传递分组对象用于策略读取
-		iter:              iter,
-		streamSession:     streamSession,
+		c:                    c,
+		clientCtx:            c.Request.Context(),
+		operationCtx:         operationCtx,
+		inAdapter:            inAdapter,
+		internalRequest:      internalRequest,
+		metrics:              metrics,
+		apiKeyID:             apiKeyID,
+		requestModel:         requestModel,
+		groupEndpointType:    group.EndpointType,
+		group:                &group, // 传递分组对象用于策略读取
+		iter:                 iter,
+		streamSession:        streamSession,
+		backgroundReplayUsed: new(atomic.Bool),
 	}
 
 	maxRouteRetries := getMaxRouteRetries(&group)
@@ -441,6 +441,21 @@ func (ra *relayAttempt) attempt() attemptResult {
 			Written:  ra.streamOutputWasCommitted(),
 			Err:      fwdErr,
 			Decision: RetryDecision{Scope: ScopeAbortAll, Reason: "client disconnected", Code: statusCode, SkipFailureAccounting: true},
+		}
+	}
+	if errors.Is(fwdErr, errBackgroundReplayNoRetry) {
+		written := ra.streamOutputWasCommitted()
+		span.End(dbmodel.AttemptFailed, statusCode, "background-result replay failed; no additional generation")
+		return attemptResult{
+			Success: false,
+			Written: written,
+			Err:     fwdErr,
+			Decision: RetryDecision{
+				Scope:   ScopeAbortAll,
+				Reason:  "same-endpoint background-result replay failed; do not generate again on another key or channel",
+				Code:    statusCode,
+				IsError: true,
+			},
 		}
 	}
 
@@ -822,7 +837,30 @@ func (ra *relayAttempt) forward() (statusCode int, resultErr error) {
 		trace.wrapUpstreamRequest(ra.logAttemptNumber, ra.adapterType.String(), outboundRequest)
 	}
 
-	// 发送请求
+	ra.configureBackgroundReplay(plan, outboundRequest)
+	statusCode, err = ra.sendAndHandleRequest(ctx, outboundRequest)
+	if !errors.Is(err, errBackgroundQueueNotice) {
+		return statusCode, err
+	}
+	if isClientDisconnected(ra.clientCtx) {
+		return statusCode, errClientDisconnected
+	}
+	replayRequest, replayErr := ra.newBackgroundReplayRequest(outboundRequest, ctx)
+	if replayErr != nil {
+		return ra.backgroundReplayFailure(statusCode, replayErr)
+	}
+	if trace := relayRequestTraceFromContext(ra.c); trace != nil {
+		trace.recordBackgroundReplay(ra.logAttemptNumber)
+	}
+	ra.resetBackgroundReplayResponseState()
+	replayStatus, replayErr := ra.sendAndHandleRequest(ctx, replayRequest)
+	if replayErr != nil {
+		return ra.backgroundReplayFailure(replayStatus, replayErr)
+	}
+	return replayStatus, nil
+}
+
+func (ra *relayAttempt) sendAndHandleRequest(ctx context.Context, outboundRequest *http.Request) (int, error) {
 	response, dispatchGuard, err := ra.sendRequest(outboundRequest)
 	if dispatchGuard != nil {
 		defer dispatchGuard.Close()
@@ -850,13 +888,10 @@ func (ra *relayAttempt) forward() (statusCode int, resultErr error) {
 		)
 	}
 
-	// 检查响应状态
-	statusCode, err = ra.handleForwardResponse(response)
+	statusCode, err := ra.handleForwardResponse(response)
 	if err != nil {
 		return statusCode, err
 	}
-
-	// 处理响应
 	if ra.internalRequest.Stream != nil && *ra.internalRequest.Stream {
 		if err := ra.handleStreamResponse(ctx, response); err != nil {
 			var upstream *upstreamHTTPError
@@ -1517,6 +1552,7 @@ func (ra *relayAttempt) handleStreamResponse(ctx context.Context, response *http
 	}
 
 	noticeBuffer := &answerNoticeBuffer{}
+	backgroundBuffer := &backgroundQueueBuffer{}
 	var noticeTimer *time.Timer
 	var noticeTimerC <-chan time.Time
 	defer func() {
@@ -1544,6 +1580,26 @@ func (ra *relayAttempt) handleStreamResponse(ctx context.Context, response *http
 		hasVisibleContent = true
 		hasDownstreamOutput = ra.streamOutputWasCommitted()
 	}
+	flushBackground := func() {
+		if len(backgroundBuffer.payloads) == 0 {
+			return
+		}
+		bufferedText := backgroundBuffer.text
+		writeReasoningBuffer(ra, backgroundBuffer.payloads, &clientDisconnected, markClientDisconnected, logClientDisconnected)
+		if !clientDisconnected {
+			ra.metrics.SetClientFirstFlushTime(time.Now())
+		}
+		backgroundBuffer.payloads, backgroundBuffer.bytes, backgroundBuffer.released = nil, 0, true
+		backgroundBuffer.text = ""
+		if strings.TrimSpace(bufferedText) != "" {
+			hasVisibleContent = true
+			if writer, ok := ra.c.Writer.(*relayResponseWriter); ok {
+				writer.markVisible()
+			}
+		}
+		ra.hedgeVisibleChunk = true
+		hasDownstreamOutput = ra.streamOutputWasCommitted()
+	}
 	blockNotice := func() error {
 		ra.streamTermination = answerNoticeTermination()
 		ra.streamTermination.ProviderReason = ra.streamFinishReason
@@ -1561,6 +1617,15 @@ func (ra *relayAttempt) handleStreamResponse(ctx context.Context, response *http
 		if noticeBuffer.blocked() {
 			return blockNotice()
 		}
+		if backgroundBuffer.matches() && ra.shouldReplayBackgroundNotice(backgroundBuffer.text) {
+			backgroundBuffer.payloads = nil
+			backgroundBuffer.bytes = 0
+			backgroundBuffer.text = ""
+			reasoningBuffer = nil
+			reasoningBufferBytes = 0
+			return errBackgroundQueueNotice
+		}
+		flushBackground()
 		flushNotice()
 		// A provider refusal, prompt block, pause_turn, or context exhaustion
 		// must be delivered as-is rather than retried with the identical
@@ -1828,6 +1893,7 @@ func (ra *relayAttempt) handleStreamResponse(ctx context.Context, response *http
 		var chunkHasVisible bool
 		var err error
 		ra.streamChunkReasoningBytes, ra.streamChunkStructural, ra.streamChunkControl = 0, false, false
+		ra.streamChunkReplayEligible = false
 		if !rawSSEHasData(r.frame) {
 			data = r.frame
 			ra.streamChunkControl = true
@@ -1852,6 +1918,11 @@ func (ra *relayAttempt) handleStreamResponse(ctx context.Context, response *http
 			emitStreamInterruption(transformErr, false)
 			return transformErr
 		}
+		backgroundQueueHeld := false
+		if ra.backgroundReplayEnabled && !ra.canPassthroughStream() && ra.streamChunkReplayEligible &&
+			!ra.streamChunkControl && ra.streamChunkReasoningBytes == 0 {
+			backgroundQueueHeld = backgroundBuffer.observe(ra.streamAnswerText, ra.streamAnswerBypass, data)
+		}
 		if terminalTailTimer != nil && (!ra.streamSawTerminalEvent || ra.hasUnfinishedObservedStreamChoices()) {
 			if !terminalTailTimer.Stop() {
 				select {
@@ -1873,7 +1944,7 @@ func (ra *relayAttempt) handleStreamResponse(ctx context.Context, response *http
 		if isSSEDoneMarker(r.data) {
 			sawDoneMarker = true
 		}
-		if firstVisibleOutputDeadlineReached && (!chunkHasVisible || len(data) == 0) {
+		if firstVisibleOutputDeadlineReached && (!chunkHasVisible || backgroundQueueHeld || len(data) == 0) {
 			// A declared terminal response (for example, a prompt block) is a
 			// valid no-output outcome. Metadata without a terminal declaration is
 			// not: the visible-output deadline still applies.
@@ -1893,7 +1964,7 @@ func (ra *relayAttempt) handleStreamResponse(ctx context.Context, response *http
 			}
 			continue
 		}
-		if chunkHasVisible && firstVisibleOutputPending {
+		if chunkHasVisible && !backgroundQueueHeld && firstVisibleOutputPending {
 			ra.metrics.SetUpstreamFirstVisibleTime(time.Now())
 			firstVisibleOutputPending = false
 			stopFirstVisibleOutputTimer()
@@ -1920,6 +1991,10 @@ func (ra *relayAttempt) handleStreamResponse(ctx context.Context, response *http
 		if ra.streamSawTerminalEvent && !ra.hasUnfinishedObservedStreamChoices() && noticeBuffer.blocked() {
 			return blockNotice()
 		}
+		if backgroundQueueHeld {
+			continue
+		}
+		flushBackground()
 		if shouldHoldNotice && noticeBuffer.bytes+len(data) <= answerNoticeLimit {
 			noticeBuffer.payloads = append(noticeBuffer.payloads, data)
 			noticeBuffer.bytes += len(data)
@@ -2149,31 +2224,48 @@ func (ra *relayAttempt) transformStreamData(ctx context.Context, data string) ([
 		ra.extractLeadingInlineReasoningStream(internalStream)
 	}
 	hasVisible := streamChunkHasEffectiveOutput(internalStream)
-	if ra.networkObserver != nil {
-		ra.networkObserver.EffectiveOutput(streamChunkReasoningBytes(internalStream) > 0, hasVisible, false)
-	}
 	ra.streamChunkControl = streamChunkIsEmptyControl(internalStream)
 	ra.streamChunkStructural = streamChunkStructure(internalStream)
 	ra.streamAnswerText, ra.streamAnswerBypass = answerText(internalStream, true)
 	reasoningBytes := streamChunkReasoningBytes(internalStream)
 	ra.streamChunkReasoningBytes = reasoningBytes
-	if hasVisible {
+	ra.streamChunkReplayEligible = streamChunkCanBeBackgroundNotice(internalStream)
+	queueNoticePrefix := ra.observeBackgroundQueuePrefix(
+		ra.streamAnswerText,
+		ra.streamAnswerBypass,
+		ra.streamChunkReplayEligible && reasoningBytes == 0,
+	)
+	if ra.networkObserver != nil {
+		ra.networkObserver.EffectiveOutput(reasoningBytes > 0, hasVisible && !queueNoticePrefix, false)
+	}
+	if hasVisible && !queueNoticePrefix {
 		ra.setKeepalivePhase(relayKeepalivePhaseBodyWait)
 	} else if reasoningBytes > 0 {
 		ra.setKeepalivePhase(relayKeepalivePhaseReasoningWait)
 	}
 	if ra.metrics != nil && ra.metrics.RequestTrace != nil {
+		visibleBytes := 0
+		if !queueNoticePrefix {
+			visibleBytes = streamChunkVisibleBytes(internalStream)
+		}
 		ra.metrics.RequestTrace.recordStreamChunk(
 			ra.logAttemptNumber,
 			reasoningBytes,
-			hasVisible,
-			streamChunkVisibleBytes(internalStream),
-			streamChunkToolDeltaCount(internalStream),
+			hasVisible && !queueNoticePrefix,
+			visibleBytes,
+			func() int {
+				if queueNoticePrefix {
+					return 0
+				}
+				return streamChunkToolDeltaCount(internalStream)
+			}(),
 		)
 	}
 
 	ra.recordStreamTermination(internalStream)
-	ra.observeOutputText(streamChunkVisibleBytes(internalStream) > 0)
+	if !queueNoticePrefix {
+		ra.observeOutputText(streamChunkVisibleBytes(internalStream) > 0)
+	}
 	if ra.canPassthroughStream() {
 		// Aggregation is observational; the inbound renderer cannot rewrite raw frames.
 		_, _ = ra.inAdapter.TransformStream(ctx, internalStream)
@@ -2348,6 +2440,8 @@ func (ra *relayAttempt) handleResponse(ctx context.Context, response *http.Respo
 		logRelayErrorfByContext(err, "failed to transform response: %v", err)
 		return fmt.Errorf("failed to transform outbound response: %w", err)
 	}
+	text, bypass := answerText(internalResponse, false)
+	backgroundNotice := !bypass && ra.backgroundReplayEnabled && isOdyfreeBackgroundQueueNotice(text)
 	if ra.networkObserver != nil {
 		// A buffered JSON response exposes content only after parsing. Usage and
 		// successful HTTP headers alone are not output or protocol completion.
@@ -2361,7 +2455,7 @@ func (ra *relayAttempt) handleResponse(ctx context.Context, response *http.Respo
 				visible = visible || streamChunkHasEffectiveOutput(copy)
 			}
 		}
-		ra.networkObserver.EffectiveOutput(reasoning, visible, terminal)
+		ra.networkObserver.EffectiveOutput(reasoning, visible && !backgroundNotice, terminal)
 	}
 
 	applyReasoningExhaustedHeader(ra.c, internalResponse)
@@ -2370,7 +2464,9 @@ func (ra *relayAttempt) handleResponse(ctx context.Context, response *http.Respo
 		ra.metrics.SetInternalResponse(internalResponse, ra.internalRequest.Model)
 		return providerTerminalFailureError(termination)
 	}
-	text, bypass := answerText(internalResponse, false)
+	if !bypass && ra.shouldReplayBackgroundNotice(text) {
+		return errBackgroundQueueNotice
+	}
 	if !bypass && isExplicitAnswerNotice(text) {
 		termination := answerNoticeTermination()
 		termination.ProviderReason = internalResponse.Termination.ProviderReason
@@ -2899,6 +2995,14 @@ func executeRelay(req *relayRequest, group dbmodel.Group, requestModel string, m
 					return result.Err
 				case ScopeAbortAll:
 					lastErr = result.Err
+					// A first-visible timeout exhausts the request-wide deadline,
+					// but operationCtx itself remains live. Use the common
+					// terminal path so we neither walk every remaining candidate
+					// with an already-expired dispatch deadline nor omit the
+					// downstream terminal error when no semantic output was sent.
+					if errors.Is(result.Err, errFirstVisibleOutputTimeout) {
+						goto exhausted
+					}
 					req.metrics.Save(false, result.Err, currentAttempts)
 					return result.Err
 				case ScopeSameChannel:

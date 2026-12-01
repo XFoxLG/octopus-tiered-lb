@@ -32,6 +32,9 @@ func (o *MessageOutbound) TransformRequest(ctx context.Context, request *model.I
 	if request == nil {
 		return nil, fmt.Errorf("request is nil")
 	}
+	if err := model.ValidateReasoningEffort(request.ReasoningEffort); err != nil {
+		return nil, err
+	}
 
 	// Convert to Anthropic request format
 	anthropicReq := convertToAnthropicRequest(request)
@@ -353,13 +356,13 @@ func convertToAnthropicRequest(req *model.InternalLLMRequest) *anthropicModel.Me
 	// 1) 客户端显式 budget_tokens（ReasoningBudget）→ 保留 enabled+budget，兼容老请求
 	// 2) 有 reasoning effort（含 AdaptiveThinking / OpenAI reasoning_effort）→
 	//    与 Claude Code 一致：adaptive + output_config.effort 原样透传，不再猜 budget
-	if req.ReasoningBudget != nil && *req.ReasoningBudget <= 0 {
+	if req.ReasoningBudget != nil && *req.ReasoningBudget == crossThinking.BudgetNone {
 		// 显式 0/-1 是「关闭思考 / 动态分配」，但 Anthropic 的 enabled thinking
 		// 又要求 1024 ≤ budget < max_tokens，无法如实表达；原样钳制会把
 		// 「关闭」变成 1024 的意外思考。与 convertToAnthropicRequest 对空
 		// effort 的既有处理一致：省略 thinking 字段，让上游用默认行为。
 		// （模型名后缀 `(none)` 走的就是这条路径。）
-	} else if req.ReasoningBudget != nil {
+	} else if req.ReasoningBudget != nil && *req.ReasoningBudget > crossThinking.BudgetNone {
 		// 手动 thinking 必须满足 budget_tokens ∈ [1024, max_tokens)，
 		// 违反约束的组合在上游是 400；出站前按 new-api 口径钳制（v2.9.1 fix-p1）。
 		budgetTokens := getThinkingBudget(req.ReasoningEffort, req.ReasoningBudget)
@@ -379,12 +382,18 @@ func convertToAnthropicRequest(req *model.InternalLLMRequest) *anthropicModel.Me
 			Type:         anthropicModel.ThinkingTypeEnabled,
 			BudgetTokens: budgetTokens,
 		}
-	} else if effort := strings.TrimSpace(req.ReasoningEffort); effort != "" {
+	} else if req.AdaptiveThinking || strings.TrimSpace(req.ReasoningEffort) != "" {
 		result.Thinking = &anthropicModel.Thinking{
 			Type: anthropicModel.ThinkingTypeAdaptive,
 		}
-		result.OutputConfig = &anthropicModel.OutputConfig{
-			Effort: normalizeAnthropicEffort(effort),
+		effort := strings.TrimSpace(req.ReasoningEffort)
+		if crossThinking.NormalizeEffort(effort) == "auto" {
+			effort = ""
+		}
+		if effort != "" {
+			result.OutputConfig = &anthropicModel.OutputConfig{
+				Effort: normalizeAnthropicEffort(effort),
+			}
 		}
 	}
 
@@ -429,10 +438,14 @@ func convertToolChoice(choice *model.ToolChoice) *anthropicModel.ToolChoice {
 // thinking go through ReasoningBudget=0 instead of the adaptive branch.
 func normalizeAnthropicEffort(effort string) string {
 	normalized := strings.ToLower(strings.TrimSpace(effort))
-	if normalized == crossThinking.EffortMinimal {
+	switch normalized {
+	case crossThinking.EffortMinimal:
 		return crossThinking.EffortLow
+	case "auto":
+		return ""
+	default:
+		return normalized
 	}
-	return normalized
 }
 
 // resolveMaxTokens returns the effective limit plus the source recorded before

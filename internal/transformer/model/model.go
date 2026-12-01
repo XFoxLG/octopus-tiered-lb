@@ -312,6 +312,11 @@ func (r *InternalLLMRequest) Validate() error {
 	if !isEmbeddingRequest && !isChatRequest {
 		return errors.New("either messages or input is required")
 	}
+	if isChatRequest {
+		if err := ValidateReasoningEffort(r.ReasoningEffort); err != nil {
+			return err
+		}
+	}
 
 	// 验证 embedding 请求
 	if isEmbeddingRequest {

@@ -223,3 +223,15 @@ func TestValidateClientReasoningControls(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateReasoningEffortRejectsUnknownLevel(t *testing.T) {
+	if err := ValidateReasoningEffort("auto"); err != nil {
+		t.Fatalf("auto should be accepted: %v", err)
+	}
+	if err := ValidateReasoningEffort("xhigh"); err != nil {
+		t.Fatalf("xhigh should be accepted: %v", err)
+	}
+	if err := ValidateReasoningEffort("turbo"); err == nil {
+		t.Fatal("unknown level should be rejected")
+	}
+}

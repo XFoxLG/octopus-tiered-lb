@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -13,8 +14,10 @@ import (
 	"github.com/lingyuins/octopus/internal/model"
 	ch "github.com/lingyuins/octopus/internal/op/channel"
 	grp "github.com/lingyuins/octopus/internal/op/group"
+	"github.com/lingyuins/octopus/internal/store"
 	"github.com/lingyuins/octopus/internal/utils/log"
 	"github.com/lingyuins/octopus/internal/utils/xstrings"
+	"github.com/lingyuins/octopus/internal/utils/xurl"
 )
 
 // ProxyURLByConfigFunc 由 op 包在启动时注入，用于按代理池配置 ID 解析 URL。
@@ -132,7 +135,7 @@ func ChannelBaseUrlDelayUpdate(channel *model.Channel, ctx context.Context) erro
 	// Explicit interfaces use configured ordering. Never probe or rewrite their
 	// retained legacy addresses (those fields are the rollback snapshot).
 	if channel.ConnectionConfig != nil {
-		return nil
+		return updateConnectionEndpointConnectivity(channel, ctx)
 	}
 	newBaseUrls := make([]model.BaseUrl, 0, len(channel.BaseUrls))
 	allFailed := true
@@ -167,6 +170,100 @@ func ChannelBaseUrlDelayUpdate(channel *model.Channel, ctx context.Context) erro
 		return fmt.Errorf("all base URLs failed for channel %d", channel.ID)
 	}
 	return nil
+}
+
+func updateConnectionEndpointConnectivity(channel *model.Channel, ctx context.Context) error {
+	if len(channel.ConnectionConfig.Endpoints) == 0 {
+		return nil
+	}
+	httpClient, err := ChannelShortTimeoutHttpClient(channel)
+	if err != nil {
+		return fmt.Errorf("create endpoint probe client for channel %d: %w", channel.ID, err)
+	}
+	probeClient := *httpClient
+	// A connectivity check reports the first HTTP response, including redirects;
+	// it never follows an endpoint-controlled redirect to a second destination.
+	probeClient.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+
+	modelName := strings.TrimSpace(strings.Split(channel.Model+","+channel.CustomModel, ",")[0])
+	delayStore := store.GetChannelDelay()
+	var (
+		responded int
+		failures  []string
+	)
+	for index := range channel.ConnectionConfig.Endpoints {
+		endpoint := &channel.ConnectionConfig.Endpoints[index]
+		targetURL := endpoint.URL
+		var probeErr error
+		if endpoint.EffectiveTransport() == model.EndpointTransportCatieTasks {
+			targetURL = endpoint.TaskAPIURL
+		} else {
+			targetURL, probeErr = endpoint.BuildURL(modelName, false)
+		}
+
+		observation := model.ChannelEndpointConnectivity{
+			EndpointID:     endpoint.ID,
+			URLFingerprint: model.EndpointURLFingerprint(targetURL),
+		}
+		startedAt := time.Now()
+		if probeErr == nil {
+			var requestCtx context.Context
+			var cancel context.CancelFunc
+			requestCtx, cancel = context.WithTimeout(ctx, 30*time.Second)
+			request, requestErr := http.NewRequestWithContext(requestCtx, http.MethodHead, targetURL, nil)
+			if requestErr != nil {
+				probeErr = requestErr
+			} else {
+				pinnedCtx, safeErr := xurl.AssertSafeRequestWithPin(request)
+				if safeErr != nil {
+					probeErr = fmt.Errorf("endpoint URL is not allowed: %w", safeErr)
+				} else {
+					response, requestErr := probeClient.Do(request.WithContext(pinnedCtx))
+					if requestErr != nil {
+						probeErr = requestErr
+					} else {
+						observation.StatusCode = response.StatusCode
+						responded++
+						_ = response.Body.Close()
+					}
+				}
+			}
+			cancel()
+		}
+		observation.ElapsedMS = time.Since(startedAt).Milliseconds()
+		observation.ObservedAt = time.Now().UnixMilli()
+		if probeErr != nil {
+			observation.ErrorCode = endpointProbeErrorCode(probeErr)
+			failures = append(failures, fmt.Sprintf("endpoint %s: %s", endpoint.ID, observation.ErrorCode))
+			log.Warnf("endpoint connectivity probe failed (channel=%d endpoint=%s code=%s)", channel.ID, endpoint.ID, observation.ErrorCode)
+		}
+		if saveErr := delayStore.SetEndpointConnectivity(ctx, channel.ID, observation); saveErr != nil {
+			return fmt.Errorf("save endpoint connectivity (channel=%d endpoint=%s): %w", channel.ID, endpoint.ID, saveErr)
+		}
+	}
+	if responded == 0 {
+		return fmt.Errorf("all configured endpoint HEAD probes failed for channel %d: %s", channel.ID, strings.Join(failures, "; "))
+	}
+	return nil
+}
+
+func endpointProbeErrorCode(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	var networkError net.Error
+	if errors.As(err, &networkError) {
+		if networkError.Timeout() {
+			return "timeout"
+		}
+		return "network_error"
+	}
+	if strings.Contains(err.Error(), "url host") || strings.Contains(err.Error(), "endpoint URL is not allowed") {
+		return "unsafe_endpoint"
+	}
+	return "request_error"
 }
 
 func ChannelAutoGroup(channel *model.Channel, ctx context.Context) {

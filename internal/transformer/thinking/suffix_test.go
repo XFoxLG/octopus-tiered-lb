@@ -16,6 +16,8 @@ func TestParseModelSuffix(t *testing.T) {
 		{"gpt-5.2(MAX)", "gpt-5.2", true, "max", 0},
 		{"model(minimal)", "model", true, "minimal", 0},
 		{"model( minimal )", "model", true, "minimal", 0}, // surrounding spaces are tolerated
+		{"gemini-4-neon-xhigh", "gemini-4-neon", true, "xhigh", 0},
+		{"models/gemini-4-hydrogen-XHIGH", "models/gemini-4-hydrogen", true, "xhigh", 0},
 
 		// numeric budgets (leading zeros accepted)
 		{"model(8192)", "model", true, "", 8192},
@@ -33,6 +35,7 @@ func TestParseModelSuffix(t *testing.T) {
 
 		// unrecognised / malformed → untouched
 		{"gemini-2.5-pro", "gemini-2.5-pro", false, "", 0},
+		{"gemini-3.8-flash-high", "gemini-3.8-flash-high", false, "", 0},
 		{"foo(experimental)", "foo(experimental)", false, "", 0},
 		{"foo()", "foo()", false, "", 0},
 		{"(high)", "(high)", false, "", 0},
@@ -47,6 +50,42 @@ func TestParseModelSuffix(t *testing.T) {
 			t.Errorf("ParseModelSuffix(%q) = %+v, want {%q %v %q %d}",
 				c.model, got, c.wantName, c.hasSuffix, c.wantEffort, c.wantBudget)
 		}
+	}
+}
+
+func TestGeminiThinkingLevelForEffortUsesModelCapabilities(t *testing.T) {
+	tests := []struct {
+		model  string
+		effort string
+		want   string
+	}{
+		{"gemini-4-neon", "xhigh", "xhigh"},
+		{"gemini-4-hydrogen", "max", "xhigh"},
+		{"gemini-4-carbon", "xhigh", "high"},
+		{"gemini-4-argon-cyber-permissive", "max", "high"},
+		{"gemini-3.8-flash", "minimal", "low"},
+		{"gemini-3.7-flash", "xhigh", "high"},
+		{"gemini-3.1-pro", "minimal", "low"},
+		{"gemini-3.1-flash-lite", "minimal", "minimal"},
+		{"gemini-3.1-flash-lite-image", "medium", "high"},
+		{"gemini-3.6-flash", "minimal", "minimal"},
+		{"gemini-3.5-flash-lite", "minimal", "minimal"},
+		{"gemini-3-pro", "medium", "high"},
+		{"gemini-3-pro-image", "low", "high"},
+		{"gemini-robotics-er-2-preview", "xhigh", "high"},
+		{"gemini-nano-banana-2.1", "low", "minimal"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.model+"/"+tc.effort, func(t *testing.T) {
+			got, ok := GeminiThinkingLevelForEffort(tc.model, tc.effort)
+			if !ok || got != tc.want {
+				t.Fatalf("GeminiThinkingLevelForEffort(%q, %q) = (%q, %v), want (%q, true)", tc.model, tc.effort, got, ok, tc.want)
+			}
+		})
+	}
+
+	if _, ok := GeminiThinkingLevelForEffort("gemini-2.5-pro", "xhigh"); ok {
+		t.Fatal("Gemini 2.5 must stay on thinkingBudget handling")
 	}
 }
 

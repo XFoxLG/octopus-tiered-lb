@@ -2,10 +2,13 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/lingyuins/octopus/internal/model"
 	"github.com/lingyuins/octopus/internal/utils/log"
 	"github.com/redis/go-redis/v9"
 )
@@ -15,6 +18,11 @@ import (
 // 现状探测结果仅存内存 chCache，重启丢失；Redis 实现持久化，重启后保留。
 type redisChannelDelay struct {
 	c *redis.Client
+}
+
+type endpointConnectivityRecord struct {
+	Observation    model.ChannelEndpointConnectivity `json:"observation"`
+	URLFingerprint string                            `json:"url_fingerprint"`
 }
 
 func newRedisChannelDelay(c *redis.Client) *redisChannelDelay { return &redisChannelDelay{c: c} }
@@ -43,6 +51,54 @@ func (r *redisChannelDelay) GetDelays(ctx context.Context, channelID int) (map[s
 			continue
 		}
 		result[url] = delay
+	}
+	return result, nil
+}
+
+func (r *redisChannelDelay) SetEndpointConnectivity(ctx context.Context, channelID int, observation model.ChannelEndpointConnectivity) error {
+	if observation.EndpointID == "" {
+		return fmt.Errorf("endpoint connectivity requires an endpoint ID")
+	}
+	value, err := json.Marshal(endpointConnectivityRecord{
+		Observation:    observation,
+		URLFingerprint: observation.URLFingerprint,
+	})
+	if err != nil {
+		return fmt.Errorf("marshal endpoint connectivity for channel %d endpoint %q: %w", channelID, observation.EndpointID, err)
+	}
+	key := withPrefix(fmt.Sprintf("delay:%d", channelID))
+	field := "endpoint:" + observation.EndpointID
+	if err := r.c.HSet(ctx, key, field, value).Err(); err != nil {
+		return fmt.Errorf("store endpoint connectivity for channel %d endpoint %q: %w", channelID, observation.EndpointID, err)
+	}
+	if err := r.c.Expire(ctx, key, 7*24*time.Hour).Err(); err != nil {
+		return fmt.Errorf("expire endpoint connectivity for channel %d: %w", channelID, err)
+	}
+	return nil
+}
+
+func (r *redisChannelDelay) GetEndpointConnectivity(ctx context.Context, channelID int) (map[string]model.ChannelEndpointConnectivity, error) {
+	key := withPrefix(fmt.Sprintf("delay:%d", channelID))
+	raw, err := r.c.HGetAll(ctx, key).Result()
+	if err != nil {
+		return nil, fmt.Errorf("read endpoint connectivity for channel %d: %w", channelID, err)
+	}
+	result := make(map[string]model.ChannelEndpointConnectivity)
+	for field, value := range raw {
+		if !strings.HasPrefix(field, "endpoint:") {
+			continue
+		}
+		endpointID := strings.TrimPrefix(field, "endpoint:")
+		var record endpointConnectivityRecord
+		if err := json.Unmarshal([]byte(value), &record); err != nil {
+			return nil, fmt.Errorf("decode endpoint connectivity for channel %d endpoint %q: %w", channelID, endpointID, err)
+		}
+		observation := record.Observation
+		if observation.EndpointID != endpointID {
+			return nil, fmt.Errorf("endpoint connectivity identity mismatch for channel %d: field %q contains %q", channelID, endpointID, observation.EndpointID)
+		}
+		observation.URLFingerprint = record.URLFingerprint
+		result[endpointID] = observation
 	}
 	return result, nil
 }

@@ -10,7 +10,10 @@
 // clamping, Anthropic's budget < max_tokens rule).
 package thinking
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 // Semantic effort tiers. These mirror the inbound Anthropic effort constants
 // and the OpenAI reasoning_effort enum.
@@ -63,6 +66,20 @@ func NormalizeEffort(effort string) string {
 		return EffortNone
 	}
 	return normalized
+}
+
+// ValidateEffort rejects an unrecognized reasoning level at the request
+// boundary instead of allowing an adapter to silently drop it or use a
+// provider default. "auto" is retained as an explicit request for provider
+// chosen reasoning.
+func ValidateEffort(effort string) error {
+	normalized := NormalizeEffort(effort)
+	switch normalized {
+	case "", "auto", EffortNone, EffortMinimal, EffortLow, EffortMedium, EffortHigh, EffortXHigh, EffortMax:
+		return nil
+	default:
+		return fmt.Errorf("unsupported reasoning_effort %q; supported values are auto, none, minimal, low, medium, high, xhigh, and max", strings.TrimSpace(effort))
+	}
 }
 
 // EffortToBudget maps a semantic tier to its canonical budget. The second

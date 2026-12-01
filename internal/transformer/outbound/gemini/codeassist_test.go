@@ -74,6 +74,45 @@ func TestTransformRequest_CodeAssistCredential(t *testing.T) {
 	}
 }
 
+func TestTransformRequest_CodeAssistGemini4XHigh(t *testing.T) {
+	out := &MessagesOutbound{}
+	request := newLLMRequest("gemini-4-neon", false)
+	request.ReasoningEffort = "xhigh"
+	req, err := out.TransformRequest(
+		context.Background(),
+		request,
+		"",
+		codeAssistKey(t, "ya29.token", "proj-123"),
+	)
+	if err != nil {
+		t.Fatalf("TransformRequest: %v", err)
+	}
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	var wrapped struct {
+		Model   string `json:"model"`
+		Request struct {
+			GenerationConfig struct {
+				ThinkingConfig map[string]any `json:"thinkingConfig"`
+			} `json:"generationConfig"`
+		} `json:"request"`
+	}
+	if err := json.Unmarshal(body, &wrapped); err != nil {
+		t.Fatalf("unmarshal body: %v", err)
+	}
+	if wrapped.Model != "gemini-4-neon" {
+		t.Fatalf("model = %q, want base model gemini-4-neon", wrapped.Model)
+	}
+	if got := wrapped.Request.GenerationConfig.ThinkingConfig["thinkingLevel"]; got != "xhigh" {
+		t.Fatalf("thinkingLevel = %v, want xhigh", got)
+	}
+	if _, ok := wrapped.Request.GenerationConfig.ThinkingConfig["thinkingBudget"]; ok {
+		t.Fatalf("Code Assist Gemini 4 request must not combine thinkingLevel and thinkingBudget: %s", body)
+	}
+}
+
 // 流式请求走 streamGenerateContent 且带 alt=sse。
 func TestTransformRequest_CodeAssistStream(t *testing.T) {
 	out := &MessagesOutbound{}

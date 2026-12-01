@@ -11,6 +11,7 @@ import (
 
 	"github.com/lingyuins/octopus/internal/transformer/model"
 	"github.com/lingyuins/octopus/internal/transformer/outbound/openai"
+	"github.com/lingyuins/octopus/internal/transformer/thinking"
 )
 
 var supportedReasoningEffortModel = map[string]bool{
@@ -27,9 +28,15 @@ func (o *ResponseOutbound) TransformRequest(ctx context.Context, request *model.
 	if request == nil {
 		return nil, fmt.Errorf("request is nil")
 	}
+	if err := model.ValidateReasoningEffort(request.ReasoningEffort); err != nil {
+		return nil, err
+	}
 
 	// Convert to Responses API request format
-	openaiReq := openai.ConvertToResponsesRequest(request)
+	openaiReq, err := openai.ConvertToResponsesRequest(request)
+	if err != nil {
+		return nil, fmt.Errorf("resolve Responses request: %w", err)
+	}
 	openaiReq.Metadata = nil // volcengine not supported
 	if _, ok := supportedReasoningEffortModel[request.Model]; !ok {
 		openaiReq.Reasoning = nil
@@ -38,8 +45,12 @@ func (o *ResponseOutbound) TransformRequest(ctx context.Context, request *model.
 		ResponsesRequest: openaiReq,
 		Input:            convertToResponsesInput(openaiReq.Input),
 	}
-	switch strings.ToLower(strings.TrimSpace(request.ReasoningEffort)) {
-	case "minimal":
+	effort, err := thinking.OpenAICompatEffort("", request.ReasoningEffort, request.ReasoningBudget)
+	if err != nil {
+		return nil, err
+	}
+	switch effort {
+	case "none", "minimal":
 		responsesReq.Thinking = &Thinking{Type: ThinkingTypeDisabled}
 	case "low", "medium", "high", "xhigh", "max":
 		responsesReq.Thinking = &Thinking{Type: ThinkingTypeEnabled}

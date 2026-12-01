@@ -2,7 +2,7 @@ package model
 
 import transmodel "github.com/lingyuins/octopus/internal/transformer/model"
 
-const RelayDiagnosticsVersion = 4
+const RelayDiagnosticsVersion = 5
 
 // RelayDiagnostics records observations made by this gateway. It does not
 // claim that a downstream browser rendered bytes accepted by the HTTP writer.
@@ -84,9 +84,10 @@ type RelayAttemptDiagnostics struct {
 	Stream                    *RelayStreamDiagnostics `json:"stream,omitempty"`
 	// RobinEnvelopeReason is a bounded classification, never tool arguments or
 	// generated content.
-	RobinEnvelopeKind   string                `json:"robin_envelope_kind,omitempty"`
-	RobinEnvelopeReason string                `json:"robin_envelope_reason,omitempty"`
-	Task                *RelayTaskDiagnostics `json:"task,omitempty"`
+	RobinEnvelopeKind     string                `json:"robin_envelope_kind,omitempty"`
+	RobinEnvelopeReason   string                `json:"robin_envelope_reason,omitempty"`
+	BackgroundReplayCount int                   `json:"background_replay_count,omitempty"`
+	Task                  *RelayTaskDiagnostics `json:"task,omitempty"`
 }
 
 // RelayStreamDiagnostics contains bounded framing and failure evidence. It
@@ -102,6 +103,7 @@ type RelayStreamDiagnostics struct {
 
 type RelayTaskDiagnostics struct {
 	Transport            string `json:"transport"`
+	TaskID               string `json:"task_id,omitempty"`
 	SubmissionState      string `json:"submission_state,omitempty"`
 	Status               string `json:"status,omitempty"`
 	Done                 bool   `json:"done"`
@@ -112,6 +114,7 @@ type RelayTaskDiagnostics struct {
 	RequestID            string `json:"request_id,omitempty"`
 	CFRay                string `json:"cf_ray,omitempty"`
 	RndrID               string `json:"rndr_id,omitempty"`
+	ReplayCount          int    `json:"replay_count,omitempty"`
 	StartedAt            int64  `json:"started_at,omitempty"`
 	DeadlineAt           int64  `json:"deadline_at,omitempty"`
 	SubmissionDispatchAt int64  `json:"submission_dispatch_at,omitempty"`

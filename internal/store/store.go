@@ -96,6 +96,12 @@ type ChannelDelayStore interface {
 	SetDelay(ctx context.Context, channelID int, url string, delay int) error
 	// GetDelays 读取某 channel 所有 url 的延迟。
 	GetDelays(ctx context.Context, channelID int) (map[string]int, error)
+	// SetEndpointConnectivity writes one configured endpoint's credential-free
+	// HEAD observation. The URL is included so callers can ignore stale results
+	// after an endpoint is edited while retaining its ID.
+	SetEndpointConnectivity(ctx context.Context, channelID int, observation model.ChannelEndpointConnectivity) error
+	// GetEndpointConnectivity reads all stored configured-endpoint observations.
+	GetEndpointConnectivity(ctx context.Context, channelID int) (map[string]model.ChannelEndpointConnectivity, error)
 	// DeleteChannel 删除某 channel 的所有延迟记录。
 	DeleteChannel(ctx context.Context, channelID int) error
 }

@@ -305,10 +305,48 @@ func (memoryRuntimeState) DeleteStale(context.Context, string, int64) error { re
 // 内存实现为 no-op（保持现状）；Redis 实现持久化。
 // ---------------------------------------------------------------------------
 
-type memoryChannelDelay struct{}
+type memoryChannelDelay struct {
+	mu           sync.RWMutex
+	connectivity map[int]map[string]model.ChannelEndpointConnectivity
+}
 
-func (memoryChannelDelay) SetDelay(context.Context, int, string, int) error { return nil }
-func (memoryChannelDelay) GetDelays(context.Context, int) (map[string]int, error) {
+func (*memoryChannelDelay) SetDelay(context.Context, int, string, int) error { return nil }
+func (*memoryChannelDelay) GetDelays(context.Context, int) (map[string]int, error) {
 	return nil, nil
 }
-func (memoryChannelDelay) DeleteChannel(context.Context, int) error { return nil }
+func (m *memoryChannelDelay) SetEndpointConnectivity(ctx context.Context, channelID int, observation model.ChannelEndpointConnectivity) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.connectivity == nil {
+		m.connectivity = make(map[int]map[string]model.ChannelEndpointConnectivity)
+	}
+	if m.connectivity[channelID] == nil {
+		m.connectivity[channelID] = make(map[string]model.ChannelEndpointConnectivity)
+	}
+	m.connectivity[channelID][observation.EndpointID] = observation
+	return nil
+}
+func (m *memoryChannelDelay) GetEndpointConnectivity(ctx context.Context, channelID int) (map[string]model.ChannelEndpointConnectivity, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	result := make(map[string]model.ChannelEndpointConnectivity, len(m.connectivity[channelID]))
+	for id, observation := range m.connectivity[channelID] {
+		result[id] = observation
+	}
+	return result, nil
+}
+func (m *memoryChannelDelay) DeleteChannel(ctx context.Context, channelID int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	delete(m.connectivity, channelID)
+	m.mu.Unlock()
+	return nil
+}
