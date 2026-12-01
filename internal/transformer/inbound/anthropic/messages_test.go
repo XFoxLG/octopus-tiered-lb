@@ -72,6 +72,35 @@ func TestMessagesInboundGetInternalResponsePreservesSparseChoiceIndexes(t *testi
 	}
 }
 
+func TestMessagesInboundAdaptiveThinkingPreservesOptionalEffort(t *testing.T) {
+	tests := []struct {
+		name       string
+		output     string
+		wantEffort string
+	}{
+		{name: "uses provider default when effort is omitted"},
+		{name: "preserves explicit xhigh", output: `,"output_config":{"effort":"xhigh"}`, wantEffort: "xhigh"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"model":"claude-sonnet-4-6","max_tokens":128,"thinking":{"type":"adaptive"}` +
+				tc.output +
+				`,"messages":[{"role":"user","content":"hello"}]}`
+			request, err := (&MessagesInbound{}).TransformRequest(context.Background(), []byte(body))
+			if err != nil {
+				t.Fatalf("TransformRequest() error = %v", err)
+			}
+			if !request.AdaptiveThinking || !request.ReasoningExplicit {
+				t.Fatalf("adaptive intent = adaptive:%t explicit:%t, want both true", request.AdaptiveThinking, request.ReasoningExplicit)
+			}
+			if request.ReasoningEffort != tc.wantEffort {
+				t.Fatalf("reasoning effort = %q, want %q", request.ReasoningEffort, tc.wantEffort)
+			}
+		})
+	}
+}
+
 func TestMessagesInboundTransformStreamFinishesWithoutUsage(t *testing.T) {
 	finishReason := "length"
 	inbound := &MessagesInbound{}

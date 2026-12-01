@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/lingyuins/octopus/internal/transformer/model"
+	crossThinking "github.com/lingyuins/octopus/internal/transformer/thinking"
 )
 
 type ChatOutbound struct{ PreserveRequest bool }
@@ -21,7 +22,9 @@ func (o *ChatOutbound) TransformRequest(ctx context.Context, request *model.Inte
 	}
 	if !o.PreserveRequest {
 		isMimoChannel := strings.Contains(strings.ToLower(strings.TrimSpace(baseUrl)), "xiaomimimo")
-		SanitizeRequestForOpenAICompat(compatRequest, baseUrl, isMimoChannel)
+		if err := SanitizeRequestForOpenAICompat(compatRequest, baseUrl, isMimoChannel); err != nil {
+			return nil, err
+		}
 
 		// Convert developer role to system role for compatibility
 		for i := range compatRequest.Messages {
@@ -96,10 +99,16 @@ func CloneRequestForOpenAICompat(request *model.InternalLLMRequest) *model.Inter
 	return &cloned
 }
 
-func SanitizeRequestForOpenAICompat(request *model.InternalLLMRequest, baseURL string, isMimoChannel bool) {
+func SanitizeRequestForOpenAICompat(request *model.InternalLLMRequest, baseURL string, isMimoChannel bool) error {
 	if request == nil {
-		return
+		return nil
 	}
+
+	effort, err := normalizeOpenAICompatReasoningIntent("", request.ReasoningEffort, request.ReasoningBudget)
+	if err != nil {
+		return fmt.Errorf("resolve OpenAI-compatible reasoning control: %w", err)
+	}
+	request.ReasoningEffort = effort
 
 	normalizeDeepSeekReasoningCompat(request, baseURL, isMimoChannel)
 
@@ -112,7 +121,7 @@ func SanitizeRequestForOpenAICompat(request *model.InternalLLMRequest, baseURL s
 		if looksLikeDeepSeekModelName(request.Model) {
 			request.ReasoningEffort = ""
 		} else {
-			request.ReasoningEffort = normalizeOpenAICompatReasoningEffort(request.ReasoningEffort)
+			request.ReasoningEffort = crossThinking.NormalizeEffort(request.ReasoningEffort)
 		}
 	}
 
@@ -130,6 +139,7 @@ func SanitizeRequestForOpenAICompat(request *model.InternalLLMRequest, baseURL s
 		request.ExtraBody = nil
 	}
 	request.Include = nil
+	return nil
 }
 
 // marshalOpenAICompatRequest serializes the OpenAI-compat chat body and flattens
@@ -554,8 +564,8 @@ func cloneRequestForOpenAICompat(request *model.InternalLLMRequest) *model.Inter
 	return CloneRequestForOpenAICompat(request)
 }
 
-func sanitizeRequestForOpenAICompat(request *model.InternalLLMRequest, baseURL string, isMimoChannel bool) {
-	SanitizeRequestForOpenAICompat(request, baseURL, isMimoChannel)
+func sanitizeRequestForOpenAICompat(request *model.InternalLLMRequest, baseURL string, isMimoChannel bool) error {
+	return SanitizeRequestForOpenAICompat(request, baseURL, isMimoChannel)
 }
 
 func normalizeMessagesForOpenAICompat(messages []model.Message) {

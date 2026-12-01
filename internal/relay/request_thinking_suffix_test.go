@@ -1,9 +1,11 @@
 package relay
 
 import (
+	"context"
 	"testing"
 
 	appmodel "github.com/lingyuins/octopus/internal/model"
+	"github.com/lingyuins/octopus/internal/transformer/inbound"
 	transmodel "github.com/lingyuins/octopus/internal/transformer/model"
 )
 
@@ -23,6 +25,13 @@ func TestApplyModelThinkingSuffix(t *testing.T) {
 			model:        "gemini-3.1-pro-preview(high)",
 			wantModel:    "gemini-3.1-pro-preview",
 			wantEffort:   "high",
+			wantExplicit: true,
+		},
+		{
+			name:         "Gemini XHIGH model spelling strips to base model",
+			model:        "gemini-4-neon-xhigh",
+			wantModel:    "gemini-4-neon",
+			wantEffort:   "xhigh",
 			wantExplicit: true,
 		},
 		{
@@ -108,6 +117,63 @@ func TestApplyModelThinkingSuffix(t *testing.T) {
 	}
 }
 
+func TestModelXHighSuffixWorksAcrossConversationInboundProtocols(t *testing.T) {
+	tests := []struct {
+		name         string
+		endpointType string
+		inboundType  inbound.InboundType
+		body         string
+	}{
+		{
+			name:         "Chat Completions",
+			endpointType: appmodel.EndpointTypeChat,
+			inboundType:  inbound.InboundTypeOpenAIChat,
+			body:         `{"model":"gemini-4-neon-xhigh","messages":[{"role":"user","content":"hello"}]}`,
+		},
+		{
+			name:         "Responses",
+			endpointType: appmodel.EndpointTypeResponses,
+			inboundType:  inbound.InboundTypeOpenAIResponse,
+			body:         `{"model":"gemini-4-neon-xhigh","input":"hello"}`,
+		},
+		{
+			name:         "Anthropic Messages",
+			endpointType: appmodel.EndpointTypeMessages,
+			inboundType:  inbound.InboundTypeAnthropic,
+			body:         `{"model":"gemini-4-neon-xhigh","max_tokens":128,"messages":[{"role":"user","content":"hello"}]}`,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			adapter := inbound.Get(tc.inboundType)
+			if adapter == nil {
+				t.Fatal("inbound adapter is not registered")
+			}
+			request, err := adapter.TransformRequest(context.Background(), []byte(tc.body))
+			if err != nil {
+				t.Fatalf("TransformRequest() error = %v", err)
+			}
+
+			applyModelThinkingSuffixForEndpoint(tc.endpointType, request)
+			if request.Model != "gemini-4-neon" || request.ReasoningEffort != "xhigh" {
+				t.Fatalf("internal request model/effort = %q/%q, want gemini-4-neon/xhigh", request.Model, request.ReasoningEffort)
+			}
+			if !request.ReasoningExplicit || !request.ReasoningFromModelSuffix || request.ReasoningBudget != nil {
+				t.Fatalf("suffix intent state = explicit:%t suffix:%t budget:%v, want explicit suffix without budget",
+					request.ReasoningExplicit, request.ReasoningFromModelSuffix, request.ReasoningBudget)
+			}
+		})
+	}
+}
+
+func TestModelThinkingSuffixIsIgnoredForEmbeddingEndpoint(t *testing.T) {
+	request := &transmodel.InternalLLMRequest{Model: "text-embedding-model-xhigh"}
+	applyModelThinkingSuffixForEndpoint(appmodel.EndpointTypeEmbeddings, request)
+	if request.Model != "text-embedding-model-xhigh" || request.ReasoningFromModelSuffix || request.ReasoningEffort != "" {
+		t.Fatalf("embedding request was interpreted as thinking suffix: %+v", request)
+	}
+}
+
 // The suffix is an explicit client choice, so a group-level default effort must
 // not overwrite it (ReasoningExplicit is set) while a plain request still gets
 // the group default.
@@ -129,6 +195,13 @@ func TestApplyModelThinkingSuffix_BeatsGroupDefault(t *testing.T) {
 	applyReasoningPolicy(group, plain)
 	if plain.ReasoningEffort != "medium" {
 		t.Fatalf("plain effort = %q, want group default medium", plain.ReasoningEffort)
+	}
+
+	geminiXHigh := &transmodel.InternalLLMRequest{Model: "gemini-4-neon-xhigh"}
+	applyModelThinkingSuffix(geminiXHigh)
+	applyReasoningPolicy(group, geminiXHigh)
+	if geminiXHigh.ReasoningEffort != "xhigh" || geminiXHigh.Model != "gemini-4-neon" {
+		t.Fatalf("Gemini XHIGH suffix was overwritten by group policy: model=%q effort=%q", geminiXHigh.Model, geminiXHigh.ReasoningEffort)
 	}
 }
 

@@ -37,6 +37,60 @@ func TestConvertToAnthropicRequest_PassthroughEffortAsAdaptive(t *testing.T) {
 	}
 }
 
+func TestConvertToAnthropicRequest_GeminiXHighSuffixBecomesEffortOnly(t *testing.T) {
+	got := convertToAnthropicRequest(&model.InternalLLMRequest{
+		Model:           "gemini-4-hydrogen",
+		ReasoningEffort: "xhigh",
+		Messages: []model.Message{{
+			Role:    "user",
+			Content: model.MessageContent{Content: strPtr("hi")},
+		}},
+	})
+	if got.Thinking == nil || got.Thinking.Type != anthropicModel.ThinkingTypeAdaptive {
+		t.Fatalf("thinking = %#v, want adaptive without a token budget", got.Thinking)
+	}
+	if got.Thinking.BudgetTokens != nil {
+		t.Fatalf("thinking budget = %v, want omitted for the model-level xhigh suffix", got.Thinking.BudgetTokens)
+	}
+	if got.OutputConfig == nil || got.OutputConfig.Effort != "xhigh" {
+		t.Fatalf("output_config = %#v, want effort=xhigh", got.OutputConfig)
+	}
+}
+
+func TestConvertToAnthropicRequest_UsesAnthropicEffortContractForModelAliases(t *testing.T) {
+	tests := []struct {
+		model  string
+		effort string
+		want   string
+	}{
+		{model: "gemini-4-carbon", effort: "xhigh", want: "xhigh"},
+		{model: "gemini-4-neon", effort: "max", want: "max"},
+		{model: "gemini-3.8-flash", effort: "minimal", want: "low"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.model+"/"+tc.effort, func(t *testing.T) {
+			got := convertToAnthropicRequest(&model.InternalLLMRequest{
+				Model:           tc.model,
+				ReasoningEffort: tc.effort,
+				Messages: []model.Message{{
+					Role:    "user",
+					Content: model.MessageContent{Content: strPtr("hi")},
+				}},
+			})
+			if got.OutputConfig == nil || got.OutputConfig.Effort != tc.want {
+				t.Fatalf("output_config = %#v, want effort=%q", got.OutputConfig, tc.want)
+			}
+			if got.Thinking == nil || got.Thinking.Type != anthropicModel.ThinkingTypeAdaptive {
+				t.Fatalf("thinking = %#v, want adaptive", got.Thinking)
+			}
+			if got.Thinking.BudgetTokens != nil {
+				t.Fatalf("thinking budget = %v, want omitted", got.Thinking.BudgetTokens)
+			}
+		})
+	}
+}
+
 func TestConvertToAnthropicRequest_ExplicitBudgetKeepsEnabledBudget(t *testing.T) {
 	budget := int64(12345)
 	got := convertToAnthropicRequest(&model.InternalLLMRequest{
@@ -73,6 +127,40 @@ func TestConvertToAnthropicRequest_NoEffortOmitsThinking(t *testing.T) {
 	}
 	if got.OutputConfig != nil {
 		t.Fatalf("expected no output_config, got %#v", got.OutputConfig)
+	}
+}
+
+func TestConvertToAnthropicRequest_AdaptiveThinkingWithoutEffortUsesProviderDefault(t *testing.T) {
+	got := convertToAnthropicRequest(&model.InternalLLMRequest{
+		Model:            "claude-sonnet-4-6",
+		AdaptiveThinking: true,
+		Messages: []model.Message{{
+			Role:    "user",
+			Content: model.MessageContent{Content: strPtr("hi")},
+		}},
+	})
+	if got.Thinking == nil || got.Thinking.Type != anthropicModel.ThinkingTypeAdaptive {
+		t.Fatalf("thinking = %#v, want adaptive", got.Thinking)
+	}
+	if got.OutputConfig != nil {
+		t.Fatalf("output_config = %#v, want omitted so the provider selects its default", got.OutputConfig)
+	}
+}
+
+func TestConvertToAnthropicRequest_AutoUsesProviderDefault(t *testing.T) {
+	got := convertToAnthropicRequest(&model.InternalLLMRequest{
+		Model:           "claude-sonnet-4-6",
+		ReasoningEffort: "auto",
+		Messages: []model.Message{{
+			Role:    "user",
+			Content: model.MessageContent{Content: strPtr("hi")},
+		}},
+	})
+	if got.Thinking == nil || got.Thinking.Type != anthropicModel.ThinkingTypeAdaptive {
+		t.Fatalf("thinking = %#v, want adaptive", got.Thinking)
+	}
+	if got.OutputConfig != nil {
+		t.Fatalf("output_config = %#v, want omitted for auto", got.OutputConfig)
 	}
 }
 

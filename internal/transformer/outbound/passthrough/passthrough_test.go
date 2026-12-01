@@ -94,6 +94,26 @@ func TestTransformRequestAnthropicUsesRawBodyAndMessagesPath(t *testing.T) {
 	}
 }
 
+func TestTransformRequestRejectsModelThinkingSuffix(t *testing.T) {
+	for _, apiFormat := range []model.APIFormat{
+		model.APIFormatOpenAIChatCompletion,
+		model.APIFormatOpenAIResponse,
+		model.APIFormatAnthropicMessage,
+	} {
+		t.Run(string(apiFormat), func(t *testing.T) {
+			_, err := (&Outbound{}).TransformRequest(context.Background(), &model.InternalLLMRequest{
+				Model:                    "gemini-4-neon",
+				RawRequest:               []byte(`{"model":"gemini-4-neon-xhigh","input":"hello"}`),
+				RawAPIFormat:             apiFormat,
+				ReasoningFromModelSuffix: true,
+			}, "https://example.com", "sk-test")
+			if err == nil || !strings.Contains(err.Error(), "cannot apply a model thinking suffix") {
+				t.Fatalf("TransformRequest error = %v, want an explicit unsupported-suffix error", err)
+			}
+		})
+	}
+}
+
 func TestTransformRequestRewritesResolvedUpstreamModel(t *testing.T) {
 	raw := []byte(`{"model":"group-name","messages":[{"role":"user","content":"hello"}],"max_tokens":32,"custom":true}`)
 	stream := false

@@ -4,12 +4,21 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	crossThinking "github.com/lingyuins/octopus/internal/transformer/thinking"
 )
 
 // ErrReasoningControlsConflict marks a client request that asks for thinking on
 // and off at the same precedence. Callers should surface it as 400 before any
 // upstream attempt is made.
 var ErrReasoningControlsConflict = errors.New("conflicting reasoning controls")
+
+// ValidateReasoningEffort rejects unknown client values before they can be
+// silently removed by a compatibility adapter or interpreted as a provider
+// default.
+func ValidateReasoningEffort(effort string) error {
+	return crossThinking.ValidateEffort(effort)
+}
 
 // ReasoningIntent is the normalised reasoning intent expressed by one source
 // (client body, model-name suffix override, or group default) after the inbound

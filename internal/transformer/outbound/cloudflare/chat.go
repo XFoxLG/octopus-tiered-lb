@@ -36,7 +36,9 @@ func (o *ChatOutbound) TransformRequest(ctx context.Context, request *transforme
 
 	// Cloudflare 接受 OpenAI 风格 messages，复用 OpenAI compat 的消息规范化。
 	compatRequest := openaioutbound.CloneRequestForOpenAICompat(request)
-	openaioutbound.SanitizeRequestForOpenAICompat(compatRequest, baseURL, false)
+	if err := openaioutbound.SanitizeRequestForOpenAICompat(compatRequest, baseURL, false); err != nil {
+		return nil, err
+	}
 	for i := range compatRequest.Messages {
 		if compatRequest.Messages[i].Role == "developer" {
 			compatRequest.Messages[i].Role = "system"

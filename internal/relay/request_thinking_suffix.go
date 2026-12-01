@@ -1,6 +1,7 @@
 package relay
 
 import (
+	appmodel "github.com/lingyuins/octopus/internal/model"
 	"github.com/lingyuins/octopus/internal/transformer/model"
 	crossThinking "github.com/lingyuins/octopus/internal/transformer/thinking"
 )
@@ -8,12 +9,9 @@ import (
 // applyModelThinkingSuffix strips a recognised thinking suffix from the model
 // name and turns it into an explicit reasoning override on the request.
 //
-// Grammar (CLIProxyAPI-compatible): model(level|budget|none|auto|-1). The
-// suffix is a client-side *override*, so it wins over any reasoning fields that
-// arrived in the request body — which is why it also sets ReasoningExplicit,
-// preventing a group-level default effort from replacing it. Model names whose
-// trailing parentheses are not a recognised thinking value are left untouched
-// so they keep routing by their original name.
+// Grammar (CLIProxyAPI-compatible): model(level|budget|none|auto|-1), plus the
+// provider/community `-xhigh` model-alias spelling. The suffix is a client-side
+// override, so it wins over request-body reasoning fields and group defaults.
 func applyModelThinkingSuffix(req *model.InternalLLMRequest) {
 	if req == nil {
 		return
@@ -37,4 +35,11 @@ func applyModelThinkingSuffix(req *model.InternalLLMRequest) {
 	budget := cfg.Budget
 	req.ReasoningBudget = &budget
 	req.ReasoningEffort = ""
+}
+
+func applyModelThinkingSuffixForEndpoint(endpointType string, req *model.InternalLLMRequest) {
+	if !appmodel.IsConversationEndpointType(endpointType) {
+		return
+	}
+	applyModelThinkingSuffix(req)
 }

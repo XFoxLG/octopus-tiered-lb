@@ -32,6 +32,9 @@ func (o *Outbound) TransformRequest(ctx context.Context, request *model.Internal
 	if len(request.RawRequest) == 0 {
 		return nil, fmt.Errorf("raw request is empty")
 	}
+	if request.ReasoningFromModelSuffix {
+		return nil, fmt.Errorf("raw passthrough cannot apply a model thinking suffix; send the protocol-native reasoning field or use convert forwarding")
+	}
 
 	delegate, endpointPath, err := delegateAndEndpointForFormat(request.RawAPIFormat)
 	if err != nil {

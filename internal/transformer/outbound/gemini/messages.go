@@ -297,10 +297,9 @@ func convertLLMToGeminiRequest(request *model.InternalLLMRequest) (*model.Gemini
 		hasConfig = true
 	}
 
-	// 思考参数按模型家族钳制（Seller 移植 budget.go）：
-	// 2.5 系用 thinkingBudget 并钳制合法区间（Pro 拒绝 0），3.x 拒绝
-	// thinkingBudget、改用 thinkingLevel 并按子家族钳制档位；
-	// Flash-Lite 视为无思考家族，ThinkingConfig 整体省略。
+	// Resolve the provider control from the model-specific capability profile:
+	// Gemini 2.5 uses a bounded thinkingBudget, while supported newer families
+	// use thinkingLevel. Models with no documented thinking control omit it.
 	decision := resolveThinkingConfig(request.Model, request.ReasoningBudget, request.ReasoningEffort, request.AdaptiveThinking)
 	if decision.Supported {
 		thinkingConfig := &model.GeminiThinkingConfig{

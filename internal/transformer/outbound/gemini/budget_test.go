@@ -1,6 +1,10 @@
 package gemini
 
-import "testing"
+import (
+	"math"
+	"strconv"
+	"testing"
+)
 
 // TestResolveThinkingConfigAdaptive verifies the adaptive-thinking sentinel
 // collapses to the family-appropriate dynamic representation: budget=-1 for
@@ -18,6 +22,37 @@ func TestResolveThinkingConfigAdaptive(t *testing.T) {
 	d = resolveThinkingConfig("gemini-3.1-pro", nil, "", true)
 	if !d.Supported || !d.UseLevel || d.Level != "" || !d.IncludeThoughts {
 		t.Fatalf("adaptive 3.1-pro: got %+v", d)
+	}
+	d = resolveThinkingConfig("gemini-4-argon", nil, "", true)
+	if !d.Supported || !d.UseLevel || d.Level != "" || !d.IncludeThoughts {
+		t.Fatalf("adaptive 4-argon: got %+v", d)
+	}
+	d = resolveThinkingConfig("gemini-4-hydrogen", nil, "", true)
+	if !d.Supported || !d.UseLevel || d.Level != "" || !d.IncludeThoughts {
+		t.Fatalf("adaptive 4-hydrogen: got %+v", d)
+	}
+}
+
+func TestResolveThinkingConfigAdaptiveHonorsExplicitEffort(t *testing.T) {
+	tests := []struct {
+		model      string
+		effort     string
+		useLevel   bool
+		wantLevel  string
+		wantBudget int32
+	}{
+		{model: "gemini-4-hydrogen", effort: "xhigh", useLevel: true, wantLevel: "xhigh"},
+		{model: "gemini-4-carbon", effort: "xhigh", useLevel: true, wantLevel: "high"},
+		{model: "gemini-2.5-flash", effort: "high", wantBudget: 24576},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.model+"/"+tc.effort, func(t *testing.T) {
+			got := resolveThinkingConfig(tc.model, nil, tc.effort, true)
+			if !got.Supported || got.UseLevel != tc.useLevel || got.Level != tc.wantLevel || got.Budget != tc.wantBudget {
+				t.Fatalf("resolveThinkingConfig(%q, effort=%q, adaptive=true) = %+v", tc.model, tc.effort, got)
+			}
+		})
 	}
 }
 
@@ -72,10 +107,22 @@ func TestResolveThinkingConfigEffortFallback(t *testing.T) {
 	}
 }
 
-func TestResolveThinkingConfigFlashLiteDisabled(t *testing.T) {
+func TestResolveThinkingConfigGemini25FlashLiteThinkingBudget(t *testing.T) {
 	d := resolveThinkingConfig("gemini-2.5-flash-lite", nil, "high", false)
-	if d.Supported {
-		t.Fatalf("flash-lite should not support thinking: %+v", d)
+	if !d.Supported || d.UseLevel || d.Budget != 24576 || !d.IncludeThoughts {
+		t.Fatalf("flash-lite high should use a supported budget: %+v", d)
+	}
+
+	smallBudget := int64(1)
+	d = resolveThinkingConfig("gemini-2.5-flash-lite", &smallBudget, "", false)
+	if !d.Supported || d.UseLevel || d.Budget != 512 || !d.IncludeThoughts {
+		t.Fatalf("flash-lite positive budget below minimum should clamp to 512: %+v", d)
+	}
+
+	zeroBudget := int64(0)
+	d = resolveThinkingConfig("gemini-2.5-flash-lite", &zeroBudget, "", false)
+	if !d.Supported || d.UseLevel || d.Budget != 0 || d.IncludeThoughts {
+		t.Fatalf("flash-lite budget=0 should disable thinking: %+v", d)
 	}
 }
 
@@ -106,6 +153,31 @@ func TestResolveThinkingConfigBudgetFamilyClamp(t *testing.T) {
 	d = resolveThinkingConfig("gemini-2.5-flash", &flashZero, "", false)
 	if d.Budget != 0 || d.IncludeThoughts {
 		t.Fatalf("flash budget=0 preserved: %+v", d)
+	}
+}
+
+func TestResolveThinkingConfigBudgetDoesNotOverflowInt64(t *testing.T) {
+	maxInt64 := int64(math.MaxInt64)
+	tests := []struct {
+		model      string
+		useLevel   bool
+		wantBudget int32
+		wantLevel  string
+	}{
+		{model: "gemini-2.5-flash", wantBudget: 24576},
+		{model: "gemini-2.5-pro", wantBudget: 32768},
+		{model: "gemini-4-argon", useLevel: true, wantLevel: "high"},
+		{model: "gemini-4-hydrogen", useLevel: true, wantLevel: "xhigh"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.model, func(t *testing.T) {
+			got := resolveThinkingConfig(tc.model, &maxInt64, "", false)
+			if !got.Supported || got.UseLevel != tc.useLevel ||
+				got.Budget != tc.wantBudget || got.Level != tc.wantLevel {
+				t.Fatalf("resolveThinkingConfig(%q, MaxInt64) = %+v", tc.model, got)
+			}
+		})
 	}
 }
 
@@ -182,18 +254,33 @@ func TestResolveThinkingConfigProEffortMinimal(t *testing.T) {
 // main failure modes, so this list covers each one explicitly.
 func TestClassifyGeminiFamilyVariants(t *testing.T) {
 	cases := map[string]geminiFamily{
-		"":                       geminiFamily25Flash,
-		"gemini-2.5-flash":       geminiFamily25Flash,
-		"gemini-2.5-flash-lite":  geminiFamilyNoThinking,
-		"gemini-2.5-pro":         geminiFamily25Pro,
-		"gemini-3.0-flash":       geminiFamily3Flash,
-		"gemini-3.0-pro":         geminiFamily3Pro,
-		"gemini-3-pro":           geminiFamily3Pro,
-		"gemini-3-flash":         geminiFamily3Flash,
-		"gemini-3.1-pro":         geminiFamily31Pro,
-		"gemini-3.1-pro-preview": geminiFamily31Pro,
-		"GEMINI-3.1-PRO":         geminiFamily31Pro,
-		"gemini-3":               geminiFamily3Flash, // unknown 3.x variant → permissive default
+		"":                             geminiFamily25Flash,
+		"gemini-2.5-flash":             geminiFamily25Flash,
+		"gemini-2.5-flash-lite":        geminiFamily25FlashLite,
+		"gemini-2.5-pro":               geminiFamily25Pro,
+		"gemini-robotics-er-2-preview": geminiFamilyRoboticsER2,
+		"gemini-nano-banana-2.1":       geminiFamilyNanoBanana,
+		"gemini-3.0-flash":             geminiFamily3Flash,
+		"gemini-3.0-pro":               geminiFamily3Pro,
+		"gemini-3-pro":                 geminiFamily3Pro,
+		"gemini-3-flash":               geminiFamily3Flash,
+		"gemini-3.1-pro":               geminiFamily31Pro,
+		"gemini-3.1-pro-preview":       geminiFamily31Pro,
+		"GEMINI-3.1-PRO":               geminiFamily31Pro,
+		"gemini-3.1-flash-lite":        geminiFamily31FlashLite,
+		"gemini-3.1-flash-image":       geminiFamily31Image,
+		"gemini-3.1-flash-lite-image":  geminiFamily31Image,
+		"gemini-3.5-flash-lite":        geminiFamily3Flash,
+		"gemini-3.6-flash":             geminiFamily3Flash,
+		"gemini-3.7-flash":             geminiFamily3NoMinimal,
+		"gemini-3.8-flash":             geminiFamily3NoMinimal,
+		"gemini-3-pro-image":           geminiFamily3ProImage,
+		"gemini-3":                     geminiFamily3Flash,
+		"gemini-4-flash":               geminiFamily4,
+		"gemini-4-carbon":              geminiFamily4,
+		"gemini-4-argon":               geminiFamily4,
+		"gemini-4-hydrogen":            geminiFamily4XHigh,
+		"models/gemini-4-neon":         geminiFamily4XHigh,
 	}
 	for id, want := range cases {
 		if got := classifyGeminiFamily(id); got != want {
@@ -202,9 +289,82 @@ func TestClassifyGeminiFamilyVariants(t *testing.T) {
 	}
 }
 
+func TestResolveThinkingConfigNewGeminiModelsClampUnsupportedLevels(t *testing.T) {
+	tests := []struct {
+		model     string
+		effort    string
+		wantLevel string
+	}{
+		{model: "gemini-3.8-flash", effort: "minimal", wantLevel: "low"},
+		{model: "gemini-3.7-flash", effort: "xhigh", wantLevel: "high"},
+		{model: "gemini-3.1-flash-lite", effort: "minimal", wantLevel: "minimal"},
+		{model: "gemini-3.1-flash-lite-image", effort: "medium", wantLevel: "high"},
+		{model: "gemini-3-pro-image", effort: "low", wantLevel: "high"},
+		{model: "gemini-robotics-er-2-preview", effort: "xhigh", wantLevel: "high"},
+		{model: "gemini-nano-banana-2.1", effort: "low", wantLevel: "minimal"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.model+"/"+tc.effort, func(t *testing.T) {
+			got := resolveThinkingConfig(tc.model, nil, tc.effort, false)
+			if !got.Supported || !got.UseLevel || got.Level != tc.wantLevel {
+				t.Fatalf("resolveThinkingConfig(%q, %q) = %+v, want thinkingLevel=%q", tc.model, tc.effort, got, tc.wantLevel)
+			}
+		})
+	}
+}
+
+func TestResolveThinkingConfigGemini4EffortLevels(t *testing.T) {
+	cases := []struct {
+		model        string
+		effort       string
+		wantLevel    string
+		wantThoughts bool
+	}{
+		{model: "gemini-4-carbon", effort: "minimal", wantLevel: "low", wantThoughts: true},
+		{model: "gemini-4-carbon", effort: "high", wantLevel: "high", wantThoughts: true},
+		{model: "gemini-4-carbon", effort: "xhigh", wantLevel: "high", wantThoughts: true},
+		{model: "gemini-4-argon", effort: "max", wantLevel: "high", wantThoughts: true},
+		{model: "gemini-4-hydrogen", effort: "xhigh", wantLevel: "xhigh", wantThoughts: true},
+		{model: "gemini-4-neon", effort: "max", wantLevel: "xhigh", wantThoughts: true},
+		{model: "gemini-4-argon", effort: "none", wantLevel: "low", wantThoughts: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.model+"/"+tc.effort, func(t *testing.T) {
+			got := resolveThinkingConfig(tc.model, nil, tc.effort, false)
+			if !got.Supported || !got.UseLevel || got.Level != tc.wantLevel || got.IncludeThoughts != tc.wantThoughts {
+				t.Fatalf("resolveThinkingConfig(%q, %q) = %+v, want level=%q includeThoughts=%t", tc.model, tc.effort, got, tc.wantLevel, tc.wantThoughts)
+			}
+		})
+	}
+}
+
+func TestResolveThinkingConfigGemini4TranslatesBudgetToLevel(t *testing.T) {
+	tests := []struct {
+		model        string
+		budget       int64
+		wantLevel    string
+		wantThoughts bool
+	}{
+		{model: "gemini-4-carbon", budget: 0, wantLevel: "low", wantThoughts: false},
+		{model: "gemini-4-carbon", budget: 8192, wantLevel: "medium", wantThoughts: true},
+		{model: "gemini-4-carbon", budget: 24576, wantLevel: "high", wantThoughts: true},
+		{model: "gemini-4-carbon", budget: 32768, wantLevel: "high", wantThoughts: true},
+		{model: "gemini-4-hydrogen", budget: 32768, wantLevel: "xhigh", wantThoughts: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.model+"/"+strconv.FormatInt(tc.budget, 10), func(t *testing.T) {
+			got := resolveThinkingConfig(tc.model, &tc.budget, "", false)
+			if !got.Supported || !got.UseLevel || got.Level != tc.wantLevel || got.IncludeThoughts != tc.wantThoughts {
+				t.Fatalf("resolveThinkingConfig(%q, budget=%d) = %+v, want level=%q includeThoughts=%t", tc.model, tc.budget, got, tc.wantLevel, tc.wantThoughts)
+			}
+		})
+	}
+}
+
 // TestClampLevelToFamily verifies each sub-family's supported level set.
 // Gemini 3 Flash: no coercion. Gemini 3 Pro: minimal/low→low, medium/high→high.
 // Gemini 3.1 Pro: minimal/low→low, medium→medium, high→high.
+// Gemini 3.7/3.8: minimal→low and xhigh→high.
 func TestClampLevelToFamily(t *testing.T) {
 	type tc struct {
 		fam   geminiFamily
@@ -224,6 +384,12 @@ func TestClampLevelToFamily(t *testing.T) {
 		{geminiFamily31Pro, "low", "low"},
 		{geminiFamily31Pro, "medium", "medium"},
 		{geminiFamily31Pro, "high", "high"},
+		{geminiFamily3NoMinimal, "minimal", "low"},
+		{geminiFamily3NoMinimal, "medium", "medium"},
+		{geminiFamily3NoMinimal, "xhigh", "high"},
+		{geminiFamily31Image, "minimal", "minimal"},
+		{geminiFamily31Image, "medium", "high"},
+		{geminiFamily3ProImage, "low", "high"},
 	}
 	for _, c := range cases {
 		if got := clampLevelToFamily(c.fam, c.level); got != c.want {

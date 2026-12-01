@@ -374,11 +374,9 @@ func (i *MessagesInbound) TransformRequest(ctx context.Context, body []byte) (*m
 				log.Warnf("thinking type is 'enabled' but budget_tokens is nil, thinking will be ignored")
 			}
 		case ThinkingTypeAdaptive:
-			effort := EffortHigh
-			if anthropicReq.OutputConfig != nil && anthropicReq.OutputConfig.Effort != "" {
-				effort = anthropicReq.OutputConfig.Effort
+			if anthropicReq.OutputConfig != nil {
+				chatReq.ReasoningEffort = anthropicReq.OutputConfig.Effort
 			}
-			chatReq.ReasoningEffort = effort
 			chatReq.AdaptiveThinking = true
 		case ThinkingTypeDisabled:
 			// Explicitly disabled, nothing to do

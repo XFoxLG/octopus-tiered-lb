@@ -7,8 +7,7 @@ import (
 
 // SuffixConfig describes a parsed model-name thinking suffix.
 //
-// The on-the-wire grammar is `model(value)` and follows the ecosystem
-// convention that CLIProxyAPI documents (internal/thinking/suffix.go):
+// The supported model-alias grammar is `model(value)` and `model-xhigh`:
 //
 //	model(8192)     → ModelName=model, Budget=8192
 //	model(high)     → ModelName=model, Effort="high"
@@ -16,6 +15,7 @@ import (
 //	model(auto)     → ModelName=model, Budget=-1 (provider-side dynamic)
 //	model(-1)       → ModelName=model, Budget=-1 (numeric spelling of auto)
 //	model(foo)      → HasSuffix=false, ModelName unchanged
+//	gemini-4-neon-xhigh → ModelName=gemini-4-neon, Effort="xhigh"
 //
 // Only the *last* parenthesized group is considered, and only when it is a
 // recognised thinking value. Model names that legitimately contain other
@@ -40,23 +40,31 @@ type SuffixConfig struct {
 // name is returned unchanged with HasSuffix=false.
 func ParseModelSuffix(model string) SuffixConfig {
 	lastOpen := strings.LastIndex(model, "(")
-	if lastOpen < 0 || len(model) == 0 || model[len(model)-1] != ')' {
-		return SuffixConfig{ModelName: model}
-	}
-	base := model[:lastOpen]
-	raw := model[lastOpen+1 : len(model)-1]
-	if base == "" || raw == "" {
-		return SuffixConfig{ModelName: model}
+	if lastOpen >= 0 && len(model) > 0 && model[len(model)-1] == ')' {
+		base := model[:lastOpen]
+		raw := model[lastOpen+1 : len(model)-1]
+		if base != "" && raw != "" {
+			if effort, ok := ParseLevelSuffix(raw); ok {
+				return SuffixConfig{ModelName: base, HasSuffix: true, Effort: effort}
+			}
+			if budget, ok := ParseSpecialSuffix(raw); ok {
+				return SuffixConfig{ModelName: base, HasSuffix: true, Budget: budget}
+			}
+			if budget, ok := ParseNumericSuffix(raw); ok {
+				return SuffixConfig{ModelName: base, HasSuffix: true, Budget: budget}
+			}
+		}
 	}
 
-	if effort, ok := ParseLevelSuffix(raw); ok {
-		return SuffixConfig{ModelName: base, HasSuffix: true, Effort: effort}
-	}
-	if budget, ok := ParseSpecialSuffix(raw); ok {
-		return SuffixConfig{ModelName: base, HasSuffix: true, Budget: budget}
-	}
-	if budget, ok := ParseNumericSuffix(raw); ok {
-		return SuffixConfig{ModelName: base, HasSuffix: true, Budget: budget}
+	// Provider/community model aliases use a trailing "-xhigh" to request the
+	// base model at XHIGH. Recognise only this hyphenated level to avoid
+	// consuming model IDs such as `gemini-3.8-flash-high`.
+	const xhighSuffix = "-xhigh"
+	if len(model) > len(xhighSuffix) && strings.EqualFold(model[len(model)-len(xhighSuffix):], xhighSuffix) {
+		base := model[:len(model)-len(xhighSuffix)]
+		if strings.TrimSpace(base) != "" && !strings.HasSuffix(base, "/") {
+			return SuffixConfig{ModelName: base, HasSuffix: true, Effort: EffortXHigh}
+		}
 	}
 	return SuffixConfig{ModelName: model}
 }

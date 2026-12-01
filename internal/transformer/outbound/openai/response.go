@@ -26,6 +26,12 @@ func (o *ResponseOutbound) TransformRequest(ctx context.Context, request *model.
 	if request == nil {
 		return nil, fmt.Errorf("request is nil")
 	}
+	if err := model.ValidateReasoningEffort(request.ReasoningEffort); err != nil {
+		return nil, err
+	}
+	if _, err := normalizeOpenAICompatReasoningIntent(request.Model, request.ReasoningEffort, request.ReasoningBudget); err != nil {
+		return nil, fmt.Errorf("resolve Responses reasoning control: %w", err)
+	}
 
 	// Convert to Responses API request format
 	responsesReq := ConvertToResponsesRequest(request)
@@ -471,7 +477,13 @@ type ResponsesStreamEvent struct {
 // Conversion functions
 
 func ConvertToResponsesRequest(req *model.InternalLLMRequest) *ResponsesRequest {
-	reasoningEffort := normalizeOpenAICompatReasoningEffort(req.ReasoningEffort)
+	reasoningEffort, err := normalizeOpenAICompatReasoningIntent("", req.ReasoningEffort, req.ReasoningBudget)
+	if err != nil {
+		reasoningEffort = ""
+	}
+	if reasoningEffort == "none" {
+		reasoningEffort = ""
+	}
 
 	result := &ResponsesRequest{
 		Model:             req.Model,
