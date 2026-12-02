@@ -51,6 +51,8 @@ jobs:
         run: go test -count=1 -v -run '^TestSynchronizeImportedSequencesPostgres$' ./internal/op/backup
       - name: PostgreSQL relay log binary and error text persistence
         run: go test -count=1 -v -tags=jsoniter -run '^TestRelayLogPostgres' ./internal/op/relaylog
+      - name: PostgreSQL legacy index and orphan cleanup preservation
+        run: CGO_ENABLED=1 go test -race -count=1 -v -tags=jsoniter -run '^Test(RemoveLegacyCapabilityIndexPostgres|OrphanContentCleanupPostgres)$' ./internal/db/migrate ./internal/op/relaylog
       - name: Released-image backup upgrade and rollback compatibility
         run: |
           mkdir -p static/out

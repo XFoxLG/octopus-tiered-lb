@@ -533,6 +533,25 @@ func deleteUnreferencedRelayLogContentBlobs(transaction *gorm.DB) error {
 	).Delete(&model.RelayLogContentBlob{}).Error
 }
 
+// Older releases could delete a log without deleting its content references.
+// Age/size retention starts from surviving logs, so it cannot reach those rows.
+// Remove only references whose parent is absent, then reclaim blobs that have
+// no remaining reference; shared content and historical statistics are retained.
+func deleteOrphanedRelayLogContents(ctx context.Context, connection *gorm.DB) error {
+	return connection.WithContext(ctx).Transaction(func(transaction *gorm.DB) error {
+		if err := transaction.Where("NOT EXISTS (?)",
+			transaction.Model(&model.RelayLog{}).Select("1").
+				Where("relay_logs.id = relay_log_content_refs.relay_log_id"),
+		).Delete(&model.RelayLogContentRef{}).Error; err != nil {
+			return fmt.Errorf("delete orphaned relay log content references: %w", err)
+		}
+		if err := deleteUnreferencedRelayLogContentBlobs(transaction); err != nil {
+			return fmt.Errorf("reclaim orphaned relay log content blobs: %w", err)
+		}
+		return nil
+	})
+}
+
 func getRelayLogContentKeepSizeMB() int {
 	value, err := setting.GetInt(model.SettingKeyRelayLogContentKeepSizeMB)
 	if err != nil || value < 0 {
@@ -642,6 +661,12 @@ func expireRelayLogContentBySize(ctx context.Context, connection *gorm.DB) error
 func maintainRelayLogContent(ctx context.Context, connection *gorm.DB) error {
 	relayLogFlushLock.Lock()
 	defer relayLogFlushLock.Unlock()
+	if connection == nil {
+		return nil
+	}
+	if err := deleteOrphanedRelayLogContents(ctx, connection); err != nil {
+		return err
+	}
 	if err := expireRelayLogContentByAge(ctx, connection); err != nil {
 		return err
 	}
