@@ -13,8 +13,9 @@ import (
 )
 
 var (
-	errBackgroundQueueNotice   = errors.New("upstream returned an Odyfree background queue notice")
-	errBackgroundReplayNoRetry = errors.New("same-endpoint background result replay failed; no further generation is allowed")
+	errBackgroundQueueNotice          = errors.New("upstream returned an Odyfree background queue notice")
+	errBackgroundReplayNoRetry        = errors.New("same-endpoint background result replay failed; no further generation is allowed")
+	errBackgroundReplayRepeatedNotice = errors.New("upstream repeated the background queue notice after replay")
 )
 
 const backgroundQueueNoticeMaxBytes = 1024
@@ -154,11 +155,17 @@ func (ra *relayAttempt) newBackgroundReplayRequest(template *http.Request, ctx c
 	return replayRequest, nil
 }
 
-func (ra *relayAttempt) shouldReplayBackgroundNotice(text string) bool {
-	return ra != nil && ra.backgroundReplayEnabled &&
-		ra.relayRequest != nil && ra.relayRequest.backgroundReplayUsed != nil &&
-		isOdyfreeBackgroundQueueNotice(text) &&
-		ra.relayRequest.backgroundReplayUsed.CompareAndSwap(false, true)
+func (ra *relayAttempt) backgroundQueueNoticeError(text string) error {
+	if ra == nil || !ra.backgroundReplayEnabled || !isOdyfreeBackgroundQueueNotice(text) {
+		return nil
+	}
+	if ra.relayRequest == nil || ra.relayRequest.backgroundReplayUsed == nil {
+		return errBackgroundReplayNoRetry
+	}
+	if ra.relayRequest.backgroundReplayUsed.CompareAndSwap(false, true) {
+		return errBackgroundQueueNotice
+	}
+	return fmt.Errorf("%w: %w", errBackgroundReplayNoRetry, errBackgroundReplayRepeatedNotice)
 }
 
 func (ra *relayAttempt) backgroundReplayFailure(status int, err error) (int, error) {

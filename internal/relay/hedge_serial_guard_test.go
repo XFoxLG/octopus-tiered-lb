@@ -2,11 +2,15 @@ package relay
 
 import (
 	"net/http"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	dbmodel "github.com/lingyuins/octopus/internal/model"
 	ch "github.com/lingyuins/octopus/internal/op/channel"
+	"github.com/lingyuins/octopus/internal/op/group"
+	"github.com/lingyuins/octopus/internal/op/setting"
 	"github.com/lingyuins/octopus/internal/relay/balancer"
 	inopenai "github.com/lingyuins/octopus/internal/transformer/inbound/openai"
 	tmodel "github.com/lingyuins/octopus/internal/transformer/model"
@@ -176,6 +180,86 @@ func TestCanHedgeHasNoCandidateForSingleCandidateGroup(t *testing.T) {
 	}
 	if attempt.canHedge() {
 		t.Fatal("single-candidate group must stay serial")
+	}
+}
+
+func TestHedgeBackupExcludesBackgroundReplayEndpoint(t *testing.T) {
+	if runIndependentRequestTestInSubprocess(t) {
+		return
+	}
+	for _, backgroundReplay := range []bool{true, false} {
+		name := "background replay"
+		if !backgroundReplay {
+			name = "ordinary direct"
+		}
+		t.Run(name, func(t *testing.T) {
+			var backupCalls atomic.Int32
+			fixtureID := prepareIndependentRequestFixture(t, func(request *http.Request) (*http.Response, error) {
+				answer := "primary answer"
+				if dbmodel.EndpointIDFromRequest(request) == "backup-chat" {
+					backupCalls.Add(1)
+					answer = "backup answer"
+				} else {
+					timer := time.NewTimer(100 * time.Millisecond)
+					defer timer.Stop()
+					select {
+					case <-timer.C:
+					case <-request.Context().Done():
+						return nil, request.Context().Err()
+					}
+				}
+				response := newIndependentFixtureResponse(request, http.StatusOK,
+					`data: {"choices":[{"index":0,"delta":{"content":"`+answer+`"}}]}`+"\n\n"+
+						`data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`+"\n\n"+
+						"data: [DONE]\n\n")
+				response.Header.Set("Content-Type", "text/event-stream")
+				return response, nil
+			})
+			backupID := fixtureID + 10000
+			version := dbmodel.ConnectionConfigVersionDirect
+			if backgroundReplay {
+				version = dbmodel.ConnectionConfigVersionMedia
+			}
+			backup := dbmodel.Channel{
+				ID: backupID, Name: "hedge-backup-fixture", Enabled: true,
+				Type: outbound.OutboundTypeOpenAIChat, RelayRetryCountOverride: -1,
+				ConnectionConfig: &dbmodel.ConnectionConfig{
+					Version: version, Selection: "configured", Catalog: dbmodel.ModelCatalog{Format: "manual"},
+					Endpoints: []dbmodel.ChannelEndpoint{{
+						ID: "backup-chat", Protocol: "chat", URL: "http://192.0.2.1/v1", URLMode: "base",
+						Auth: "bearer", ForwardMode: "convert", BackgroundReplay: backgroundReplay,
+					}},
+				},
+				Keys: []dbmodel.ChannelKey{{ID: backupID, ChannelID: backupID, Enabled: true, ChannelKey: "fixture-only-key"}},
+			}
+			if err := backup.ConnectionConfig.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			ch.GetCache().Set(backupID, backup)
+			ch.GetKeyCache().Set(backupID, backup.Keys[0])
+			t.Cleanup(func() { ch.GetCache().Del(backupID); ch.GetKeyCache().Del(backupID) })
+			group.GetCache().Set(fixtureID, dbmodel.Group{
+				ID: fixtureID, Name: "creative-fixture", EndpointType: dbmodel.EndpointTypeChat,
+				Mode: dbmodel.GroupModeAuto, OutboundFormat: "chat_only",
+				RelayRetryCount: -1, RelayRouteRetries: -1, HedgeEnabled: true, HedgeDelayMs: 1,
+				Items: []dbmodel.GroupItem{
+					{ChannelID: fixtureID, ModelName: "creative-fixture", Priority: 1, Weight: 1},
+					{ChannelID: backupID, ModelName: "creative-fixture", Priority: 2, Weight: 1},
+				},
+			})
+			group.RebuildIndexes()
+			if err := setting.SetString(dbmodel.SettingKeyRelayMaxTotalAttempts, "2"); err != nil {
+				t.Fatal(err)
+			}
+			recorder := serveIndependentFixtureRequest(`{"model":"creative-fixture","stream":true,"messages":[{"role":"user","content":"fixture prompt"}]}`)
+			wantAnswer, wantBackupCalls := "primary answer", int32(0)
+			if !backgroundReplay {
+				wantAnswer, wantBackupCalls = "backup answer", 1
+			}
+			if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), wantAnswer) || backupCalls.Load() != wantBackupCalls {
+				t.Fatalf("hedge response status=%d backup_calls=%d body=%s", recorder.Code, backupCalls.Load(), recorder.Body.String())
+			}
+		})
 	}
 }
 

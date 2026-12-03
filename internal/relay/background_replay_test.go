@@ -12,6 +12,8 @@ import (
 
 	dbmodel "github.com/lingyuins/octopus/internal/model"
 	channelop "github.com/lingyuins/octopus/internal/op/channel"
+	"github.com/lingyuins/octopus/internal/op/group"
+	"github.com/lingyuins/octopus/internal/op/setting"
 	"github.com/lingyuins/octopus/internal/transformer/outbound"
 )
 
@@ -159,6 +161,124 @@ func TestBackgroundReplayStreamBuffersSplitNoticeUntilTerminal(t *testing.T) {
 	}
 	if strings.Contains(recorder.Body.String(), "请求已进入后台") || calls.Load() != 2 {
 		t.Fatalf("queue marker leaked or stream was regenerated: calls=%d body=%s", calls.Load(), recorder.Body.String())
+	}
+}
+
+func TestBackgroundReplayNonStreamRepeatedNoticeFailsWithoutAnotherPost(t *testing.T) {
+	if runIndependentRequestTestInSubprocess(t) {
+		return
+	}
+	const notice = "✅ 请求已进入后台并发处理（并发路数：10），请稍后重新发送本条消息获取结果。"
+	var calls atomic.Int32
+	var requestURLs []string
+	var authorizations []string
+	fixtureID := prepareBackgroundReplayFixture(t, func(request *http.Request) (*http.Response, error) {
+		requestURLs = append(requestURLs, request.URL.String())
+		authorizations = append(authorizations, request.Header.Get("Authorization"))
+		if calls.Add(1) > 2 {
+			return nil, fmt.Errorf("unexpected additional upstream generation %d", calls.Load())
+		}
+		return newIndependentFixtureResponse(request, http.StatusOK,
+			fmt.Sprintf(`{"id":"queue","object":"chat.completion","model":"creative-fixture","choices":[{"index":0,"message":{"role":"assistant","content":%q},"finish_reason":"stop"}]}`, notice)), nil
+	})
+	allowBackgroundReplayFixtureRetries(t, fixtureID)
+
+	recorder := serveIndependentFixtureRequest(`{"model":"creative-fixture","messages":[{"role":"user","content":"fixture prompt"}]}`)
+	if recorder.Code < http.StatusBadRequest {
+		t.Fatalf("repeated queue notice was returned as success: status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	if recorder.Body.Len() == 0 {
+		t.Fatal("repeated queue notice did not produce a visible error body")
+	}
+	if strings.Contains(recorder.Body.String(), "请求已进入后台") || calls.Load() != 2 {
+		t.Fatalf("queue marker leaked or request was posted again: calls=%d body=%s", calls.Load(), recorder.Body.String())
+	}
+	if len(requestURLs) != 2 || requestURLs[0] != requestURLs[1] ||
+		len(authorizations) != 2 || authorizations[0] != authorizations[1] {
+		t.Fatalf("replay switched endpoint or key: urls=%q authorizations=%q", requestURLs, authorizations)
+	}
+}
+
+func TestBackgroundReplayStreamRepeatedNoticeFailsWithoutAnotherPost(t *testing.T) {
+	if runIndependentRequestTestInSubprocess(t) {
+		return
+	}
+	var calls atomic.Int32
+	var requestURLs []string
+	var authorizations []string
+	fixtureID := prepareBackgroundReplayFixture(t, func(request *http.Request) (*http.Response, error) {
+		requestURLs = append(requestURLs, request.URL.String())
+		authorizations = append(authorizations, request.Header.Get("Authorization"))
+		if calls.Add(1) > 2 {
+			return nil, fmt.Errorf("unexpected additional upstream generation %d", calls.Load())
+		}
+		response := newIndependentFixtureResponse(request, http.StatusOK, strings.Join([]string{
+			`data: {"choices":[{"index":0,"delta":{"role":"assistant"}}]}`,
+			`data: {"choices":[{"index":0,"delta":{"content":"✅ 请求已进入后台"}}]}`,
+			`data: {"choices":[{"index":0,"delta":{"content":"并发处理（并发路数："}}]}`,
+			`data: {"choices":[{"index":0,"delta":{"content":"10），请稍后重新发送"}}]}`,
+			`data: {"choices":[{"index":0,"delta":{"content":"本条消息获取结果。"}}]}`,
+			`data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+			`data: [DONE]`,
+			"",
+		}, "\n\n"))
+		response.Header.Set("Content-Type", "text/event-stream")
+		return response, nil
+	})
+	allowBackgroundReplayFixtureRetries(t, fixtureID)
+
+	recorder := serveIndependentFixtureRequest(`{"model":"creative-fixture","stream":true,"messages":[{"role":"user","content":"fixture prompt"}]}`)
+	if recorder.Code < http.StatusBadRequest {
+		t.Fatalf("repeated queue notice was returned as success: status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	if recorder.Body.Len() == 0 || strings.Contains(recorder.Body.String(), "[DONE]") {
+		t.Fatalf("repeated queue notice must produce an error without a success terminal: body=%s", recorder.Body.String())
+	}
+	if strings.Contains(recorder.Body.String(), "请求已进入后台") || calls.Load() != 2 {
+		t.Fatalf("queue marker leaked or stream was posted again: calls=%d body=%s", calls.Load(), recorder.Body.String())
+	}
+	if len(requestURLs) != 2 || requestURLs[0] != requestURLs[1] ||
+		len(authorizations) != 2 || authorizations[0] != authorizations[1] {
+		t.Fatalf("replay switched endpoint or key: urls=%q authorizations=%q", requestURLs, authorizations)
+	}
+}
+
+func allowBackgroundReplayFixtureRetries(t *testing.T, fixtureID int) {
+	t.Helper()
+	fixture, ok := channelop.GetCache().Get(fixtureID)
+	if !ok {
+		t.Fatal("background replay fixture channel disappeared")
+	}
+	secondKey := fixture.Keys[0]
+	secondKey.ID += 1000
+	fixture.Keys = append(fixture.Keys, secondKey)
+	channelop.GetCache().Set(fixtureID, fixture)
+	channelop.GetKeyCache().Set(secondKey.ID, secondKey)
+	t.Cleanup(func() { channelop.GetKeyCache().Del(secondKey.ID) })
+
+	backupID := fixtureID + 10000
+	backup := fixture
+	backup.ID, backup.Name = backupID, "background-replay-fallback-fixture"
+	backup.Keys = []dbmodel.ChannelKey{{ID: backupID, ChannelID: backupID, Enabled: true, ChannelKey: "fixture-only-key"}}
+	channelop.GetCache().Set(backupID, backup)
+	channelop.GetKeyCache().Set(backupID, backup.Keys[0])
+	t.Cleanup(func() { channelop.GetCache().Del(backupID); channelop.GetKeyCache().Del(backupID) })
+
+	fixtureGroup, ok := group.GetCache().Get(fixtureID)
+	if !ok {
+		t.Fatal("background replay fixture group disappeared")
+	}
+	fixtureGroup.Items = append(fixtureGroup.Items, dbmodel.GroupItem{ChannelID: backupID, ModelName: "creative-fixture", Priority: 2, Weight: 1})
+	group.GetCache().Set(fixtureID, fixtureGroup)
+	group.RebuildIndexes()
+	for key, value := range map[dbmodel.SettingKey]string{
+		dbmodel.SettingKeyRelayRetryCount:       "2",
+		dbmodel.SettingKeyRelayRouteRetries:     "2",
+		dbmodel.SettingKeyRelayMaxTotalAttempts: "8",
+	} {
+		if err := setting.SetString(key, value); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

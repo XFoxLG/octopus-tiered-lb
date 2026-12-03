@@ -1617,13 +1617,14 @@ func (ra *relayAttempt) handleStreamResponse(ctx context.Context, response *http
 		if noticeBuffer.blocked() {
 			return blockNotice()
 		}
-		if backgroundBuffer.matches() && ra.shouldReplayBackgroundNotice(backgroundBuffer.text) {
+		if backgroundBuffer.matches() {
+			backgroundNoticeErr := ra.backgroundQueueNoticeError(backgroundBuffer.text)
 			backgroundBuffer.payloads = nil
 			backgroundBuffer.bytes = 0
 			backgroundBuffer.text = ""
 			reasoningBuffer = nil
 			reasoningBufferBytes = 0
-			return errBackgroundQueueNotice
+			return backgroundNoticeErr
 		}
 		flushBackground()
 		flushNotice()
@@ -2464,8 +2465,8 @@ func (ra *relayAttempt) handleResponse(ctx context.Context, response *http.Respo
 		ra.metrics.SetInternalResponse(internalResponse, ra.internalRequest.Model)
 		return providerTerminalFailureError(termination)
 	}
-	if !bypass && ra.shouldReplayBackgroundNotice(text) {
-		return errBackgroundQueueNotice
+	if backgroundNotice {
+		return ra.backgroundQueueNoticeError(text)
 	}
 	if !bypass && isExplicitAnswerNotice(text) {
 		termination := answerNoticeTermination()
@@ -2995,6 +2996,11 @@ func executeRelay(req *relayRequest, group dbmodel.Group, requestModel string, m
 					return result.Err
 				case ScopeAbortAll:
 					lastErr = result.Err
+					if errors.Is(result.Err, errBackgroundReplayRepeatedNotice) {
+						req.metrics.Save(false, result.Err, currentAttempts)
+						writeClientTerminalError(req.c, channel, channel.Type, result.Decision.Code, result.Err)
+						return result.Err
+					}
 					// A first-visible timeout exhausts the request-wide deadline,
 					// but operationCtx itself remains live. Use the common
 					// terminal path so we neither walk every remaining candidate
