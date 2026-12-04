@@ -120,7 +120,7 @@ func hedgeEndpointEligible(endpoint *dbmodel.ChannelEndpoint) bool {
 
 func (ra *relayAttempt) canHedge() bool {
 	req := ra.relayRequest
-	if req == nil || req.group == nil || !req.group.HedgeEnabled || req.group.Mode == dbmodel.GroupModeFailover || req.hedgeAttempted ||
+	if req == nil || req.group == nil || !req.group.HedgeEnabled || req.group.Mode == dbmodel.GroupModeFailover || req.hedgeAttempted || ra.reasoningFallbackFromAttempt != 0 ||
 		req.hedgeRemaining < 2 || req.streamSession != nil || req.internalRequest == nil || req.internalRequest.Stream == nil || !*req.internalRequest.Stream ||
 		req.iter == nil || req.iter.IsSticky() || ra.channel == nil || ra.channel.Disposable || !supportsHedgeAdapter(ra.adapterType) {
 		return false

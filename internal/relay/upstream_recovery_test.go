@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lingyuins/octopus/internal/relay/balancer"
 )
 
 func TestStructuredUpstreamRecovery(t *testing.T) {
@@ -59,6 +61,28 @@ func TestRecoveryClassificationDoesNotMatchArbitraryErrors(t *testing.T) {
 	}
 	if d := ClassifyRelayError(200, nil, true); d.IsError {
 		t.Fatal("ordinary success became error")
+	}
+}
+
+func TestGeminiThinkingLevelRejectionIsRequestSpecific(t *testing.T) {
+	const modelName = "gemini-4-hydrogen-xhigh-pg"
+	body := `{"error":{"message":"Thinking level EXTRA_HIGH is not supported for this model. Please retry with other thinking level.","type":"transient"}}`
+	err := readUpstreamHTTPError(&http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, 1024)
+	decision := ClassifyRelayError(http.StatusBadRequest, err, false)
+	if decision.Scope != ScopeNextChannel || !decision.SkipFailureAccounting ||
+		decision.UpstreamError == nil || decision.UpstreamError.Category != "reasoning_incompatible" {
+		t.Fatalf("thinking rejection decision = %+v, evidence=%+v", decision, decision.UpstreamError)
+	}
+	if !requestSpecificRecoveryFailure(decision) {
+		t.Fatal("same channel/key/model must be excluded from later rounds of this request")
+	}
+	if shouldRecordChannelFailure(decision) {
+		t.Fatal("unsupported model thinking level is not evidence of channel failure")
+	}
+	const channelID, keyID = 91006, 91006
+	recordUpstreamRecovery(channelID, keyID, modelName, decision)
+	if balancer.IsKeyOnCooldown(channelID, keyID, modelName) {
+		t.Fatal("unsupported model thinking level must not place the key on cooldown")
 	}
 }
 

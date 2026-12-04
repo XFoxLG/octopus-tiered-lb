@@ -75,13 +75,16 @@ type RelayAttemptDiagnostics struct {
 	UpstreamError  *RelayUpstreamError      `json:"upstream_error,omitempty"`
 	// OutboundMaxTokens is the final limit observed on the wire for this
 	// attempt. Source identifies client, override, or adapter default.
-	OutboundMaxTokens         *int64                  `json:"outbound_max_tokens,omitempty"`
-	OutboundMaxTokensSource   string                  `json:"outbound_max_tokens_source,omitempty"`
-	OutboundMaxTokensField    string                  `json:"outbound_max_tokens_field,omitempty"`
-	OutboundMaxTokensAdjusted bool                    `json:"outbound_max_tokens_adjusted,omitempty"`
-	OutboundBudgetState       string                  `json:"outbound_budget_state,omitempty"`
-	OutputTextPresent         *bool                   `json:"output_text_present,omitempty"`
-	Stream                    *RelayStreamDiagnostics `json:"stream,omitempty"`
+	OutboundMaxTokens            *int64                  `json:"outbound_max_tokens,omitempty"`
+	OutboundMaxTokensSource      string                  `json:"outbound_max_tokens_source,omitempty"`
+	OutboundMaxTokensField       string                  `json:"outbound_max_tokens_field,omitempty"`
+	OutboundMaxTokensAdjusted    bool                    `json:"outbound_max_tokens_adjusted,omitempty"`
+	OutboundBudgetState          string                  `json:"outbound_budget_state,omitempty"`
+	OutboundReasoningEffort      string                  `json:"outbound_reasoning_effort,omitempty"`
+	OutboundReasoningField       string                  `json:"outbound_reasoning_field,omitempty"`
+	ReasoningFallbackFromAttempt int                     `json:"reasoning_fallback_from_attempt,omitempty"`
+	OutputTextPresent            *bool                   `json:"output_text_present,omitempty"`
+	Stream                       *RelayStreamDiagnostics `json:"stream,omitempty"`
 	// RobinEnvelopeReason is a bounded classification, never tool arguments or
 	// generated content.
 	RobinEnvelopeKind     string                `json:"robin_envelope_kind,omitempty"`

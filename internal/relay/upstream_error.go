@@ -168,7 +168,7 @@ func upstreamErrorEvidence(err error) *model.RelayUpstreamError {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || !errors.As(err, &upstream) {
 		return nil
 	}
-	fields, _ := upstreamErrorFields(upstream)
+	fields, validFields := upstreamErrorFields(upstream)
 	evidence := &model.RelayUpstreamError{StatusCode: upstream.statusCode, Code: fields.code, Type: fields.typ, Source: "upstream_http_error"}
 	for _, code := range []string{fields.code, fields.typ} {
 		switch code {
@@ -197,6 +197,10 @@ func upstreamErrorEvidence(err error) *model.RelayUpstreamError {
 			break
 		}
 	}
+	if validFields && (upstream.statusCode == http.StatusBadRequest || upstream.statusCode == http.StatusUnprocessableEntity) &&
+		isReasoningCompatibilityError(upstream.body) {
+		evidence.Category = "reasoning_incompatible"
+	}
 	if upstream.retryAfter > 0 && !upstream.receivedAt.IsZero() {
 		evidence.RecoveryAt = upstream.receivedAt.Add(upstream.retryAfter).UnixMilli()
 	}
@@ -216,7 +220,7 @@ func recordUpstreamRecovery(channelID, keyID int, modelName string, decision Ret
 	}
 	if e := decision.UpstreamError; e != nil {
 		switch e.Category {
-		case "insufficient_balance", "protocol_no_route", "region_restricted", "model_unavailable", "invalid_request":
+		case "insufficient_balance", "protocol_no_route", "region_restricted", "model_unavailable", "invalid_request", "reasoning_incompatible":
 			return
 		}
 	}
@@ -245,6 +249,8 @@ func classifyStructuredUpstreamError(status int, err error) (RetryDecision, bool
 		d.Scope = ScopeNextChannel
 		d.RateLimitScope = RateLimitScopeKey
 	case "region_restricted", "protocol_no_route", "model_unavailable":
+		d.Scope = ScopeNextChannel
+	case "reasoning_incompatible":
 		d.Scope = ScopeNextChannel
 	case "invalid_request":
 		d.Scope = ScopeNone

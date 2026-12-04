@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -784,6 +785,9 @@ func (ra *relayAttempt) forward() (statusCode int, resultErr error) {
 			return 0, fmt.Errorf("failed to prepare outbound request data: %w", err)
 		}
 	}
+	if ra.reasoningFallbackFromAttempt != 0 {
+		requestForOutbound.ReasoningEffort = "high"
+	}
 	// The attempt-private request is the effective request for this route. Group
 	// defaults, model rewrites and param overrides are applied to this clone.
 	// Retries overwrite it with the latest prepared attempt; hedge lanes each own
@@ -823,7 +827,13 @@ func (ra *relayAttempt) forward() (statusCode int, resultErr error) {
 		log.Warnf("failed to create request: %v", err)
 		return 0, fmt.Errorf("failed to create request: %w", err)
 	}
+	if ra.reasoningFallbackURL != nil {
+		pinnedURL := *ra.reasoningFallbackURL
+		outboundRequest.URL = &pinnedURL
+	}
+	ra.outboundURL = outboundRequest.URL
 	ra.outboundBudget = observeOutboundBudget(outboundRequest, requestForOutbound)
+	ra.outboundBudget.ReasoningFallbackFromAttempt = ra.reasoningFallbackFromAttempt
 	if trace := relayRequestTraceFromContext(ra.c); trace != nil {
 		trace.recordOutboundMaxTokens(ra.logAttemptNumber, ra.outboundBudget)
 	}
@@ -2882,45 +2892,60 @@ func executeRelay(req *relayRequest, group dbmodel.Group, requestModel string, m
 					if outAdapter == nil {
 						continue
 					}
-					ra := &relayAttempt{
-						relayRequest:              req,
-						outAdapter:                outAdapter,
-						adapterType:               attemptType,
-						channel:                   channel.WithConnectionPlan(plan),
-						usedKey:                   usedKey,
-						firstTokenTimeOutSec:      channel.EffectiveFirstTokenTimeOut(group.FirstTokenTimeOut),
-						attemptTimeOutSec:         channel.EffectiveAttemptTimeOut(group.AttemptTimeOut),
-						tryIndex:                  keyRound,
-						tryTotal:                  maxKeyRetriesPerRoute,
-						protocolFallbackRemaining: adapterIndex < len(attemptTypes)-1 && (maxTotalAttempts <= 0 || budget.forwardedBase+routeIter.ForwardedAttempts()+1 < maxTotalAttempts),
-					}
-
-					// 渠道并发上限（阶段1）attempt 级原子占用：真实转发前占名额，
-					// attempt 结束（无论成败）后立刻释放——获取/释放之间没有任何提前
-					// 退出路径，配对绝对成立（候选循环内 goto/return 退出点众多，
-					// 候选级获取+逐点释放必漏，泄漏的名额会让渠道假性满员）。
-					// 占用失败 = 候选检查后名额刚被并发请求抢走的竞态：不算渠道故障，
-					// 走容量专用决策换下一个候选。
-					if channel.MaxConcurrency > 0 && !rl.AcquireChannelSlot(channel.ID, channel.MaxConcurrency) {
-						log.Warnf("channel %s concurrency limit reached (%d), skip to next candidate",
-							channel.Name, channel.MaxConcurrency)
-						result = attemptResult{
-							Success:  false,
-							Written:  false,
-							Err:      fmt.Errorf("channel %s concurrency limit reached", channel.Name),
-							Decision: RetryDecision{Scope: ScopeChannelCapacity, Reason: "channel concurrency limit"},
+					var reasoningFallbackFromAttempt int
+					var reasoningFallbackURL *url.URL
+					for thinkingAttempt := 0; thinkingAttempt < 2; thinkingAttempt++ {
+						ra := &relayAttempt{
+							relayRequest:                 req,
+							outAdapter:                   outAdapter,
+							adapterType:                  attemptType,
+							channel:                      channel.WithConnectionPlan(plan),
+							usedKey:                      usedKey,
+							firstTokenTimeOutSec:         channel.EffectiveFirstTokenTimeOut(group.FirstTokenTimeOut),
+							attemptTimeOutSec:            channel.EffectiveAttemptTimeOut(group.AttemptTimeOut),
+							tryIndex:                     keyRound,
+							tryTotal:                     maxKeyRetriesPerRoute,
+							protocolFallbackRemaining:    adapterIndex < len(attemptTypes)-1 && (maxTotalAttempts <= 0 || budget.forwardedBase+routeIter.ForwardedAttempts()+1 < maxTotalAttempts),
+							reasoningFallbackFromAttempt: reasoningFallbackFromAttempt,
+							reasoningFallbackURL:         reasoningFallbackURL,
 						}
-						break
-					}
-					req.hedgeRemaining = maxTotalAttempts - budget.forwardedBase - routeIter.ForwardedAttempts()
-					result = ra.attempt()
-					if channel.MaxConcurrency > 0 {
-						rl.ReleaseChannelSlot(channel.ID)
-					}
-					if ra.hedgeWinnerIsBackup {
-						channel = ra.channel
-						usedKey = ra.usedKey
-						resolvedModelName = ra.internalRequest.Model
+
+						// 渠道并发上限（阶段1）attempt 级原子占用：真实转发前占名额，
+						// attempt 结束（无论成败）后立刻释放——获取/释放之间没有任何提前
+						// 退出路径，配对绝对成立（候选循环内 goto/return 退出点众多，
+						// 候选级获取+逐点释放必漏，泄漏的名额会让渠道假性满员）。
+						// 占用失败 = 候选检查后名额刚被并发请求抢走的竞态：不算渠道故障，
+						// 走容量专用决策换下一个候选。
+						if channel.MaxConcurrency > 0 && !rl.AcquireChannelSlot(channel.ID, channel.MaxConcurrency) {
+							log.Warnf("channel %s concurrency limit reached (%d), skip to next candidate",
+								channel.Name, channel.MaxConcurrency)
+							result = attemptResult{
+								Success:  false,
+								Written:  false,
+								Err:      fmt.Errorf("channel %s concurrency limit reached", channel.Name),
+								Decision: RetryDecision{Scope: ScopeChannelCapacity, Reason: "channel concurrency limit"},
+							}
+							break
+						}
+						req.hedgeRemaining = maxTotalAttempts - budget.forwardedBase - routeIter.ForwardedAttempts()
+						result = ra.attempt()
+						if channel.MaxConcurrency > 0 {
+							rl.ReleaseChannelSlot(channel.ID)
+						}
+						if ra.hedgeWinnerIsBackup {
+							channel = ra.channel
+							usedKey = ra.usedKey
+							resolvedModelName = ra.internalRequest.Model
+						}
+						if budget.reachedMaxForwarded(routeIter) || req.clientCancelled() || req.operationCtx.Err() != nil || !ra.canRetryGeminiThinkingHigh(result) {
+							break
+						}
+						log.Infof("channel %s adapter=%s rejected thinking level %s; retrying the same target once with high", ra.channel.Name, ra.adapterType, ra.outboundBudget.ReasoningEffort)
+						plan, _ = ra.channel.ConnectionPlanFor(ra.adapterType)
+						outAdapter = plan.Adapter()
+						attemptType = ra.adapterType
+						reasoningFallbackFromAttempt = ra.logAttemptNumber
+						reasoningFallbackURL = ra.outboundURL
 					}
 					if result.Success {
 						if adapterIndex > 0 {

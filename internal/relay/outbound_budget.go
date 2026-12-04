@@ -11,11 +11,15 @@ import (
 )
 
 type outboundBudgetSnapshot struct {
-	State    string
-	Value    *int64
-	Source   string
-	Field    string
-	Adjusted bool
+	State                        string
+	Value                        *int64
+	Source                       string
+	Field                        string
+	Adjusted                     bool
+	ReasoningEffort              string
+	ReasoningField               string
+	ReasoningFromBudget          bool
+	ReasoningFallbackFromAttempt int
 }
 
 // The serializer's body is the authority for presence; metadata describes provenance.
@@ -33,8 +37,15 @@ func observeOutboundBudget(req *http.Request, internal *tm.InternalLLMRequest) o
 		MaxTokens           *int64 `json:"max_tokens"`
 		MaxCompletionTokens *int64 `json:"max_completion_tokens"`
 		MaxOutputTokens     *int64 `json:"max_output_tokens"`
-		GenerationConfig    struct {
+		ReasoningEffort     string `json:"reasoning_effort"`
+		Reasoning           struct {
+			Effort string `json:"effort"`
+		} `json:"reasoning"`
+		GenerationConfig struct {
 			MaxOutputTokens *int64 `json:"maxOutputTokens"`
+			ThinkingConfig  struct {
+				ThinkingLevel string `json:"thinkingLevel"`
+			} `json:"thinkingConfig"`
 		} `json:"generationConfig"`
 	}
 	decoder := json.NewDecoder(body)
@@ -44,6 +55,15 @@ func observeOutboundBudget(req *http.Request, internal *tm.InternalLLMRequest) o
 	var trailing any
 	if err := decoder.Decode(&trailing); err != io.EOF {
 		return result
+	}
+	result.ReasoningFromBudget = internal.ReasoningBudget != nil
+	switch {
+	case fields.GenerationConfig.ThinkingConfig.ThinkingLevel != "":
+		result.ReasoningEffort, result.ReasoningField = fields.GenerationConfig.ThinkingConfig.ThinkingLevel, "generationConfig.thinkingConfig.thinkingLevel"
+	case fields.Reasoning.Effort != "":
+		result.ReasoningEffort, result.ReasoningField = fields.Reasoning.Effort, "reasoning.effort"
+	case fields.ReasoningEffort != "":
+		result.ReasoningEffort, result.ReasoningField = fields.ReasoningEffort, "reasoning_effort"
 	}
 	choices := []struct {
 		field string
@@ -81,6 +101,8 @@ func observeOutboundBudget(req *http.Request, internal *tm.InternalLLMRequest) o
 func applyBudgetToAttempt(item *dbmodel.RelayAttemptDiagnostics, b outboundBudgetSnapshot) {
 	item.OutboundBudgetState = b.State
 	item.OutboundMaxTokens, item.OutboundMaxTokensSource, item.OutboundMaxTokensField, item.OutboundMaxTokensAdjusted = b.Value, b.Source, b.Field, b.Adjusted
+	item.OutboundReasoningEffort, item.OutboundReasoningField = b.ReasoningEffort, b.ReasoningField
+	item.ReasoningFallbackFromAttempt = b.ReasoningFallbackFromAttempt
 }
 func (trace *relayRequestTrace) recordOutboundMaxTokens(attempt int, b outboundBudgetSnapshot) {
 	if trace == nil {

@@ -104,6 +104,67 @@ func TestHandlerTranslationCompatibilityFallback(t *testing.T) {
 	}
 }
 
+func TestHandlerGeminiThinkingLevelFallback(t *testing.T) {
+	if runIndependentRequestTestInSubprocess(t) {
+		return
+	}
+	for _, sameChannel := range []bool{true, false} {
+		t.Run(fmt.Sprintf("same_channel=%t", sameChannel), func(t *testing.T) {
+			var calls atomic.Int32
+			firstID, _ := prepareTranslationRetryFixture(t, sameChannel, func(r *http.Request) (*http.Response, error) {
+				var request struct {
+					Model string `json:"model"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					return nil, err
+				}
+				calls.Add(1)
+				if request.Model == "incompatible-model" {
+					return newIndependentFixtureResponse(r, http.StatusBadRequest,
+						strings.TrimPrefix(translationCompatibilityErrors[len(translationCompatibilityErrors)-1], "400: ")), nil
+				}
+				if request.Model != "compatible-model" {
+					return nil, fmt.Errorf("unexpected model %s", request.Model)
+				}
+				return translationFixtureResponse(r, false), nil
+			})
+
+			recorder := serveIndependentFixtureRequest(`{"model":"creative-fixture","messages":[{"role":"user","content":"translate this"}]}`)
+			if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "translated answer") {
+				t.Fatalf("Gemini thinking fallback failed: status=%d body=%s", recorder.Code, recorder.Body.String())
+			}
+			if calls.Load() != 2 {
+				t.Fatalf("upstream attempts=%d, want one rejected and one compatible model", calls.Load())
+			}
+			if balancer.IsKeyOnCooldown(firstID, firstID, "incompatible-model") {
+				t.Fatal("thinking-level incompatibility incorrectly cooled down the key")
+			}
+		})
+	}
+}
+
+func TestHandlerGeminiThinkingRejectionDoesNotRepeatTarget(t *testing.T) {
+	if runIndependentRequestTestInSubprocess(t) {
+		return
+	}
+	var calls atomic.Int32
+	firstID, _ := prepareTranslationRetryFixture(t, false, func(r *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		return newIndependentFixtureResponse(r, http.StatusBadRequest,
+			strings.TrimPrefix(translationCompatibilityErrors[len(translationCompatibilityErrors)-1], "400: ")), nil
+	})
+	if err := setting.SetString(dbmodel.SettingKeyRelayMaxTotalAttempts, "6"); err != nil {
+		t.Fatal(err)
+	}
+	_ = serveIndependentFixtureRequest(`{"model":"creative-fixture","messages":[{"role":"user","content":"translate this"}]}`)
+	if calls.Load() != 2 {
+		t.Fatalf("thinking-incompatible targets were retried: upstream calls=%d, want one call for each of two targets", calls.Load())
+	}
+	if balancer.IsKeyOnCooldown(firstID, firstID, "incompatible-model") {
+		t.Fatal("request-specific thinking rejection cooled down the first key")
+	}
+}
+
 func TestHandlerElevenConcurrentTranslationRetries(t *testing.T) {
 	if runIndependentRequestTestInSubprocess(t) {
 		return
