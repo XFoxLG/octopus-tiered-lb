@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,8 @@ import (
 
 	dbmodel "github.com/lingyuins/octopus/internal/model"
 	channelop "github.com/lingyuins/octopus/internal/op/channel"
+	"github.com/lingyuins/octopus/internal/op/group"
+	"github.com/lingyuins/octopus/internal/op/setting"
 	"github.com/lingyuins/octopus/internal/transformer/outbound"
 )
 
@@ -46,7 +49,7 @@ func TestBackgroundQueueBufferRecognizesNoticeSplitAcrossDeltas(t *testing.T) {
 	for _, part := range parts {
 		payload := []byte("data: " + part + "\n\n")
 		payloads = append(payloads, payload)
-		if !buffer.observe(part, false, payload) {
+		if held, err := buffer.observe(part, false, payload); !held || err != nil {
 			t.Fatalf("valid notice prefix released at delta %q", part)
 		}
 	}
@@ -68,14 +71,22 @@ func TestBackgroundQueueBufferReleasesOrdinaryTextWithoutChangingFrames(t *testi
 	first := []byte("data: " + prefix + "\n\n")
 	second := []byte("data: this is ordinary text\n\n")
 	var buffer backgroundQueueBuffer
-	if !buffer.observe(prefix, false, first) {
+	if held, err := buffer.observe(prefix, false, first); !held || err != nil {
 		t.Fatal("notice prefix was not buffered")
 	}
-	if buffer.observe("this is ordinary text", false, second) {
+	if held, err := buffer.observe("this is ordinary text", false, second); held || err != nil {
 		t.Fatal("ordinary text continued to be buffered as a notice")
 	}
 	if !buffer.released || !bytes.Equal(buffer.payloads[0], first) || bytes.Equal(buffer.payloads[0], second) {
 		t.Fatalf("prefix flush state changed: %+v", buffer)
+	}
+}
+
+func TestBackgroundQueueBufferLimitFailsWithoutReleasingNotice(t *testing.T) {
+	var buffer backgroundQueueBuffer
+	held, err := buffer.observe("✅ 请求已进入后台", false, make([]byte, backgroundQueueFrameMaxBytes+1))
+	if held || !errors.Is(err, errBackgroundReplayNoRetry) || buffer.released || len(buffer.payloads) != 0 {
+		t.Fatalf("oversized queue frame was released or treated as success: held=%t err=%v", held, err)
 	}
 }
 
@@ -159,6 +170,173 @@ func TestBackgroundReplayStreamBuffersSplitNoticeUntilTerminal(t *testing.T) {
 	}
 	if strings.Contains(recorder.Body.String(), "请求已进入后台") || calls.Load() != 2 {
 		t.Fatalf("queue marker leaked or stream was regenerated: calls=%d body=%s", calls.Load(), recorder.Body.String())
+	}
+}
+
+func TestBackgroundReplayNonStreamRepeatedNoticeFailsWithoutAnotherPost(t *testing.T) {
+	if runIndependentRequestTestInSubprocess(t) {
+		return
+	}
+	const notice = "✅ 请求已进入后台并发处理（并发路数：10），请稍后重新发送本条消息获取结果。"
+	var calls atomic.Int32
+	var requestURLs []string
+	var authorizations []string
+	fixtureID := prepareBackgroundReplayFixture(t, func(request *http.Request) (*http.Response, error) {
+		requestURLs = append(requestURLs, request.URL.String())
+		authorizations = append(authorizations, request.Header.Get("Authorization"))
+		if calls.Add(1) > 2 {
+			return nil, fmt.Errorf("unexpected additional upstream generation %d", calls.Load())
+		}
+		return newIndependentFixtureResponse(request, http.StatusOK,
+			fmt.Sprintf(`{"id":"queue","object":"chat.completion","model":"creative-fixture","choices":[{"index":0,"message":{"role":"assistant","content":%q},"finish_reason":"stop"}]}`, notice)), nil
+	})
+	allowBackgroundReplayFixtureRetries(t, fixtureID)
+
+	recorder := serveIndependentFixtureRequest(`{"model":"creative-fixture","messages":[{"role":"user","content":"fixture prompt"}]}`)
+	if recorder.Code < http.StatusBadRequest {
+		t.Fatalf("repeated queue notice was returned as success: status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	if recorder.Body.Len() == 0 {
+		t.Fatal("repeated queue notice did not produce a visible error body")
+	}
+	if strings.Contains(recorder.Body.String(), "请求已进入后台") || calls.Load() != 2 {
+		t.Fatalf("queue marker leaked or request was posted again: calls=%d body=%s", calls.Load(), recorder.Body.String())
+	}
+	if len(requestURLs) != 2 || requestURLs[0] != requestURLs[1] ||
+		len(authorizations) != 2 || authorizations[0] != authorizations[1] {
+		t.Fatalf("replay switched endpoint or key: urls=%q authorizations=%q", requestURLs, authorizations)
+	}
+}
+
+func TestBackgroundReplayStreamRepeatedNoticeFailsWithoutAnotherPost(t *testing.T) {
+	if runIndependentRequestTestInSubprocess(t) {
+		return
+	}
+	var calls atomic.Int32
+	var requestURLs []string
+	var authorizations []string
+	fixtureID := prepareBackgroundReplayFixture(t, func(request *http.Request) (*http.Response, error) {
+		requestURLs = append(requestURLs, request.URL.String())
+		authorizations = append(authorizations, request.Header.Get("Authorization"))
+		if calls.Add(1) > 2 {
+			return nil, fmt.Errorf("unexpected additional upstream generation %d", calls.Load())
+		}
+		var stream strings.Builder
+		for _, character := range "✅ 请求已进入后台并发处理（并发路数：10），请稍后重新发送本条消息获取结果。" {
+			fmt.Fprintf(&stream, "data: {\"id\":\"queued-result\",\"object\":\"chat.completion.chunk\",\"model\":\"creative-fixture\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"content\":%q}}]}\n\n", string(character))
+		}
+		stream.WriteString("data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+		response := newIndependentFixtureResponse(request, http.StatusOK, stream.String())
+		response.Header.Set("Content-Type", "text/event-stream")
+		return response, nil
+	})
+	allowBackgroundReplayFixtureRetries(t, fixtureID)
+
+	recorder := serveIndependentFixtureRequest(`{"model":"creative-fixture","stream":true,"messages":[{"role":"user","content":"fixture prompt"}]}`)
+	if recorder.Code < http.StatusBadRequest {
+		t.Fatalf("repeated queue notice was returned as success: status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	if recorder.Body.Len() == 0 || strings.Contains(recorder.Body.String(), "[DONE]") {
+		t.Fatalf("repeated queue notice must produce an error without a success terminal: body=%s", recorder.Body.String())
+	}
+	if strings.Contains(recorder.Body.String(), "请求已进入后台") || calls.Load() != 2 {
+		t.Fatalf("queue marker leaked or stream was posted again: calls=%d body=%s", calls.Load(), recorder.Body.String())
+	}
+	if len(requestURLs) != 2 || requestURLs[0] != requestURLs[1] ||
+		len(authorizations) != 2 || authorizations[0] != authorizations[1] {
+		t.Fatalf("replay switched endpoint or key: urls=%q authorizations=%q", requestURLs, authorizations)
+	}
+}
+
+func TestBackgroundReplayFailureReturnsClientErrorWithoutAnotherPost(t *testing.T) {
+	if runIndependentRequestTestInSubprocess(t) {
+		return
+	}
+	for _, stream := range []bool{false, true} {
+		for _, failure := range []string{"http", "invalid_json", "read_error"} {
+			t.Run(fmt.Sprintf("stream=%t/%s", stream, failure), func(t *testing.T) {
+				var calls atomic.Int32
+				fixtureID := prepareBackgroundReplayFixture(t, func(request *http.Request) (*http.Response, error) {
+					if calls.Add(1) > 2 {
+						return nil, fmt.Errorf("unexpected additional generation")
+					}
+					if calls.Load() == 1 {
+						const notice = "✅ 请求已进入后台并发处理（并发路数：10），请稍后重新发送本条消息获取结果。"
+						if stream {
+							response := newIndependentFixtureResponse(request, http.StatusOK, fmt.Sprintf("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":%q}}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", notice))
+							response.Header.Set("Content-Type", "text/event-stream")
+							return response, nil
+						}
+						return newIndependentFixtureResponse(request, http.StatusOK, fmt.Sprintf(`{"choices":[{"index":0,"message":{"role":"assistant","content":%q},"finish_reason":"stop"}]}`, notice)), nil
+					}
+					if failure == "http" {
+						return newIndependentFixtureResponse(request, http.StatusServiceUnavailable, `{"error":{"message":"result retrieval unavailable"}}`), nil
+					}
+					response := newIndependentFixtureResponse(request, http.StatusOK, "{broken")
+					if stream {
+						response.Header.Set("Content-Type", "text/event-stream")
+						response.Body = io.NopCloser(strings.NewReader("data: {broken\n\n"))
+					}
+					if failure == "read_error" {
+						response.Body = io.NopCloser(backgroundReplayReadFailure{})
+					}
+					return response, nil
+				})
+				allowBackgroundReplayFixtureRetries(t, fixtureID)
+				recorder := serveIndependentFixtureRequest(fmt.Sprintf(`{"model":"creative-fixture","stream":%t,"messages":[{"role":"user","content":"fixture prompt"}]}`, stream))
+				if recorder.Code < http.StatusBadRequest || recorder.Body.Len() == 0 || !strings.Contains(recorder.Body.String(), "error") {
+					t.Fatalf("retrieval failure returned success or no client error: status=%d body=%s", recorder.Code, recorder.Body.String())
+				}
+				if calls.Load() != 2 || strings.Contains(recorder.Body.String(), "请求已进入后台") || strings.Contains(recorder.Body.String(), "[DONE]") {
+					t.Fatalf("failed replay leaked notice/terminal or repeated generation: calls=%d body=%s", calls.Load(), recorder.Body.String())
+				}
+			})
+		}
+	}
+}
+
+type backgroundReplayReadFailure struct{}
+
+func (backgroundReplayReadFailure) Read([]byte) (int, error) {
+	return 0, fmt.Errorf("fixture result read failure")
+}
+
+func allowBackgroundReplayFixtureRetries(t *testing.T, fixtureID int) {
+	t.Helper()
+	fixture, ok := channelop.GetCache().Get(fixtureID)
+	if !ok {
+		t.Fatal("background replay fixture channel disappeared")
+	}
+	secondKey := fixture.Keys[0]
+	secondKey.ID += 1000
+	fixture.Keys = append(fixture.Keys, secondKey)
+	channelop.GetCache().Set(fixtureID, fixture)
+	channelop.GetKeyCache().Set(secondKey.ID, secondKey)
+	t.Cleanup(func() { channelop.GetKeyCache().Del(secondKey.ID) })
+
+	backupID := fixtureID + 10000
+	backup := fixture
+	backup.ID, backup.Name = backupID, "background-replay-fallback-fixture"
+	backup.Keys = []dbmodel.ChannelKey{{ID: backupID, ChannelID: backupID, Enabled: true, ChannelKey: "fixture-only-key"}}
+	channelop.GetCache().Set(backupID, backup)
+	channelop.GetKeyCache().Set(backupID, backup.Keys[0])
+	t.Cleanup(func() { channelop.GetCache().Del(backupID); channelop.GetKeyCache().Del(backupID) })
+
+	fixtureGroup, ok := group.GetCache().Get(fixtureID)
+	if !ok {
+		t.Fatal("background replay fixture group disappeared")
+	}
+	fixtureGroup.Items = append(fixtureGroup.Items, dbmodel.GroupItem{ChannelID: backupID, ModelName: "creative-fixture", Priority: 2, Weight: 1})
+	group.GetCache().Set(fixtureID, fixtureGroup)
+	group.RebuildIndexes()
+	for key, value := range map[dbmodel.SettingKey]string{
+		dbmodel.SettingKeyRelayRetryCount:       "2",
+		dbmodel.SettingKeyRelayRouteRetries:     "2",
+		dbmodel.SettingKeyRelayMaxTotalAttempts: "8",
+	} {
+		if err := setting.SetString(key, value); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

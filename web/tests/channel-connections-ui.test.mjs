@@ -214,6 +214,38 @@ test('background replay is an explicit Chat endpoint field and raises config ver
     assert.equal(normalized.endpoints[0].background_replay, true);
 });
 
+test('background replay supports full URLs while retaining the existing compatibility gates', () => {
+    const endpoint = {
+        ...helpers.newEndpoint(),
+        url: 'https://example.com/custom%2Fchat?tenant=a',
+        url_mode: 'full',
+        auth: 'api_key',
+        headers: [{ header_key: 'X-Fixture', header_value: 'preserved' }],
+    };
+    const value = { version: 1, selection: 'configured', endpoints: [endpoint], catalog: { format: 'manual' } };
+    const ui = fixture({ value });
+    const checkbox = () => all(ui.render(), (node) => node.type === 'input' && node.props.type === 'checkbox')[0];
+
+    assert.equal(checkbox().props.disabled, false);
+    checkbox().props.onChange({ target: { checked: true } });
+    assert.deepEqual(JSON.parse(JSON.stringify(ui.value)), { ...value, version: 3, endpoints: [{ ...endpoint, background_replay: true }] });
+
+    for (const overrides of [
+        { forward_mode: 'raw' },
+        { forward_mode: 'passthrough' },
+        { compatibility: 'mimo' },
+        { compatibility: 'legacy' },
+        { transport: 'catie_tasks' },
+    ]) {
+        const gatedUI = fixture({ value: {
+            ...helpers.newConnectionConfig(),
+            endpoints: [{ ...helpers.newEndpoint(), ...overrides }],
+        } });
+        const gatedCheckbox = all(gatedUI.render(), (node) => node.type === 'input' && node.props.type === 'checkbox')[0];
+        assert.equal(gatedCheckbox.props.disabled, true, `gate should remain for ${JSON.stringify(overrides)}`);
+    }
+});
+
 test('rerank is an explicit interface protocol without chat forwarding or compatibility controls', () => {
   const ui = fixture();
   const protocolSelect = all(ui.render(), (e) => e.type === 'select' && e.props.children?.some((child) => child?.props?.value === 'chat'))[0];
