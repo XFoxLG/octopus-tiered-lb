@@ -15,6 +15,7 @@ var translationCompatibilityErrors = []string{
 	`400: {"error":{"message":"Unsupported value: 'reasoning_effort' does not support 'minimal' with this model. Supported values are: 'low', 'medium', 'high'.","param":"reasoning_effort","code":"unsupported_value"}}`,
 	`400: {"error":{"message":"Unsupported parameter: 'reasoning_effort' is not supported with this model.","param":"reasoning_effort","code":"unsupported_parameter"}}`,
 	`400: {"error":{"message":"[{\"type\":\"extra_forbidden\",\"loc\":[\"body\",\"reasoning_effort\"],\"msg\":\"Extra inputs are not permitted\",\"input\":\"minimal\"}]"}}`,
+	`400: {"error":{"message":"Thinking level EXTRA_HIGH is not supported for this model. Please retry with other thinking level.","type":"transient"}}`,
 }
 
 func TestTranslationCompatibilityErrorsTryNextCandidate(t *testing.T) {
@@ -42,6 +43,7 @@ func TestTranslationCompatibilityPolicyKeepsBoundaries(t *testing.T) {
 		`400: {"error":{"message":"Invalid messages: Input should be a valid list","input":{"reasoning_effort":"minimal"}}}`,
 		`400: {"error":{"message":"reasoning_effort was supplied; messages must be a list"}}`,
 		`400: {"error":{"message":"Requests ending with a model turn are not supported."}}`,
+		`400: {"error":{"message":"Thinking configuration is not supported for this model.","type":"invalid_request_error"}}`,
 	} {
 		if got := applyErrorPolicy(ClassifyRelayError(400, errors.New(message), false), nil, 400, message); got.Scope != ScopeNone {
 			t.Fatalf("unknown/unrelated client error was broadened: %+v; %s", got, message)

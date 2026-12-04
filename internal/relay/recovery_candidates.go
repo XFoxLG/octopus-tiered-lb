@@ -106,7 +106,7 @@ func requestSpecificRecoveryFailure(decision RetryDecision) bool {
 		return false
 	}
 	switch decision.UpstreamError.Category {
-	case "insufficient_balance", "region_restricted", "protocol_no_route", "model_unavailable":
+	case "insufficient_balance", "region_restricted", "protocol_no_route", "model_unavailable", "reasoning_incompatible":
 		return true
 	default:
 		return false

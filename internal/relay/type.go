@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -424,30 +425,33 @@ type relayRequest struct {
 type relayAttempt struct {
 	*relayRequest // 嵌入请求级上下文
 
-	outAdapter                model.Outbound
-	adapterType               outbound.OutboundType
-	channel                   *dbmodel.Channel
-	usedKey                   dbmodel.ChannelKey
-	firstTokenTimeOutSec      int
-	attemptTimeOutSec         int
-	tryIndex                  int
-	tryTotal                  int
-	logAttemptNumber          int
-	protocolFallbackRemaining bool
-	hedgeVisibleChunk         bool
-	hedgeWinnerIsBackup       bool
-	streamChunkReasoningBytes int
-	streamChunkStructural     bool
-	streamChunkControl        bool
-	outboundBudget            outboundBudgetSnapshot
-	taskState                 *catietasks.State
-	backgroundReplayEnabled   bool
-	backgroundReplayGetBody   func() (io.ReadCloser, error)
-	backgroundQueueText       string
-	backgroundQueuePrefix     bool
-	streamChunkReplayEligible bool
-	networkObserver           *dbmodel.RelayNetworkObserver
-	diagnosticHedgeLane       string
+	outAdapter                   model.Outbound
+	adapterType                  outbound.OutboundType
+	channel                      *dbmodel.Channel
+	usedKey                      dbmodel.ChannelKey
+	firstTokenTimeOutSec         int
+	attemptTimeOutSec            int
+	tryIndex                     int
+	tryTotal                     int
+	logAttemptNumber             int
+	protocolFallbackRemaining    bool
+	hedgeVisibleChunk            bool
+	hedgeWinnerIsBackup          bool
+	streamChunkReasoningBytes    int
+	streamChunkStructural        bool
+	streamChunkControl           bool
+	outboundBudget               outboundBudgetSnapshot
+	outboundURL                  *url.URL
+	reasoningFallbackURL         *url.URL
+	reasoningFallbackFromAttempt int
+	taskState                    *catietasks.State
+	backgroundReplayEnabled      bool
+	backgroundReplayGetBody      func() (io.ReadCloser, error)
+	backgroundQueueText          string
+	backgroundQueuePrefix        bool
+	streamChunkReplayEligible    bool
+	networkObserver              *dbmodel.RelayNetworkObserver
+	diagnosticHedgeLane          string
 
 	// streamFinishReason is retained for legacy log messages. Canonical policy
 	// decisions use streamTermination instead.
