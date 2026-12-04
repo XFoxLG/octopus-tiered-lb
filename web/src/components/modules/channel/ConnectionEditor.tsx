@@ -175,7 +175,7 @@ export function ConnectionEditor({ value, onChange, channelId, idPrefix }: {
                             type="checkbox"
                             className="mt-1 size-4 shrink-0 accent-primary"
                             checked={!!endpoint.background_replay}
-                            disabled={usesTasks || endpoint.url_mode !== 'base' || !!endpoint.compatibility || !!endpoint.forward_mode && endpoint.forward_mode !== 'convert'}
+                            disabled={usesTasks || !!endpoint.compatibility || !!endpoint.forward_mode && endpoint.forward_mode !== 'convert'}
                             onChange={(event) => update(endpoint.id, { background_replay: event.target.checked })}
                         />
                         <span><span className="font-medium">{t('backgroundReplay')}</span><span className="mt-1 block text-xs text-muted-foreground">{t('backgroundReplayHint')}</span></span>

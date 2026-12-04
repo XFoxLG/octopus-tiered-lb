@@ -112,6 +112,12 @@ func supportsHedgeAdapter(adapter outbound.OutboundType) bool {
 		return false
 	}
 }
+
+func hedgeEndpointEligible(endpoint *dbmodel.ChannelEndpoint) bool {
+	return endpoint == nil ||
+		(endpoint.EffectiveTransport() == dbmodel.EndpointTransportDirect && !endpoint.BackgroundReplay)
+}
+
 func (ra *relayAttempt) canHedge() bool {
 	req := ra.relayRequest
 	if req == nil || req.group == nil || !req.group.HedgeEnabled || req.group.Mode == dbmodel.GroupModeFailover || req.hedgeAttempted || ra.reasoningFallbackFromAttempt != 0 ||
@@ -120,7 +126,7 @@ func (ra *relayAttempt) canHedge() bool {
 		return false
 	}
 	plan, err := ra.channel.ConnectionPlanFor(ra.adapterType)
-	if err != nil || (plan.Endpoint != nil && (plan.Endpoint.EffectiveTransport() != dbmodel.EndpointTransportDirect || plan.Endpoint.BackgroundReplay)) {
+	if err != nil || !hedgeEndpointEligible(plan.Endpoint) {
 		return false
 	}
 	switch req.inAdapter.(type) {
@@ -242,7 +248,7 @@ func (ra *relayAttempt) forwardWithOptionalHedge(primarySpan *balancer.AttemptSp
 			trace.recordRoutingConflicts(conflicts)
 		}
 		if len(plans) == 0 || !supportsHedgeAdapter(plans[0].AdapterType) || plans[0].Adapter() == nil ||
-			(plans[0].Endpoint != nil && plans[0].Endpoint.EffectiveTransport() != dbmodel.EndpointTransportDirect) {
+			!hedgeEndpointEligible(plans[0].Endpoint) {
 			return nil
 		}
 		key := channel.GetChannelKeyWithCooldown(modelName, getRatelimitCooldown())
