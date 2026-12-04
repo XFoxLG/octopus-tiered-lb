@@ -20,6 +20,10 @@ var (
 
 const backgroundQueueNoticeMaxBytes = 1024
 
+// Protocol metadata repeats in each delta. It must not spend the text limit
+// used to recognize a short queue notice split across many complete frames.
+const backgroundQueueFrameMaxBytes = 1 << 20
+
 const backgroundQueueNoticePrefix = "✅ 请求已进入后台并发处理（并发路数："
 
 var backgroundQueueNoticePattern = regexp.MustCompile(`^✅ 请求已进入后台并发处理（并发路数：[0-9]{1,3}），请稍后重新发送本条消息获取结果。$`)
@@ -38,26 +42,29 @@ type backgroundQueueBuffer struct {
 	released bool
 }
 
-func (buffer *backgroundQueueBuffer) observe(text string, bypass bool, payload []byte) bool {
+func (buffer *backgroundQueueBuffer) observe(text string, bypass bool, payload []byte) (bool, error) {
 	if buffer == nil || buffer.released {
-		return false
+		return false, nil
 	}
-	if bypass || buffer.bytes+len(payload) > backgroundQueueNoticeMaxBytes {
+	if bypass {
 		buffer.released = true
-		return false
+		return false, nil
 	}
 	candidate := buffer.text + text
 	if len(candidate) > backgroundQueueNoticeMaxBytes ||
 		!isOdyfreeBackgroundQueueNoticePrefix(strings.TrimSpace(candidate)) {
 		buffer.released = true
-		return false
+		return false, nil
+	}
+	if buffer.bytes+len(payload) > backgroundQueueFrameMaxBytes {
+		return false, fmt.Errorf("%w: upstream background queue notice exceeded frame buffer limit", errBackgroundReplayNoRetry)
 	}
 	buffer.text = candidate
 	if len(payload) > 0 {
 		buffer.payloads = append(buffer.payloads, payload)
 		buffer.bytes += len(payload)
 	}
-	return len(buffer.payloads) > 0
+	return len(buffer.payloads) > 0, nil
 }
 
 func isOdyfreeBackgroundQueueNoticePrefix(text string) bool {

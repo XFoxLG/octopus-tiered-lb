@@ -1922,7 +1922,11 @@ func (ra *relayAttempt) handleStreamResponse(ctx context.Context, response *http
 		backgroundQueueHeld := false
 		if ra.backgroundReplayEnabled && !ra.canPassthroughStream() && ra.streamChunkReplayEligible &&
 			!ra.streamChunkControl && ra.streamChunkReasoningBytes == 0 {
-			backgroundQueueHeld = backgroundBuffer.observe(ra.streamAnswerText, ra.streamAnswerBypass, data)
+			var bufferErr error
+			backgroundQueueHeld, bufferErr = backgroundBuffer.observe(ra.streamAnswerText, ra.streamAnswerBypass, data)
+			if bufferErr != nil {
+				return bufferErr
+			}
 		}
 		if terminalTailTimer != nil && (!ra.streamSawTerminalEvent || ra.hasUnfinishedObservedStreamChoices()) {
 			if !terminalTailTimer.Stop() {
@@ -2996,7 +3000,7 @@ func executeRelay(req *relayRequest, group dbmodel.Group, requestModel string, m
 					return result.Err
 				case ScopeAbortAll:
 					lastErr = result.Err
-					if errors.Is(result.Err, errBackgroundReplayRepeatedNotice) {
+					if errors.Is(result.Err, errBackgroundReplayNoRetry) {
 						req.metrics.Save(false, result.Err, currentAttempts)
 						writeClientTerminalError(req.c, channel, channel.Type, result.Decision.Code, result.Err)
 						return result.Err

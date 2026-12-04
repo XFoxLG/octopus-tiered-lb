@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -48,7 +49,7 @@ func TestBackgroundQueueBufferRecognizesNoticeSplitAcrossDeltas(t *testing.T) {
 	for _, part := range parts {
 		payload := []byte("data: " + part + "\n\n")
 		payloads = append(payloads, payload)
-		if !buffer.observe(part, false, payload) {
+		if held, err := buffer.observe(part, false, payload); !held || err != nil {
 			t.Fatalf("valid notice prefix released at delta %q", part)
 		}
 	}
@@ -70,14 +71,22 @@ func TestBackgroundQueueBufferReleasesOrdinaryTextWithoutChangingFrames(t *testi
 	first := []byte("data: " + prefix + "\n\n")
 	second := []byte("data: this is ordinary text\n\n")
 	var buffer backgroundQueueBuffer
-	if !buffer.observe(prefix, false, first) {
+	if held, err := buffer.observe(prefix, false, first); !held || err != nil {
 		t.Fatal("notice prefix was not buffered")
 	}
-	if buffer.observe("this is ordinary text", false, second) {
+	if held, err := buffer.observe("this is ordinary text", false, second); held || err != nil {
 		t.Fatal("ordinary text continued to be buffered as a notice")
 	}
 	if !buffer.released || !bytes.Equal(buffer.payloads[0], first) || bytes.Equal(buffer.payloads[0], second) {
 		t.Fatalf("prefix flush state changed: %+v", buffer)
+	}
+}
+
+func TestBackgroundQueueBufferLimitFailsWithoutReleasingNotice(t *testing.T) {
+	var buffer backgroundQueueBuffer
+	held, err := buffer.observe("✅ 请求已进入后台", false, make([]byte, backgroundQueueFrameMaxBytes+1))
+	if held || !errors.Is(err, errBackgroundReplayNoRetry) || buffer.released || len(buffer.payloads) != 0 {
+		t.Fatalf("oversized queue frame was released or treated as success: held=%t err=%v", held, err)
 	}
 }
 
@@ -212,16 +221,12 @@ func TestBackgroundReplayStreamRepeatedNoticeFailsWithoutAnotherPost(t *testing.
 		if calls.Add(1) > 2 {
 			return nil, fmt.Errorf("unexpected additional upstream generation %d", calls.Load())
 		}
-		response := newIndependentFixtureResponse(request, http.StatusOK, strings.Join([]string{
-			`data: {"choices":[{"index":0,"delta":{"role":"assistant"}}]}`,
-			`data: {"choices":[{"index":0,"delta":{"content":"✅ 请求已进入后台"}}]}`,
-			`data: {"choices":[{"index":0,"delta":{"content":"并发处理（并发路数："}}]}`,
-			`data: {"choices":[{"index":0,"delta":{"content":"10），请稍后重新发送"}}]}`,
-			`data: {"choices":[{"index":0,"delta":{"content":"本条消息获取结果。"}}]}`,
-			`data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
-			`data: [DONE]`,
-			"",
-		}, "\n\n"))
+		var stream strings.Builder
+		for _, character := range "✅ 请求已进入后台并发处理（并发路数：10），请稍后重新发送本条消息获取结果。" {
+			fmt.Fprintf(&stream, "data: {\"id\":\"queued-result\",\"object\":\"chat.completion.chunk\",\"model\":\"creative-fixture\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"content\":%q}}]}\n\n", string(character))
+		}
+		stream.WriteString("data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+		response := newIndependentFixtureResponse(request, http.StatusOK, stream.String())
 		response.Header.Set("Content-Type", "text/event-stream")
 		return response, nil
 	})
@@ -241,6 +246,59 @@ func TestBackgroundReplayStreamRepeatedNoticeFailsWithoutAnotherPost(t *testing.
 		len(authorizations) != 2 || authorizations[0] != authorizations[1] {
 		t.Fatalf("replay switched endpoint or key: urls=%q authorizations=%q", requestURLs, authorizations)
 	}
+}
+
+func TestBackgroundReplayFailureReturnsClientErrorWithoutAnotherPost(t *testing.T) {
+	if runIndependentRequestTestInSubprocess(t) {
+		return
+	}
+	for _, stream := range []bool{false, true} {
+		for _, failure := range []string{"http", "invalid_json", "read_error"} {
+			t.Run(fmt.Sprintf("stream=%t/%s", stream, failure), func(t *testing.T) {
+				var calls atomic.Int32
+				fixtureID := prepareBackgroundReplayFixture(t, func(request *http.Request) (*http.Response, error) {
+					if calls.Add(1) > 2 {
+						return nil, fmt.Errorf("unexpected additional generation")
+					}
+					if calls.Load() == 1 {
+						const notice = "✅ 请求已进入后台并发处理（并发路数：10），请稍后重新发送本条消息获取结果。"
+						if stream {
+							response := newIndependentFixtureResponse(request, http.StatusOK, fmt.Sprintf("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":%q}}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", notice))
+							response.Header.Set("Content-Type", "text/event-stream")
+							return response, nil
+						}
+						return newIndependentFixtureResponse(request, http.StatusOK, fmt.Sprintf(`{"choices":[{"index":0,"message":{"role":"assistant","content":%q},"finish_reason":"stop"}]}`, notice)), nil
+					}
+					if failure == "http" {
+						return newIndependentFixtureResponse(request, http.StatusServiceUnavailable, `{"error":{"message":"result retrieval unavailable"}}`), nil
+					}
+					response := newIndependentFixtureResponse(request, http.StatusOK, "{broken")
+					if stream {
+						response.Header.Set("Content-Type", "text/event-stream")
+						response.Body = io.NopCloser(strings.NewReader("data: {broken\n\n"))
+					}
+					if failure == "read_error" {
+						response.Body = io.NopCloser(backgroundReplayReadFailure{})
+					}
+					return response, nil
+				})
+				allowBackgroundReplayFixtureRetries(t, fixtureID)
+				recorder := serveIndependentFixtureRequest(fmt.Sprintf(`{"model":"creative-fixture","stream":%t,"messages":[{"role":"user","content":"fixture prompt"}]}`, stream))
+				if recorder.Code < http.StatusBadRequest || recorder.Body.Len() == 0 || !strings.Contains(recorder.Body.String(), "error") {
+					t.Fatalf("retrieval failure returned success or no client error: status=%d body=%s", recorder.Code, recorder.Body.String())
+				}
+				if calls.Load() != 2 || strings.Contains(recorder.Body.String(), "请求已进入后台") || strings.Contains(recorder.Body.String(), "[DONE]") {
+					t.Fatalf("failed replay leaked notice/terminal or repeated generation: calls=%d body=%s", calls.Load(), recorder.Body.String())
+				}
+			})
+		}
+	}
+}
+
+type backgroundReplayReadFailure struct{}
+
+func (backgroundReplayReadFailure) Read([]byte) (int, error) {
+	return 0, fmt.Errorf("fixture result read failure")
 }
 
 func allowBackgroundReplayFixtureRetries(t *testing.T, fixtureID int) {
