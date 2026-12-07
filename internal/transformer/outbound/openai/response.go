@@ -20,6 +20,8 @@ type ResponseOutbound struct {
 	streamID    string
 	streamModel string
 	initialized bool
+	imageItems  map[int]ResponsesItem
+	imageDone   map[int]bool
 }
 
 func (o *ResponseOutbound) TransformRequest(ctx context.Context, request *model.InternalLLMRequest, baseUrl, key string) (*http.Request, error) {
@@ -216,9 +218,63 @@ func (o *ResponseOutbound) TransformStream(ctx context.Context, eventData []byte
 					},
 				},
 			}
+		} else if streamEvent.Item != nil && streamEvent.Item.Type == "image_generation_call" {
+			if err := o.validateImageIdentity(streamEvent.OutputIndex, streamEvent.Item.ID); err != nil {
+				return nil, err
+			}
+			o.rememberImageItem(streamEvent.OutputIndex, *streamEvent.Item)
+			return nil, nil
 		} else {
 			return nil, nil
 		}
+
+	case "response.image_generation_call.partial_image":
+		if streamEvent.PartialImageB64 == "" || streamEvent.PartialImageIndex == nil || *streamEvent.PartialImageIndex < 0 {
+			return nil, fmt.Errorf("invalid Responses partial image: missing image data or partial_image_index")
+		}
+		item := o.imageItems[streamEvent.OutputIndex]
+		item.Type = "image_generation_call"
+		if streamEvent.ItemID != nil {
+			if err := o.validateImageIdentity(streamEvent.OutputIndex, *streamEvent.ItemID); err != nil {
+				return nil, err
+			}
+			item.ID = *streamEvent.ItemID
+		}
+		item.Result = &streamEvent.PartialImageB64
+		item.Status = lo.ToPtr("in_progress")
+		if streamEvent.OutputFormat != nil {
+			item.OutputFormat = streamEvent.OutputFormat
+		}
+		if streamEvent.Background != nil {
+			item.Background = streamEvent.Background
+		}
+		if streamEvent.Quality != nil {
+			item.Quality = streamEvent.Quality
+		}
+		if streamEvent.Size != nil {
+			item.Size = streamEvent.Size
+		}
+		o.rememberImageItem(streamEvent.OutputIndex, item)
+		part := responsesImageContent(item, streamEvent.OutputIndex)
+		part.GeneratedImage.PartialImageIndex = streamEvent.PartialImageIndex
+		resp.Choices = []model.Choice{{Index: 0, Delta: &model.Message{
+			Role: "assistant", Content: model.MessageContent{MultipleContent: []model.MessageContentPart{part}},
+		}}}
+
+	case "response.output_item.done":
+		if streamEvent.Item == nil || streamEvent.Item.Type != "image_generation_call" {
+			return nil, nil
+		}
+		part, ok, err := o.finishImageItem(streamEvent.OutputIndex, *streamEvent.Item)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, nil
+		}
+		resp.Choices = []model.Choice{{Index: 0, Delta: &model.Message{
+			Role: "assistant", Content: model.MessageContent{MultipleContent: []model.MessageContentPart{part}},
+		}}}
 
 	case "response.reasoning_summary_text.delta":
 		resp.Choices = []model.Choice{
@@ -261,6 +317,9 @@ func (o *ResponseOutbound) TransformStream(ctx context.Context, eventData []byte
 				Termination:  termination,
 			},
 		}
+		if err := o.appendTerminalImages(resp, streamEvent.Response); err != nil {
+			return nil, err
+		}
 
 	case "response.incomplete", "response.failed", "error":
 		resp.SawTerminalEvent = true
@@ -275,6 +334,9 @@ func (o *ResponseOutbound) TransformStream(ctx context.Context, eventData []byte
 				FinishReason: convertResponsesFinishReason(termination.Cause),
 				Termination:  termination,
 			},
+		}
+		if err := o.appendTerminalImages(resp, streamEvent.Response); err != nil {
+			return nil, err
 		}
 
 	default:
@@ -353,11 +415,12 @@ type ResponsesItem struct {
 	Output *ResponsesInput `json:"output,omitempty"`
 
 	// Image generation fields
-	Result       *string `json:"result,omitempty"`
-	Background   *string `json:"background,omitempty"`
-	OutputFormat *string `json:"output_format,omitempty"`
-	Quality      *string `json:"quality,omitempty"`
-	Size         *string `json:"size,omitempty"`
+	Result        *string `json:"result,omitempty"`
+	Background    *string `json:"background,omitempty"`
+	OutputFormat  *string `json:"output_format,omitempty"`
+	Quality       *string `json:"quality,omitempty"`
+	Size          *string `json:"size,omitempty"`
+	RevisedPrompt *string `json:"revised_prompt,omitempty"`
 
 	// Reasoning fields
 	Summary []ResponsesReasoningSummary `json:"summary,omitempty"`
@@ -385,6 +448,10 @@ type ResponsesTool struct {
 	Parameters        map[string]any `json:"parameters,omitempty"`
 	Strict            *bool          `json:"strict,omitempty"`
 	Background        string         `json:"background,omitempty"`
+	InputFidelity     string         `json:"input_fidelity,omitempty"`
+	InputImageMask    map[string]any `json:"input_image_mask,omitempty"`
+	Moderation        string         `json:"moderation,omitempty"`
+	PartialImages     *int64         `json:"partial_images,omitempty"`
 	OutputFormat      string         `json:"output_format,omitempty"`
 	Quality           string         `json:"quality,omitempty"`
 	Size              string         `json:"size,omitempty"`
@@ -460,21 +527,27 @@ type ResponsesError struct {
 }
 
 type ResponsesStreamEvent struct {
-	Type           string             `json:"type"`
-	SequenceNumber int                `json:"sequence_number"`
-	Response       *ResponsesResponse `json:"response,omitempty"`
-	OutputIndex    int                `json:"output_index"`
-	Item           *ResponsesItem     `json:"item,omitempty"`
-	ItemID         *string            `json:"item_id,omitempty"`
-	ContentIndex   *int               `json:"content_index,omitempty"`
-	Delta          string             `json:"delta,omitempty"`
-	Text           string             `json:"text,omitempty"`
-	Name           string             `json:"name,omitempty"`
-	CallID         string             `json:"call_id,omitempty"`
-	Arguments      string             `json:"arguments,omitempty"`
-	SummaryIndex   *int               `json:"summary_index,omitempty"`
-	Code           string             `json:"code,omitempty"`
-	Message        string             `json:"message,omitempty"`
+	Type              string             `json:"type"`
+	SequenceNumber    int                `json:"sequence_number"`
+	Response          *ResponsesResponse `json:"response,omitempty"`
+	OutputIndex       int                `json:"output_index"`
+	Item              *ResponsesItem     `json:"item,omitempty"`
+	ItemID            *string            `json:"item_id,omitempty"`
+	ContentIndex      *int               `json:"content_index,omitempty"`
+	Delta             string             `json:"delta,omitempty"`
+	Text              string             `json:"text,omitempty"`
+	Name              string             `json:"name,omitempty"`
+	CallID            string             `json:"call_id,omitempty"`
+	Arguments         string             `json:"arguments,omitempty"`
+	SummaryIndex      *int               `json:"summary_index,omitempty"`
+	Code              string             `json:"code,omitempty"`
+	Message           string             `json:"message,omitempty"`
+	PartialImageB64   string             `json:"partial_image_b64,omitempty"`
+	PartialImageIndex *int               `json:"partial_image_index,omitempty"`
+	Background        *string            `json:"background,omitempty"`
+	OutputFormat      *string            `json:"output_format,omitempty"`
+	Quality           *string            `json:"quality,omitempty"`
+	Size              *string            `json:"size,omitempty"`
 }
 
 // Conversion functions
@@ -740,6 +813,10 @@ func convertToolsToResponses(tools []model.Tool) []ResponsesTool {
 			}
 			if tool.ImageGeneration != nil {
 				rt.Background = tool.ImageGeneration.Background
+				rt.InputFidelity = tool.ImageGeneration.InputFidelity
+				rt.InputImageMask = tool.ImageGeneration.InputImageMask
+				rt.Moderation = tool.ImageGeneration.Moderation
+				rt.PartialImages = tool.ImageGeneration.PartialImages
 				rt.OutputFormat = tool.ImageGeneration.OutputFormat
 				rt.Quality = tool.ImageGeneration.Quality
 				rt.Size = tool.ImageGeneration.Size
@@ -788,7 +865,7 @@ func convertToLLMResponseFromResponses(resp *ResponsesResponse) *model.InternalL
 		toolCalls        []model.ToolCall
 	)
 
-	for _, outputItem := range resp.Output {
+	for outputIndex, outputItem := range resp.Output {
 		switch outputItem.Type {
 		case "message":
 			if outputItem.Content != nil {
@@ -817,16 +894,7 @@ func convertToLLMResponseFromResponses(resp *ResponsesResponse) *model.InternalL
 			}
 		case "image_generation_call":
 			if outputItem.Result != nil && *outputItem.Result != "" {
-				outputFormat := "png"
-				if outputItem.OutputFormat != nil {
-					outputFormat = *outputItem.OutputFormat
-				}
-				contentParts = append(contentParts, model.MessageContentPart{
-					Type: "image_url",
-					ImageURL: &model.ImageURL{
-						URL: "data:image/" + outputFormat + ";base64," + *outputItem.Result,
-					},
-				})
+				contentParts = append(contentParts, responsesImageContent(outputItem, outputIndex))
 			}
 		}
 	}

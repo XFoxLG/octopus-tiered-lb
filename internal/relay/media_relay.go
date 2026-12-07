@@ -1438,17 +1438,17 @@ func handleSSEResponse(c *gin.Context, response *http.Response) (int, error) {
 	reader := getReader(response.Body)
 	defer putReader(reader)
 	for {
-		// ReadSlice 在单行超过内部缓冲时返回 bufio.ErrBufferFull 且不再扩容，
-		// 用其代替 ReadBytes 以限制恶意上游「无限长一行」的内存放大。
+		// 图片 Base64 可以跨越多次读取。逐段运输同一行，既不限制合法事件长度，
+		// 也不为整行累积内存；换行与事件边界仍由上游原始字节决定。
 		line, err := reader.ReadSlice('\n')
-		if errors.Is(err, bufio.ErrBufferFull) {
-			return 0, fmt.Errorf("sse line exceeds %d bytes", reader.Size())
-		}
 		if len(line) > 0 {
 			if _, writeErr := c.Writer.Write(line); writeErr != nil {
 				return 0, writeErrorOutcome(c, fmt.Errorf("failed to stream sse response: %w", writeErr))
 			}
 			c.Writer.Flush()
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
 		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {

@@ -2239,8 +2239,18 @@ func (ra *relayAttempt) transformStreamData(ctx context.Context, data string) ([
 		ra.extractLeadingInlineReasoningStream(internalStream)
 	}
 	hasVisible := streamChunkHasEffectiveOutput(internalStream)
+	_, chatInbound := ra.inAdapter.(*inopenai.ChatInbound)
+	chatImagePreviewHidden := chatInbound && !ra.canPassthroughStream()
+	if chatImagePreviewHidden {
+		// Chat does not render image previews. Only bytes it can actually deliver
+		// may satisfy the first-visible deadline or select the hedge winner.
+		hasVisible = streamChunkHasOutput(internalStream, false)
+	}
 	ra.streamChunkControl = streamChunkIsEmptyControl(internalStream)
 	ra.streamChunkStructural = streamChunkStructure(internalStream)
+	if chatImagePreviewHidden && !hasVisible && streamChunkHasEffectiveOutput(internalStream) && streamChunkReasoningBytes(internalStream) == 0 {
+		ra.streamChunkStructural = true
+	}
 	ra.streamAnswerText, ra.streamAnswerBypass = answerText(internalStream, true)
 	reasoningBytes := streamChunkReasoningBytes(internalStream)
 	ra.streamChunkReasoningBytes = reasoningBytes

@@ -9,7 +9,6 @@ import (
 	"github.com/samber/lo"
 
 	"github.com/lingyuins/octopus/internal/transformer/model"
-	"github.com/lingyuins/octopus/internal/utils/xurl"
 )
 
 // ResponseInbound implements the Inbound interface for OpenAI Responses API.
@@ -42,6 +41,8 @@ type ResponseInbound struct {
 	toolCalls           map[int]*model.ToolCall
 	toolCallItemStarted map[int]bool
 	toolCallOutputIndex map[int]int
+	imageItems          map[string]*responseImageItem
+	completedItems      map[int]ResponsesItem
 
 	// Usage tracking
 	usage *model.Usage
@@ -79,7 +80,10 @@ func (i *ResponseInbound) TransformResponse(ctx context.Context, response *model
 	i.storedResponse = response
 
 	// Convert to Responses API format
-	resp := convertToResponsesAPIResponse(response)
+	resp, err := convertToResponsesAPIResponse(response)
+	if err != nil {
+		return nil, err
+	}
 
 	body, err := transformer.Marshal(resp)
 	if err != nil {
@@ -161,6 +165,13 @@ func (i *ResponseInbound) TransformStream(ctx context.Context, stream *model.Int
 		if choice.Delta != nil && choice.Delta.Content.Content != nil && *choice.Delta.Content.Content != "" {
 			events = append(events, i.handleTextContent(choice.Delta.Content.Content)...)
 		}
+		if choice.Delta != nil {
+			imageEvents, err := i.handleImageContent(choice.Delta.Content.MultipleContent, choice.Delta.Images)
+			if err != nil {
+				return nil, err
+			}
+			events = append(events, imageEvents...)
+		}
 
 		// Handle tool calls
 		if choice.Delta != nil && len(choice.Delta.ToolCalls) > 0 {
@@ -198,7 +209,7 @@ func (i *ResponseInbound) TransformStream(ctx context.Context, stream *model.Int
 			CreatedAt:         i.createdAt,
 			Status:            &status,
 			IncompleteDetails: incompleteDetails,
-			Output:            []ResponsesItem{},
+			Output:            i.completedOutputItems(),
 			Usage:             convertUsageToResponses(i.usage),
 			Error:             responseError,
 		}
@@ -491,6 +502,7 @@ func (i *ResponseInbound) closeReasoningItem() [][]byte {
 			Text: fullReasoning,
 		}},
 	}
+	i.rememberCompletedItem(i.outputIndex, item)
 
 	events = append(events, i.enqueueEvent(&ResponsesStreamEvent{
 		Type:        "response.output_item.done",
@@ -529,6 +541,7 @@ func (i *ResponseInbound) closeMessageItem() [][]byte {
 			}},
 		},
 	}
+	i.rememberCompletedItem(i.outputIndex, item)
 
 	events = append(events, i.enqueueEvent(&ResponsesStreamEvent{
 		Type:        "response.output_item.done",
@@ -615,6 +628,7 @@ func (i *ResponseInbound) closeCurrentOutputItem() [][]byte {
 				Name:      tc.Function.Name,
 				Arguments: tc.Function.Arguments,
 			}
+			i.rememberCompletedItem(toolCallOutputIdx, item)
 
 			events = append(events, i.enqueueEvent(&ResponsesStreamEvent{
 				Type:        "response.output_item.done",
@@ -709,6 +723,9 @@ func (i *ResponseInbound) GetInternalResponse(ctx context.Context) (*model.Inter
 					}
 					contentBuilders[choice.Index].WriteString(*delta.Content.Content)
 				}
+				existingChoice.Message.Content.MultipleContent = appendFinalContentParts(
+					existingChoice.Message.Content.MultipleContent, delta.Content.MultipleContent, delta.Images,
+				)
 
 				// Append reasoning content
 				if delta.ReasoningContent != nil {
@@ -757,6 +774,10 @@ func (i *ResponseInbound) GetInternalResponse(ctx context.Context) (*model.Inter
 		if builder := contentBuilders[index]; builder != nil {
 			text := builder.String()
 			choice.Message.Content.Content = &text
+			if len(choice.Message.Content.MultipleContent) > 0 && text != "" {
+				choice.Message.Content.MultipleContent = append([]model.MessageContentPart{{Type: "text", Text: &text}}, choice.Message.Content.MultipleContent...)
+				choice.Message.Content.Content = nil
+			}
 		}
 		if builder := reasoningBuilders[index]; builder != nil {
 			text := builder.String()
@@ -855,11 +876,12 @@ type ResponsesItem struct {
 	Output *ResponsesInput `json:"output,omitempty"`
 
 	// Image generation fields
-	Result       *string `json:"result,omitempty"`
-	Background   *string `json:"background,omitempty"`
-	OutputFormat *string `json:"output_format,omitempty"`
-	Quality      *string `json:"quality,omitempty"`
-	Size         *string `json:"size,omitempty"`
+	Result        *string `json:"result,omitempty"`
+	Background    *string `json:"background,omitempty"`
+	OutputFormat  *string `json:"output_format,omitempty"`
+	Quality       *string `json:"quality,omitempty"`
+	Size          *string `json:"size,omitempty"`
+	RevisedPrompt *string `json:"revised_prompt,omitempty"`
 
 	// Reasoning fields
 	Summary          []ResponsesReasoningSummary `json:"summary,omitempty"`
@@ -923,6 +945,10 @@ type ResponsesTool struct {
 	Parameters        map[string]any `json:"parameters,omitempty"`
 	Strict            *bool          `json:"strict,omitempty"`
 	Background        string         `json:"background,omitempty"`
+	InputFidelity     string         `json:"input_fidelity,omitempty"`
+	InputImageMask    map[string]any `json:"input_image_mask,omitempty"`
+	Moderation        string         `json:"moderation,omitempty"`
+	PartialImages     *int64         `json:"partial_images,omitempty"`
 	OutputFormat      string         `json:"output_format,omitempty"`
 	Quality           string         `json:"quality,omitempty"`
 	Size              string         `json:"size,omitempty"`
@@ -1005,20 +1031,26 @@ type ResponsesError struct {
 }
 
 type ResponsesStreamEvent struct {
-	Type           string                `json:"type"`
-	SequenceNumber int                   `json:"sequence_number"`
-	Response       *ResponsesResponse    `json:"response,omitempty"`
-	OutputIndex    *int                  `json:"output_index,omitempty"`
-	Item           *ResponsesItem        `json:"item,omitempty"`
-	ItemID         *string               `json:"item_id,omitempty"`
-	ContentIndex   *int                  `json:"content_index,omitempty"`
-	Delta          string                `json:"delta,omitempty"`
-	Text           string                `json:"text,omitempty"`
-	Name           string                `json:"name,omitempty"`
-	CallID         string                `json:"call_id,omitempty"`
-	Arguments      string                `json:"arguments,omitempty"`
-	SummaryIndex   *int                  `json:"summary_index,omitempty"`
-	Part           *ResponsesContentPart `json:"part,omitempty"`
+	Type              string                `json:"type"`
+	SequenceNumber    int                   `json:"sequence_number"`
+	Response          *ResponsesResponse    `json:"response,omitempty"`
+	OutputIndex       *int                  `json:"output_index,omitempty"`
+	Item              *ResponsesItem        `json:"item,omitempty"`
+	ItemID            *string               `json:"item_id,omitempty"`
+	ContentIndex      *int                  `json:"content_index,omitempty"`
+	Delta             string                `json:"delta,omitempty"`
+	Text              string                `json:"text,omitempty"`
+	Name              string                `json:"name,omitempty"`
+	CallID            string                `json:"call_id,omitempty"`
+	Arguments         string                `json:"arguments,omitempty"`
+	SummaryIndex      *int                  `json:"summary_index,omitempty"`
+	Part              *ResponsesContentPart `json:"part,omitempty"`
+	PartialImageB64   string                `json:"partial_image_b64,omitempty"`
+	PartialImageIndex *int                  `json:"partial_image_index,omitempty"`
+	Background        *string               `json:"background,omitempty"`
+	OutputFormat      *string               `json:"output_format,omitempty"`
+	Quality           *string               `json:"quality,omitempty"`
+	Size              *string               `json:"size,omitempty"`
 }
 
 type ResponsesContentPart struct {
@@ -1378,6 +1410,10 @@ func convertToolsToInternal(tools []ResponsesTool) ([]model.Tool, error) {
 				Type: "image_generation",
 				ImageGeneration: &model.ImageGeneration{
 					Background:        tool.Background,
+					InputFidelity:     tool.InputFidelity,
+					InputImageMask:    tool.InputImageMask,
+					Moderation:        tool.Moderation,
+					PartialImages:     tool.PartialImages,
 					OutputFormat:      tool.OutputFormat,
 					Quality:           tool.Quality,
 					Size:              tool.Size,
@@ -1390,7 +1426,7 @@ func convertToolsToInternal(tools []ResponsesTool) ([]model.Tool, error) {
 	return result, nil
 }
 
-func convertToResponsesAPIResponse(resp *model.InternalLLMResponse) *ResponsesResponse {
+func convertToResponsesAPIResponse(resp *model.InternalLLMResponse) (*ResponsesResponse, error) {
 	termination := terminationForInternalResponse(resp)
 	_, responseStatus, incompleteDetails, responseError := responsesTerminalEventForTermination(termination)
 	result := &ResponsesResponse{
@@ -1467,10 +1503,20 @@ func convertToResponsesAPIResponse(resp *model.InternalLLMResponse) *ResponsesRe
 				},
 				Status: lo.ToPtr("completed"),
 			})
-		} else if len(message.Content.MultipleContent) > 0 {
+		}
+		if len(message.Content.MultipleContent) > 0 || len(message.Images) > 0 {
 			contentItems := make([]ResponsesItem, 0)
+			flushTextItems := func() {
+				if len(contentItems) > 0 {
+					result.Output = append(result.Output, ResponsesItem{
+						ID: generateItemID(), Type: "message", Role: "assistant",
+						Content: &ResponsesInput{Items: contentItems}, Status: lo.ToPtr("completed"),
+					})
+					contentItems = nil
+				}
+			}
 
-			for _, part := range message.Content.MultipleContent {
+			for _, part := range appendFinalContentParts(nil, message.Content.MultipleContent, message.Images) {
 				switch part.Type {
 				case "text":
 					if part.Text != nil {
@@ -1483,26 +1529,17 @@ func convertToResponsesAPIResponse(resp *model.InternalLLMResponse) *ResponsesRe
 					}
 				case "image_url":
 					if part.ImageURL != nil {
-						result.Output = append(result.Output, ResponsesItem{
-							ID:     generateItemID(),
-							Type:   "image_generation_call",
-							Role:   "assistant",
-							Result: lo.ToPtr(xurl.ExtractBase64FromDataURL(part.ImageURL.URL)),
-							Status: lo.ToPtr("completed"),
-						})
+						flushTextItems()
+						item, err := responseItemForImage(part)
+						if err != nil {
+							return nil, err
+						}
+						result.Output = append(result.Output, item)
 					}
 				}
 			}
 
-			if len(contentItems) > 0 {
-				result.Output = append(result.Output, ResponsesItem{
-					ID:      generateItemID(),
-					Type:    "message",
-					Role:    "assistant",
-					Content: &ResponsesInput{Items: contentItems},
-					Status:  lo.ToPtr("completed"),
-				})
-			}
+			flushTextItems()
 		}
 
 	}
@@ -1531,7 +1568,7 @@ func convertToResponsesAPIResponse(resp *model.InternalLLMResponse) *ResponsesRe
 		}
 	}
 
-	return result
+	return result, nil
 }
 
 func terminationForInternalResponse(response *model.InternalLLMResponse) model.TerminationMetadata {

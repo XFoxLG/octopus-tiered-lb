@@ -139,6 +139,15 @@ func marshalChatChunk(stream *model.InternalLLMResponse) ([]byte, error) {
 		delta := choice.Delta
 		if delta == nil {
 			delta = &model.Message{}
+		} else {
+			// Chat has no preview-image event. Send the final image through its
+			// existing content-array format while retaining previews internally.
+			if hasImagePreview(delta.Content.MultipleContent) || hasImagePreview(delta.Images) {
+				copy := *delta
+				copy.Content.MultipleContent = appendFinalContentParts(nil, delta.Content.MultipleContent)
+				copy.Images = appendFinalContentParts(nil, delta.Images)
+				delta = &copy
+			}
 		}
 		choices = append(choices, streamChoice{Choice: choice, Delta: delta})
 	}
@@ -237,17 +246,17 @@ func (i *ChatInbound) GetInternalResponse(ctx context.Context) (*model.InternalL
 
 				// Append multipart content (for images, audio, etc.)
 				if len(delta.Content.MultipleContent) > 0 {
-					existingChoice.Message.Content.MultipleContent = append(
+					existingChoice.Message.Content.MultipleContent = appendFinalContentParts(
 						existingChoice.Message.Content.MultipleContent,
-						delta.Content.MultipleContent...,
+						delta.Content.MultipleContent,
 					)
 				}
 
 				// Append images (used by Gemini via OpenAI compat endpoint for image generation)
 				if len(delta.Images) > 0 {
-					existingChoice.Message.Content.MultipleContent = append(
+					existingChoice.Message.Content.MultipleContent = appendFinalContentParts(
 						existingChoice.Message.Content.MultipleContent,
-						delta.Images...,
+						delta.Images,
 					)
 				}
 
@@ -298,6 +307,10 @@ func (i *ChatInbound) GetInternalResponse(ctx context.Context) (*model.InternalL
 		if builder := contentBuilders[index]; builder != nil {
 			text := builder.String()
 			choice.Message.Content.Content = &text
+			if len(choice.Message.Content.MultipleContent) > 0 && text != "" {
+				choice.Message.Content.MultipleContent = append([]model.MessageContentPart{{Type: "text", Text: &text}}, choice.Message.Content.MultipleContent...)
+				choice.Message.Content.Content = nil
+			}
 		}
 		if builder := reasoningBuilders[index]; builder != nil {
 			text := builder.String()

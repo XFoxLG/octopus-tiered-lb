@@ -695,6 +695,9 @@ type MessageContentPart struct {
 
 	// ImageURL is the image URL content, required when type is "image_url"
 	ImageURL *ImageURL `json:"image_url,omitempty"`
+	// GeneratedImage preserves native image item identity and preview/final state
+	// for protocol conversion. It is not an extra Chat API field.
+	GeneratedImage *GeneratedImage `json:"-"`
 
 	// Audio is the audio content, required when type is "input_audio"
 	Audio *Audio `json:"input_audio,omitempty"`
@@ -705,6 +708,18 @@ type MessageContentPart struct {
 	// CacheControl is used for provider-specific cache control (e.g., Anthropic).
 	// This field is not serialized in JSON.
 	CacheControl *CacheControl `json:"-"`
+}
+
+type GeneratedImage struct {
+	ItemID            string
+	OutputIndex       int
+	PartialImageIndex *int
+	Status            *string
+	Background        *string
+	OutputFormat      *string
+	Quality           *string
+	Size              *string
+	RevisedPrompt     *string
 }
 
 // ImageURL represents an image URL with optional detail level.

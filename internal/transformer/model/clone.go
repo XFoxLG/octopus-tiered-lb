@@ -268,6 +268,17 @@ func cloneContentPart(part MessageContentPart) MessageContentPart {
 		imageURL.Detail = clonePointer(part.ImageURL.Detail)
 		cloned.ImageURL = &imageURL
 	}
+	if part.GeneratedImage != nil {
+		image := *part.GeneratedImage
+		image.PartialImageIndex = clonePointer(image.PartialImageIndex)
+		image.Status = clonePointer(image.Status)
+		image.Background = clonePointer(image.Background)
+		image.OutputFormat = clonePointer(image.OutputFormat)
+		image.Quality = clonePointer(image.Quality)
+		image.Size = clonePointer(image.Size)
+		image.RevisedPrompt = clonePointer(image.RevisedPrompt)
+		cloned.GeneratedImage = &image
+	}
 	cloned.Audio = clonePointer(part.Audio)
 	cloned.File = clonePointer(part.File)
 	cloned.CacheControl = clonePointer(part.CacheControl)
