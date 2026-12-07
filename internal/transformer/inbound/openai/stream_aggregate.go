@@ -24,6 +24,9 @@ func mergeToolCallLinear(calls []model.ToolCall, delta model.ToolCall, builders 
 			if delta.Type != "" {
 				calls[index].Type = delta.Type
 			}
+			if delta.ResponseItem != nil {
+				calls[index].ResponseItem = delta.ResponseItem
+			}
 			return calls
 		}
 	}

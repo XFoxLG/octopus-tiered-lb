@@ -1650,7 +1650,7 @@ func (ra *relayAttempt) handleStreamResponse(ctx context.Context, response *http
 		if ra.taskState != nil {
 			canReplayEmptyOutput = false
 		}
-		if isRetryEmptyOutputEnabled() && shouldBuffer && !hasVisibleContent && canReplayEmptyOutput && !ra.inlineReasoningExtracted {
+		if isRetryEmptyOutputEnabled() && shouldBuffer && !hasVisibleContent && canReplayEmptyOutput && !ra.inlineReasoningExtracted && !ra.streamImageCallResult {
 			log.Infof("channel %s returned empty stream (no visible content), will retry", ra.channel.Name)
 			return errEmptyOutput
 		}
@@ -2237,6 +2237,11 @@ func (ra *relayAttempt) transformStreamData(ctx context.Context, data string) ([
 
 	if !ra.canPassthroughStream() {
 		ra.extractLeadingInlineReasoningStream(internalStream)
+	}
+	for _, choice := range internalStream.Choices {
+		if choice.Delta != nil && len(choice.Delta.ImageGenerationCalls) > 0 {
+			ra.streamImageCallResult = true
+		}
 	}
 	hasVisible := streamChunkHasEffectiveOutput(internalStream)
 	_, chatInbound := ra.inAdapter.(*inopenai.ChatInbound)

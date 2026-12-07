@@ -8,7 +8,7 @@ func streamChunkStructure(resp *model.InternalLLMResponse) bool {
 		return false
 	}
 	for _, choice := range resp.Choices {
-		if choice.Delta != nil && (choice.Delta.Role != "" || len(choice.Delta.ToolCalls) > 0 || choice.Delta.ReasoningSignature != nil) {
+		if choice.Delta != nil && (choice.Delta.Role != "" || len(choice.Delta.ToolCalls) > 0 || len(choice.Delta.ImageGenerationCalls) > 0 || choice.Delta.ReasoningSignature != nil) {
 			return true
 		}
 	}
@@ -26,7 +26,7 @@ func streamChunkIsEmptyControl(resp *model.InternalLLMResponse) bool {
 			return false
 		}
 		d := choice.Delta
-		if d == nil || d.Role != "" || d.GetReasoningContent() != "" || d.ReasoningSignature != nil || d.Refusal != "" || len(d.ToolCalls) > 0 || len(d.Images) > 0 || d.Audio != nil || len(d.Annotations) > 0 || d.ErrorMessage != "" || len(d.Content.MultipleContent) > 0 || (d.Content.Content != nil && *d.Content.Content != "") {
+		if d == nil || d.Role != "" || d.GetReasoningContent() != "" || d.ReasoningSignature != nil || d.Refusal != "" || len(d.ToolCalls) > 0 || len(d.Images) > 0 || len(d.ImageGenerationCalls) > 0 || d.Audio != nil || len(d.Annotations) > 0 || d.ErrorMessage != "" || len(d.Content.MultipleContent) > 0 || (d.Content.Content != nil && *d.Content.Content != "") {
 			return false
 		}
 	}

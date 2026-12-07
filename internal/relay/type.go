@@ -277,6 +277,11 @@ func isEmptyOutputResponse(resp *model.InternalLLMResponse) bool {
 		return false
 	}
 	for _, choice := range resp.Choices {
+		if choice.Message != nil && len(choice.Message.ImageGenerationCalls) > 0 {
+			// A native image call can finish without image bytes. Its explicit
+			// result must be delivered rather than creating another generation.
+			return false
+		}
 		if messageHasVisibleContent(choice.Message) {
 			return false
 		}
@@ -440,6 +445,7 @@ type relayAttempt struct {
 	streamChunkReasoningBytes    int
 	streamChunkStructural        bool
 	streamChunkControl           bool
+	streamImageCallResult        bool
 	outboundBudget               outboundBudgetSnapshot
 	outboundURL                  *url.URL
 	reasoningFallbackURL         *url.URL

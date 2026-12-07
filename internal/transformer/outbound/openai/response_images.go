@@ -12,14 +12,29 @@ func responsesImageContent(item ResponsesItem, outputIndex int) model.MessageCon
 	if item.OutputFormat != nil && *item.OutputFormat != "" {
 		format = *item.OutputFormat
 	}
-	return model.MessageContentPart{
-		Type:     "image_url",
-		ImageURL: &model.ImageURL{URL: "data:image/" + format + ";base64," + *item.Result},
-		GeneratedImage: &model.GeneratedImage{
-			ItemID: item.ID, OutputIndex: outputIndex, Status: item.Status,
-			Background: item.Background, OutputFormat: item.OutputFormat,
-			Quality: item.Quality, Size: item.Size, RevisedPrompt: item.RevisedPrompt,
-		},
+	image := responsesImageMetadata(item, outputIndex)
+	part := model.MessageContentPart{GeneratedImage: &image}
+	if item.Result != nil && *item.Result != "" {
+		part.Type = "image_url"
+		part.ImageURL = &model.ImageURL{URL: "data:image/" + format + ";base64," + *item.Result}
+	}
+	return part
+}
+
+func responsesImageMetadata(item ResponsesItem, outputIndex int) model.GeneratedImage {
+	return model.GeneratedImage{
+		ItemID: item.ID, OutputIndex: outputIndex, Status: item.Status,
+		Background: item.Background, OutputFormat: item.OutputFormat,
+		Quality: item.Quality, Size: item.Size, RevisedPrompt: item.RevisedPrompt,
+		Error: item.Error,
+	}
+}
+
+func appendImageItemToMessage(message *model.Message, part model.MessageContentPart) {
+	if part.ImageURL == nil {
+		message.ImageGenerationCalls = append(message.ImageGenerationCalls, *part.GeneratedImage)
+	} else {
+		message.Content.MultipleContent = append(message.Content.MultipleContent, part)
 	}
 }
 
@@ -47,6 +62,9 @@ func (o *ResponseOutbound) rememberImageItem(index int, item ResponsesItem) {
 	if item.RevisedPrompt == nil {
 		item.RevisedPrompt = previous.RevisedPrompt
 	}
+	if item.Error == nil {
+		item.Error = previous.Error
+	}
 	o.imageItems[index] = item
 }
 
@@ -66,9 +84,6 @@ func (o *ResponseOutbound) finishImageItem(index int, item ResponsesItem) (model
 	}
 	o.rememberImageItem(index, item)
 	item = o.imageItems[index]
-	if item.Result == nil || *item.Result == "" {
-		return model.MessageContentPart{}, false, nil
-	}
 	if item.Status != nil && *item.Status != "completed" && *item.Status != "failed" && *item.Status != "incomplete" {
 		return model.MessageContentPart{}, false, fmt.Errorf("Responses image result has nonterminal status %q at output_index %d", *item.Status, index)
 	}
@@ -87,7 +102,7 @@ func (o *ResponseOutbound) appendTerminalImages(resp *model.InternalLLMResponse,
 		resp.Model = terminal.Model
 	}
 	resp.Created = terminal.CreatedAt
-	var parts []model.MessageContentPart
+	message := &model.Message{Role: "assistant"}
 	for index, item := range terminal.Output {
 		if item.Type != "image_generation_call" {
 			continue
@@ -100,11 +115,11 @@ func (o *ResponseOutbound) appendTerminalImages(resp *model.InternalLLMResponse,
 			return err
 		}
 		if ok {
-			parts = append(parts, part)
+			appendImageItemToMessage(message, part)
 		}
 	}
-	if len(parts) > 0 {
-		resp.Choices[0].Delta = &model.Message{Role: "assistant", Content: model.MessageContent{MultipleContent: parts}}
+	if len(message.Content.MultipleContent) > 0 || len(message.ImageGenerationCalls) > 0 {
+		resp.Choices[0].Delta = message
 	}
 	return nil
 }

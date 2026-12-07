@@ -90,9 +90,9 @@ func TestResponseImagesKeepInterleavedToolArguments(t *testing.T) {
 			expected := map[string]struct {
 				index int
 				args  string
-			}{"call_fixture": {0, `{"prompt":"blue"}`}}
+			}{"fc_fixture": {0, `{"prompt":"blue"}`}}
 			if parallel {
-				expected["call_second"] = struct {
+				expected["fc_second"] = struct {
 					index int
 					args  string
 				}{2, `{"width":64}`}
@@ -126,7 +126,7 @@ func TestResponseImagesKeepInterleavedToolArguments(t *testing.T) {
 					}
 					for _, item := range items {
 						value := item.(map[string]any)
-						if value["type"] == "function_call" && value["arguments"] != expected[value["call_id"].(string)].args {
+						if value["type"] == "function_call" && value["arguments"] != expected[value["id"].(string)].args {
 							t.Errorf("terminal tool snapshot truncated: %v", value)
 						}
 					}

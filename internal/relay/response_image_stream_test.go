@@ -81,6 +81,18 @@ func TestResponseImagePartialContentIsNotReasoning(t *testing.T) {
 	}
 }
 
+func TestResponseFailedImageItemIsStructureAndNotEmptyRetry(t *testing.T) {
+	failed := "failed"
+	message := &model.Message{ImageGenerationCalls: []model.GeneratedImage{{ItemID: "ig_failed", Status: &failed}}}
+	chunk := &model.InternalLLMResponse{Choices: []model.Choice{{Delta: message, Message: message}}}
+	if streamChunkHasEffectiveOutput(chunk) || streamChunkReasoningBytes(chunk) != 0 || streamChunkIsEmptyControl(chunk) || !streamChunkStructure(chunk) {
+		t.Fatal("failed image call counted as content/reasoning/control")
+	}
+	if isEmptyOutputResponse(chunk) {
+		t.Fatal("native failed image call must not trigger another generation")
+	}
+}
+
 func TestRawResponsesImageStreamKeepsOriginalFrames(t *testing.T) {
 	for _, adapter := range []outbound.OutboundType{outbound.OutboundTypeRaw, outbound.OutboundTypePassthrough} {
 		recorder := httptest.NewRecorder()

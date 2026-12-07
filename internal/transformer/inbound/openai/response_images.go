@@ -34,11 +34,54 @@ func responseItemForImage(part model.MessageContentPart) (ResponsesItem, error) 
 			item.OutputFormat = image.OutputFormat
 		}
 		item.Background, item.Quality, item.Size, item.RevisedPrompt = image.Background, image.Quality, image.Size, image.RevisedPrompt
+		item.Error = image.Error
 	}
 	if item.ID == "" {
 		item.ID = generateItemID()
 	}
 	return item, nil
+}
+
+func responseItemForImageCall(image model.GeneratedImage) ResponsesItem {
+	return ResponsesItem{ID: image.ItemID, Type: "image_generation_call", Status: image.Status,
+		Background: image.Background, OutputFormat: image.OutputFormat, Quality: image.Quality,
+		Size: image.Size, RevisedPrompt: image.RevisedPrompt, Error: image.Error}
+}
+
+func (i *ResponseInbound) handleImageCalls(calls []model.GeneratedImage) [][]byte {
+	var events [][]byte
+	for _, image := range calls {
+		if i.imageItems == nil {
+			i.imageItems = make(map[string]*responseImageItem)
+		}
+		key := generatedImageKey(&image)
+		state := i.imageItems[key]
+		item := responseItemForImageCall(image)
+		if state == nil {
+			events = append(events, i.closeMessageItem()...)
+			events = append(events, i.closeReasoningItem()...)
+			state = &responseImageItem{item: item, outputIndex: i.outputIndex}
+			i.imageItems[key] = state
+			i.outputIndex++
+			added := item
+			added.Status = lo.ToPtr("in_progress")
+			events = append(events, i.enqueueEvent(&ResponsesStreamEvent{Type: "response.output_item.added", OutputIndex: &state.outputIndex, Item: &added}))
+		}
+		if !state.done {
+			state.item, state.done = item, true
+			i.rememberCompletedItem(state.outputIndex, item)
+			events = append(events, i.enqueueEvent(&ResponsesStreamEvent{Type: "response.output_item.done", OutputIndex: &state.outputIndex, Item: &item}))
+		}
+	}
+	return events
+}
+
+func responseToolStatus(tool *model.ToolCall, termination model.TerminationMetadata) *string {
+	if tool.ResponseItem != nil && tool.ResponseItem.Status != nil && *tool.ResponseItem.Status != "in_progress" {
+		return tool.ResponseItem.Status
+	}
+	_, status, _, _ := responsesTerminalEventForTermination(termination)
+	return &status
 }
 
 func generatedImageKey(image *model.GeneratedImage) string {

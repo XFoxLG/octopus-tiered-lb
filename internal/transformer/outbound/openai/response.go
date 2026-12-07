@@ -22,6 +22,7 @@ type ResponseOutbound struct {
 	initialized bool
 	imageItems  map[int]ResponsesItem
 	imageDone   map[int]bool
+	toolItems   map[int]ResponsesItem
 }
 
 func (o *ResponseOutbound) TransformRequest(ctx context.Context, request *model.InternalLLMRequest, baseUrl, key string) (*http.Request, error) {
@@ -173,6 +174,10 @@ func (o *ResponseOutbound) TransformStream(ctx context.Context, eventData []byte
 		}
 
 	case "response.function_call_arguments.delta":
+		item := o.toolItems[streamEvent.OutputIndex]
+		item.Arguments += streamEvent.Delta
+		o.rememberToolItem(streamEvent.OutputIndex, item)
+		item = o.toolItems[streamEvent.OutputIndex]
 		resp.Choices = []model.Choice{
 			{
 				Index: 0,
@@ -180,9 +185,10 @@ func (o *ResponseOutbound) TransformStream(ctx context.Context, eventData []byte
 					Role: "assistant",
 					ToolCalls: []model.ToolCall{
 						{
-							Index: streamEvent.OutputIndex,
-							ID:    streamEvent.CallID,
-							Type:  "function",
+							Index:        streamEvent.OutputIndex,
+							ID:           item.CallID,
+							Type:         "function",
+							ResponseItem: responseToolItemMetadata(item),
 							Function: model.FunctionCall{
 								Name: func() string {
 									if streamEvent.Name != "" {
@@ -200,6 +206,7 @@ func (o *ResponseOutbound) TransformStream(ctx context.Context, eventData []byte
 
 	case "response.output_item.added":
 		if streamEvent.Item != nil && streamEvent.Item.Type == "function_call" {
+			o.rememberToolItem(streamEvent.OutputIndex, *streamEvent.Item)
 			resp.Choices = []model.Choice{
 				{
 					Index: 0,
@@ -207,9 +214,10 @@ func (o *ResponseOutbound) TransformStream(ctx context.Context, eventData []byte
 						Role: "assistant",
 						ToolCalls: []model.ToolCall{
 							{
-								Index: streamEvent.OutputIndex,
-								ID:    streamEvent.Item.CallID,
-								Type:  "function",
+								Index:        streamEvent.OutputIndex,
+								ID:           streamEvent.Item.CallID,
+								Type:         "function",
+								ResponseItem: responseToolItemMetadata(*streamEvent.Item),
 								Function: model.FunctionCall{
 									Name: streamEvent.Item.Name,
 								},
@@ -262,6 +270,14 @@ func (o *ResponseOutbound) TransformStream(ctx context.Context, eventData []byte
 		}}}
 
 	case "response.output_item.done":
+		if streamEvent.Item != nil && streamEvent.Item.Type == "function_call" {
+			tool, err := o.finishToolItem(streamEvent.OutputIndex, *streamEvent.Item)
+			if err != nil {
+				return nil, err
+			}
+			resp.Choices = []model.Choice{{Index: 0, Delta: &model.Message{Role: "assistant", ToolCalls: []model.ToolCall{tool}}}}
+			break
+		}
 		if streamEvent.Item == nil || streamEvent.Item.Type != "image_generation_call" {
 			return nil, nil
 		}
@@ -272,9 +288,8 @@ func (o *ResponseOutbound) TransformStream(ctx context.Context, eventData []byte
 		if !ok {
 			return nil, nil
 		}
-		resp.Choices = []model.Choice{{Index: 0, Delta: &model.Message{
-			Role: "assistant", Content: model.MessageContent{MultipleContent: []model.MessageContentPart{part}},
-		}}}
+		resp.Choices = []model.Choice{{Index: 0, Delta: &model.Message{Role: "assistant"}}}
+		appendImageItemToMessage(resp.Choices[0].Delta, part)
 
 	case "response.reasoning_summary_text.delta":
 		resp.Choices = []model.Choice{
@@ -320,6 +335,9 @@ func (o *ResponseOutbound) TransformStream(ctx context.Context, eventData []byte
 		if err := o.appendTerminalImages(resp, streamEvent.Response); err != nil {
 			return nil, err
 		}
+		if err := o.appendTerminalTools(resp, streamEvent.Response); err != nil {
+			return nil, err
+		}
 
 	case "response.incomplete", "response.failed", "error":
 		resp.SawTerminalEvent = true
@@ -336,6 +354,9 @@ func (o *ResponseOutbound) TransformStream(ctx context.Context, eventData []byte
 			},
 		}
 		if err := o.appendTerminalImages(resp, streamEvent.Response); err != nil {
+			return nil, err
+		}
+		if err := o.appendTerminalTools(resp, streamEvent.Response); err != nil {
 			return nil, err
 		}
 
@@ -415,12 +436,13 @@ type ResponsesItem struct {
 	Output *ResponsesInput `json:"output,omitempty"`
 
 	// Image generation fields
-	Result        *string `json:"result,omitempty"`
-	Background    *string `json:"background,omitempty"`
-	OutputFormat  *string `json:"output_format,omitempty"`
-	Quality       *string `json:"quality,omitempty"`
-	Size          *string `json:"size,omitempty"`
-	RevisedPrompt *string `json:"revised_prompt,omitempty"`
+	Result        *string            `json:"result,omitempty"`
+	Background    *string            `json:"background,omitempty"`
+	OutputFormat  *string            `json:"output_format,omitempty"`
+	Quality       *string            `json:"quality,omitempty"`
+	Size          *string            `json:"size,omitempty"`
+	RevisedPrompt *string            `json:"revised_prompt,omitempty"`
+	Error         *model.ErrorDetail `json:"error,omitempty"`
 
 	// Reasoning fields
 	Summary []ResponsesReasoningSummary `json:"summary,omitempty"`
@@ -881,8 +903,10 @@ func convertToLLMResponseFromResponses(resp *ResponsesResponse) *model.InternalL
 			}
 		case "function_call":
 			toolCalls = append(toolCalls, model.ToolCall{
-				ID:   outputItem.CallID,
-				Type: "function",
+				ID:           outputItem.CallID,
+				Type:         "function",
+				Index:        outputIndex,
+				ResponseItem: responseToolItemMetadata(outputItem),
 				Function: model.FunctionCall{
 					Name:      outputItem.Name,
 					Arguments: outputItem.Arguments,
@@ -907,6 +931,11 @@ func convertToLLMResponseFromResponses(resp *ResponsesResponse) *model.InternalL
 			ToolCalls: toolCalls,
 		},
 		Termination: choiceTermination,
+	}
+	for index, item := range resp.Output {
+		if item.Type == "image_generation_call" && (item.Result == nil || *item.Result == "") {
+			choice.Message.ImageGenerationCalls = append(choice.Message.ImageGenerationCalls, responsesImageMetadata(item, index))
+		}
 	}
 
 	// Set reasoning content if present

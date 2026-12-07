@@ -120,6 +120,23 @@ def main():
         return ": upstream-image-control\r\n\r\n" + "".join(
             "data: " + json.dumps(event, separators=(",", ":")) + "\r\n\r\n" for event in events)
 
+    def failed_item_wire(case):
+        if case == "responses_failed_image":
+            item = {"id": "ig_failed", "type": "image_generation_call", "status": "failed", "result": None,
+                    "error": {"type": "image_generation_error", "code": "fixture_image_failed", "message": "Synthetic image failure"}}
+            terminal = {"status": "completed", "output": [item]}
+            events = [{"type": "response.output_item.done", "output_index": 0, "item": item},
+                      {"type": "response.completed", "response": terminal}]
+        else:
+            item = {"id": "fc_partial", "type": "function_call", "status": "incomplete", "call_id": "call_partial",
+                    "name": "describe", "arguments": '{"prompt":'}
+            terminal = {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}, "output": [item]}
+            events = [{"type": "response.output_item.added", "output_index": 0, "item": {**item, "arguments": "", "status": "in_progress"}},
+                      {"type": "response.function_call_arguments.delta", "output_index": 0, "item_id": "fc_partial", "delta": item["arguments"]},
+                      {"type": "response.output_item.done", "output_index": 0, "item": item},
+                      {"type": "response.incomplete", "response": terminal}]
+        return "".join("data: " + json.dumps(event, separators=(",", ":")) + "\n\n" for event in events)
+
     image_wire = (": upstream-image-control\r\n\r\n"
                   + "event: image_generation.partial_image\r\ndata: "
                   + json.dumps({"type": "image_generation.partial_image", "partial_image_index": 0,
@@ -205,7 +222,9 @@ def main():
                 if target.path == "/v1/responses":
                     if case != "responses_chat" and body.get("tools") != [image_tool]:
                         errors.append("Responses image tool fields changed")
-                    if body.get("stream"):
+                    if case in ("responses_failed_image", "responses_incomplete_tool"):
+                        self.send_stream(failed_item_wire(case))
+                    elif body.get("stream"):
                         self.send_stream(image_response_wire(case == "responses_missing_terminal"))
                     else:
                         self.send(image_response)
@@ -464,7 +483,8 @@ def main():
 
             image_checks_start = len(checks)
             image_cases = ["image_sse", "image_json", "image_edit", "image_error",
-                           "responses_images", "responses_chat", "responses_missing_terminal", "responses_buffered"]
+                           "responses_images", "responses_chat", "responses_missing_terminal", "responses_buffered",
+                           "responses_failed_image", "responses_incomplete_tool"]
             image_channel_payload = {**channel_payload, "name": "synthetic-images",
                 "model": ",".join("provider-full/" + case for case in image_cases),
                 "relay_retry_count": 0,
@@ -514,8 +534,11 @@ def main():
                     else:
                         raise AssertionError("image upstream error became success")
                 else:
-                    with opener.open(request, timeout=12) as response:
-                        wire = response.read().decode()
+                    try:
+                        with opener.open(request, timeout=12) as response:
+                            wire = response.read().decode()
+                    except urllib.error.HTTPError as error:
+                        raise AssertionError((case, error.code, error.read().decode()[:1500])) from None
                     if case in ("image_sse", "image_edit"):
                         assert wire == image_wire, (case, "large SSE bytes changed")
                         events, done = parse_sse(wire)
@@ -538,6 +561,19 @@ def main():
                         arguments = "".join(tool["function"].get("arguments", "") for event in events for choice in event.get("choices", [])
                                             for tool in choice.get("delta", {}).get("tool_calls", []))
                         assert arguments == tool_item["arguments"]
+                    elif case in ("responses_failed_image", "responses_incomplete_tool"):
+                        events, done = parse_sse(wire)
+                        assert done == 0
+                        terminal_type = "response.completed" if case == "responses_failed_image" else "response.incomplete"
+                        terminals = [event for event in events if event.get("type") == terminal_type]
+                        assert len(terminals) == 1
+                        output = terminals[0]["response"]["output"]
+                        assert len(output) == 1 and output[0]["status"] == ("failed" if case == "responses_failed_image" else "incomplete")
+                        if case == "responses_failed_image":
+                            assert output[0]["id"] == "ig_failed" and not output[0].get("result")
+                            assert output[0]["error"]["code"] == "fixture_image_failed"
+                        else:
+                            assert output[0]["id"] == "fc_partial" and output[0]["arguments"] == '{"prompt":'
                     else:
                         events, done = parse_sse(wire)
                         assert done == 0
@@ -548,6 +584,7 @@ def main():
                             assert not terminals and sum(event.get("type") == "error" for event in events) == 1
                         else:
                             assert len(terminals) == 1 and terminals[0]["response"]["output"][0]["arguments"] == tool_item["arguments"]
+                            assert base64.b64decode(terminals[0]["response"]["output"][1]["result"]) == final_png
                             assert sum(event.get("type") == "response.image_generation_call.partial_image" for event in events) == 1
                             tool_events = [event for event in events if event.get("type", "").startswith("response.function_call_arguments.")]
                             assert all(event["output_index"] == 0 for event in tool_events)

@@ -174,6 +174,7 @@ func (i *ResponseInbound) TransformStream(ctx context.Context, stream *model.Int
 				return nil, err
 			}
 			events = append(events, imageEvents...)
+			events = append(events, i.handleImageCalls(choice.Delta.ImageGenerationCalls)...)
 		}
 
 		// Handle tool calls
@@ -418,6 +419,9 @@ func (i *ResponseInbound) handleToolCalls(toolCalls []model.ToolCall) [][]byte {
 			}
 
 			itemID := tc.ID
+			if tc.ResponseItem != nil && tc.ResponseItem.ID != "" {
+				itemID = tc.ResponseItem.ID
+			}
 			if itemID == "" {
 				itemID = generateItemID()
 			}
@@ -444,6 +448,9 @@ func (i *ResponseInbound) handleToolCalls(toolCalls []model.ToolCall) [][]byte {
 
 		// Accumulate arguments
 		i.toolCalls[toolCallIndex].Function.Arguments += tc.Function.Arguments
+		if tc.ResponseItem != nil {
+			i.toolCalls[toolCallIndex].ResponseItem = tc.ResponseItem
+		}
 
 		// Emit function_call_arguments.delta
 		if tc.Function.Arguments != "" {
@@ -624,7 +631,7 @@ func (i *ResponseInbound) closeCurrentOutputItem() [][]byte {
 			item := ResponsesItem{
 				ID:        itemID,
 				Type:      "function_call",
-				Status:    lo.ToPtr("completed"),
+				Status:    responseToolStatus(tc, i.termination),
 				CallID:    tc.ID,
 				Name:      tc.Function.Name,
 				Arguments: tc.Function.Arguments,
@@ -727,6 +734,7 @@ func (i *ResponseInbound) GetInternalResponse(ctx context.Context) (*model.Inter
 				existingChoice.Message.Content.MultipleContent = appendFinalContentParts(
 					existingChoice.Message.Content.MultipleContent, delta.Content.MultipleContent, delta.Images,
 				)
+				existingChoice.Message.ImageGenerationCalls = append(existingChoice.Message.ImageGenerationCalls, delta.ImageGenerationCalls...)
 
 				// Append reasoning content
 				if delta.ReasoningContent != nil {
@@ -877,12 +885,13 @@ type ResponsesItem struct {
 	Output *ResponsesInput `json:"output,omitempty"`
 
 	// Image generation fields
-	Result        *string `json:"result,omitempty"`
-	Background    *string `json:"background,omitempty"`
-	OutputFormat  *string `json:"output_format,omitempty"`
-	Quality       *string `json:"quality,omitempty"`
-	Size          *string `json:"size,omitempty"`
-	RevisedPrompt *string `json:"revised_prompt,omitempty"`
+	Result        *string            `json:"result,omitempty"`
+	Background    *string            `json:"background,omitempty"`
+	OutputFormat  *string            `json:"output_format,omitempty"`
+	Quality       *string            `json:"quality,omitempty"`
+	Size          *string            `json:"size,omitempty"`
+	RevisedPrompt *string            `json:"revised_prompt,omitempty"`
+	Error         *model.ErrorDetail `json:"error,omitempty"`
 
 	// Reasoning fields
 	Summary          []ResponsesReasoningSummary `json:"summary,omitempty"`
@@ -1475,15 +1484,22 @@ func convertToResponsesAPIResponse(resp *model.InternalLLMResponse) (*ResponsesR
 		// Handle tool calls
 		if len(message.ToolCalls) > 0 {
 			for _, toolCall := range message.ToolCalls {
+				itemID := toolCall.ID
+				if toolCall.ResponseItem != nil && toolCall.ResponseItem.ID != "" {
+					itemID = toolCall.ResponseItem.ID
+				}
 				result.Output = append(result.Output, ResponsesItem{
-					ID:        toolCall.ID,
+					ID:        itemID,
 					Type:      "function_call",
 					CallID:    toolCall.ID,
 					Name:      toolCall.Function.Name,
 					Arguments: toolCall.Function.Arguments,
-					Status:    lo.ToPtr("completed"),
+					Status:    responseToolStatus(&toolCall, termination),
 				})
 			}
+		}
+		for _, image := range message.ImageGenerationCalls {
+			result.Output = append(result.Output, responseItemForImageCall(image))
 		}
 
 		// Handle text content
