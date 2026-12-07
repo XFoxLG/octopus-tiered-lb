@@ -232,7 +232,7 @@ jobs:
           echo "**Tags:** ${{ steps.images.outputs.tags }}" >> "$GITHUB_STEP_SUMMARY"
           echo "**Digest:** ${{ steps.docker.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Verify release HTTP bytes and task lifecycle
+      - name: Verify release HTTP bytes, image events and task lifecycle
         env:
           IMMUTABLE_IMAGE: ${{ env.GHCR_IMAGE }}@${{ steps.docker.outputs.digest }}
         run: |

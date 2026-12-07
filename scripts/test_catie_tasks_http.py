@@ -1,18 +1,23 @@
-"""Synthetic process-level HTTP acceptance; never contacts a real model service."""
+"""Synthetic task and image HTTP acceptance; never contacts a real model service."""
 import argparse
+import base64
 import collections
 import http.client
 import json
+from email.parser import BytesParser
+from email.policy import default
 import os
 from pathlib import Path
 import secrets
 import socket
+import struct
 import subprocess
 import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -49,6 +54,17 @@ def parse_sse(wire):
     return events, done
 
 
+def fixture_png(size):
+    """A real PNG with deterministic pixels, large enough to exercise SSE lines."""
+    def chunk(kind, data):
+        payload = kind + data
+        return struct.pack("!I", len(data)) + payload + struct.pack("!I", zlib.crc32(payload))
+    pixels = b"".join(b"\x00" + bytes((x * 17 + y * 31 + x * y * 7) % 256
+                       for x in range(size * 3)) for y in range(size))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack("!IIBBBBB", size, size, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
+
+
 def main():
     parser = argparse.ArgumentParser()
     source = parser.add_mutually_exclusive_group(required=True)
@@ -70,6 +86,47 @@ def main():
     cancelled = collections.defaultdict(threading.Event)
     ordinary_text = "LONG_E2E_BEGIN\n" + "这是用于验证传输的安全合成正文，记录平静的天气和日常工作。" * 27 + "\nLONG_E2E_END"
     usage = {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18}
+    final_png, preview_png = fixture_png(96), fixture_png(8)
+    final_b64, preview_b64 = (base64.b64encode(data).decode() for data in (final_png, preview_png))
+    assert len(final_b64) > 4096
+    image_tool = {"type": "image_generation", "partial_images": 0, "input_fidelity": "high",
+                  "input_image_mask": {"file_id": "file_synthetic_mask"}, "moderation": "low"}
+    image_item = {"id": "ig_fixture", "type": "image_generation_call", "status": "completed",
+                  "result": final_b64, "output_format": "png", "quality": "high", "size": "1024x1024"}
+    tool_item = {"id": "fc_fixture", "type": "function_call", "call_id": "call_fixture",
+                 "name": "describe", "arguments": '{"prompt":"blue"}'}
+    image_response = {"id": "response_fixture", "model": "synthetic-model", "status": "completed",
+                      "output": [tool_item, image_item],
+                      "usage": {"input_tokens": 16, "output_tokens": 272, "total_tokens": 288}}
+
+    def image_response_wire(missing_terminal=False):
+        events = [
+            {"type": "response.created", "response": {"id": "response_fixture", "status": "in_progress"}},
+            {"type": "response.output_item.added", "output_index": 0,
+             "item": {**tool_item, "arguments": ""}},
+            {"type": "response.function_call_arguments.delta", "output_index": 0,
+             "item_id": "fc_fixture", "delta": '{"prompt":'},
+            {"type": "response.output_item.added", "output_index": 1,
+             "item": {"id": "ig_fixture", "type": "image_generation_call", "status": "in_progress"}},
+            {"type": "response.image_generation_call.partial_image", "output_index": 1,
+             "item_id": "ig_fixture", "partial_image_index": 0, "partial_image_b64": preview_b64},
+            {"type": "response.function_call_arguments.delta", "output_index": 0,
+             "item_id": "fc_fixture", "delta": '"blue"}'},
+            {"type": "response.output_item.done", "output_index": 0, "item": tool_item},
+            {"type": "response.output_item.done", "output_index": 1, "item": image_item},
+        ]
+        if not missing_terminal:
+            events.append({"type": "response.completed", "response": image_response})
+        return ": upstream-image-control\r\n\r\n" + "".join(
+            "data: " + json.dumps(event, separators=(",", ":")) + "\r\n\r\n" for event in events)
+
+    image_wire = (": upstream-image-control\r\n\r\n"
+                  + "event: image_generation.partial_image\r\ndata: "
+                  + json.dumps({"type": "image_generation.partial_image", "partial_image_index": 0,
+                                "b64_json": preview_b64}) + "\r\n\r\n"
+                  + "event: image_generation.completed\r\ndata: "
+                  + json.dumps({"type": "image_generation.completed", "b64_json": final_b64,
+                                "usage": {"total_tokens": 288}}) + "\r\n\r\n")
 
     class Mock(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -92,11 +149,73 @@ def main():
                 pass
             self.close_connection = True
 
+        def send_stream(self, wire):
+            raw = wire.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            try:
+                for offset in range(0, len(raw), 997):
+                    self.wfile.write(raw[offset:offset + 997])
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            self.close_connection = True
+
+        def read_body(self):
+            if self.headers.get("Transfer-Encoding") != "chunked":
+                return self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            body = bytearray()
+            while True:
+                size = int(self.rfile.readline().split(b";", 1)[0], 16)
+                if size == 0:
+                    assert self.rfile.readline() == b"\r\n"
+                    return bytes(body)
+                body.extend(self.rfile.read(size))
+                assert self.rfile.read(2) == b"\r\n"
+
         def do_POST(self):
             target = urlsplit(self.path)
             if target.hostname != "192.0.2.1" or self.headers.get("Authorization") != "Bearer " + upstream_key:
                 errors.append("mock received unexpected target/authentication")
                 self.send({}, 400)
+                return
+            if target.path in ("/v1/images/generations", "/v1/images/edits", "/v1/responses"):
+                raw = self.read_body()
+                if self.headers.get("Content-Type", "").startswith("multipart/form-data"):
+                    form = BytesParser(policy=default).parsebytes(
+                        ("Content-Type: " + self.headers["Content-Type"] + "\r\n\r\n").encode() + raw)
+                    fields = {part.get_param("name", header="content-disposition"): part for part in form.iter_parts()}
+                    assert fields["model"].get_payload(decode=True) == b"provider-full/image_edit"
+                    assert fields["image"].get_filename() == "synthetic.png"
+                    assert fields["image"].get_payload(decode=True) == preview_png
+                    assert fields["stream"].get_payload(decode=True) == b"true"
+                    case, body = "image_edit", {"stream": True}
+                else:
+                    body = json.loads(raw)
+                    case = body["model"].split("/", 1)[1]
+                    if body["model"] != "provider-full/" + case:
+                        errors.append("image model changed")
+                with lock:
+                    counts[(case, "post")] += 1
+                if self.headers.get("X-Acceptance") != "preserved":
+                    errors.append("image endpoint header lost")
+                if target.path == "/v1/responses":
+                    if case != "responses_chat" and body.get("tools") != [image_tool]:
+                        errors.append("Responses image tool fields changed")
+                    if body.get("stream"):
+                        self.send_stream(image_response_wire(case == "responses_missing_terminal"))
+                    else:
+                        self.send(image_response)
+                elif case == "image_error":
+                    self.send({"error": {"message": "synthetic image failure", "code": "fixture_image_error",
+                                         "type": "invalid_request_error"}}, 400)
+                elif body.get("stream"):
+                    self.send_stream(image_wire)
+                else:
+                    self.send({"created": 1, "data": [{"b64_json": final_b64}]})
                 return
             if target.path.endswith("/cancel"):
                 task_id = target.path.split("/")[-2]
@@ -126,6 +245,13 @@ def main():
 
         def do_GET(self):
             target = urlsplit(self.path)
+            if target.path == "/v1/models":
+                if target.hostname != "192.0.2.1" or self.headers.get("Authorization") != "Bearer " + upstream_key or self.headers.get("X-Acceptance") != "preserved":
+                    errors.append("image catalog authentication or target changed")
+                with lock:
+                    counts[("image_catalog", "get")] += 1
+                self.send({"object": "list", "data": [{"id": "provider-full/image_sse"}, {"id": "provider-full/image_edit"}]})
+                return
             case = active[target.path.split("/")[-1]]
             cursor = int(parse_qs(target.query)["after"][0])
             with lock:
@@ -335,11 +461,105 @@ def main():
                 assert counts[(case, "post")] == 1, (case, "submission repeated")
             assert counts[("query_retry", "get")] == 2
             assert counts[("cancel", "cancel")] == 1
+
+            image_checks_start = len(checks)
+            image_cases = ["image_sse", "image_json", "image_edit", "image_error",
+                           "responses_images", "responses_chat", "responses_missing_terminal", "responses_buffered"]
+            image_channel_payload = {**channel_payload, "name": "synthetic-images",
+                "model": ",".join("provider-full/" + case for case in image_cases),
+                "relay_retry_count": 0,
+                "connection_config": {"version": 3, "selection": "configured",
+                    "catalog": {"format": "openai", "endpoint_id": "images"},
+                    "endpoints": [{"id": identity, "protocol": protocol, "url": "http://192.0.2.1/v1",
+                        "url_mode": "base", "auth": "bearer", "forward_mode": "convert",
+                        "headers": [{"header_key": "X-Acceptance", "header_value": "preserved"}]}
+                        for identity, protocol in [("images", "image_generation"), ("edits", "image_edit"), ("responses", "responses")]]}}
+            catalog = api("/api/v1/channel/fetch-model", image_channel_payload)
+            assert set(catalog) == {"provider-full/image_sse", "provider-full/image_edit"}
+            assert counts[("image_catalog", "get")] == 1
+            checks.append("image_catalog_uses_selected_endpoint_auth_and_headers")
+            image_channel = api("/api/v1/channel/create", image_channel_payload)
+            for case in image_cases:
+                endpoint = "chat" if case == "responses_chat" else "responses" if case.startswith("responses_") else "image_generation"
+                api("/api/v1/group/create", {"name": "accept-" + case, "endpoint_type": endpoint, "mode": 3,
+                    "first_token_time_out": 8, "attempt_time_out": 20, "stream_keepalive_enabled": False,
+                    "relay_retry_count": 0, "relay_route_retries": 0,
+                    "items": [{"channel_id": image_channel["id"], "model_name": "provider-full/" + case,
+                               "endpoint_id": "responses" if case.startswith("responses_") else "images", "priority": 1, "weight": 1}]})
+            for case in image_cases:
+                path = "/v1/responses" if case.startswith("responses_") and case != "responses_chat" else "/v1/chat/completions" if case == "responses_chat" else "/v1/images/edits" if case == "image_edit" else "/v1/images/generations"
+                body = {"model": "accept-" + case, "stream": case not in ("image_json", "responses_buffered")}
+                if path == "/v1/responses":
+                    body.update(input="A blue circle", tools=[image_tool])
+                elif case == "responses_chat":
+                    body["messages"] = [{"role": "user", "content": "A blue circle"}]
+                else:
+                    body["prompt"] = "A blue circle"
+                content_type = "application/json"
+                raw = json.dumps(body).encode()
+                if case == "image_edit":
+                    boundary = "synthetic-boundary"
+                    raw = b"".join((f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{str(value).lower()}\r\n').encode()
+                                   for key, value in body.items())
+                    raw += (f'--{boundary}\r\nContent-Disposition: form-data; name="image"; filename="synthetic.png"\r\nContent-Type: image/png\r\n\r\n').encode() + preview_png
+                    raw += f'\r\n--{boundary}--\r\n'.encode()
+                    content_type = "multipart/form-data; boundary=" + boundary
+                request = urllib.request.Request(base + path, data=raw,
+                    headers={"Content-Type": content_type, "Authorization": "Bearer " + downstream_key})
+                if case == "image_error":
+                    try:
+                        opener.open(request, timeout=12)
+                    except urllib.error.HTTPError as error:
+                        assert error.code == 400 and "fixture_image_error" in error.read().decode()
+                    else:
+                        raise AssertionError("image upstream error became success")
+                else:
+                    with opener.open(request, timeout=12) as response:
+                        wire = response.read().decode()
+                    if case in ("image_sse", "image_edit"):
+                        assert wire == image_wire, (case, "large SSE bytes changed")
+                        events, done = parse_sse(wire)
+                        assert done == 0 and base64.b64decode(events[-1]["b64_json"]) == final_png
+                    elif case == "image_json":
+                        assert base64.b64decode(json.loads(wire)["data"][0]["b64_json"]) == final_png
+                    elif case == "responses_buffered":
+                        output = json.loads(wire)["output"]
+                        assert output[0]["arguments"] == tool_item["arguments"] and base64.b64decode(output[1]["result"]) == final_png
+                    elif case == "responses_chat":
+                        events, done = parse_sse(wire)
+                        assert done == 1 and preview_b64 not in wire
+                        parts = []
+                        for event in events:
+                            for output_choice in event.get("choices", []):
+                                content = output_choice.get("delta", {}).get("content")
+                                if isinstance(content, list):
+                                    parts.extend(content)
+                        assert len(parts) == 1 and parts[0]["image_url"]["url"] == "data:image/png;base64," + final_b64
+                        arguments = "".join(tool["function"].get("arguments", "") for event in events for choice in event.get("choices", [])
+                                            for tool in choice.get("delta", {}).get("tool_calls", []))
+                        assert arguments == tool_item["arguments"]
+                    else:
+                        events, done = parse_sse(wire)
+                        assert done == 0
+                        finals = [event["item"] for event in events if event.get("type") == "response.output_item.done" and event["item"]["type"] == "image_generation_call"]
+                        assert len(finals) == 1 and base64.b64decode(finals[0]["result"]) == final_png
+                        terminals = [event for event in events if event.get("type") == "response.completed"]
+                        if case == "responses_missing_terminal":
+                            assert not terminals and sum(event.get("type") == "error" for event in events) == 1
+                        else:
+                            assert len(terminals) == 1 and terminals[0]["response"]["output"][0]["arguments"] == tool_item["arguments"]
+                            assert sum(event.get("type") == "response.image_generation_call.partial_image" for event in events) == 1
+                            tool_events = [event for event in events if event.get("type", "").startswith("response.function_call_arguments.")]
+                            assert all(event["output_index"] == 0 for event in tool_events)
+                assert counts[(case, "post")] == 1, (case, "image request resubmitted")
+                checks.append(case + "_http_bytes_and_result")
+            assert not errors, errors
             stats = api("/api/v1/apikey/stats", auth=downstream_key)["stats"]
-            assert stats["request_success"] + stats["request_failed"] == len(cases), "recovery/replay doubled business requests"
+            assert stats["request_success"] + stats["request_failed"] == len(cases) + len(image_cases), "recovery/replay doubled business requests"
             checks.append("single_submission_and_single_business_accounting")
             report = {"schema_version": 1, "source_commit": args.expected_commit, "version": args.expected_version,
                       "image": args.image, "checks": checks, "status": "passed", "synthetic": True,
+                      "image_checks": checks[image_checks_start:],
                       "real_provider_contract": "not_verified", "client_saved_response": "not_verified"}
             Path(args.report).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
             print("PASS: synthetic process HTTP acceptance (" + str(len(checks)) + " checks), source " + args.expected_commit)
