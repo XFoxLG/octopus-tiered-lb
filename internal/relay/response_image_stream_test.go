@@ -93,6 +93,24 @@ func TestResponseFailedImageItemIsStructureAndNotEmptyRetry(t *testing.T) {
 	}
 }
 
+func TestResponseImageDeclarationRemainsStructureUntilResult(t *testing.T) {
+	for _, protocol := range []inbound.InboundType{inbound.InboundTypeOpenAIChat, inbound.InboundTypeOpenAIResponse} {
+		attempt := newTerminationFidelityRelayAttempt(t, httptest.NewRecorder(), nil, nil)
+		attempt.inAdapter = inbound.Get(protocol)
+		attempt.outAdapter = &outopenai.ResponseOutbound{}
+		declaration := `{"type":"response.output_item.added","output_index":0,"item":{"id":"ig_fixture","type":"image_generation_call","status":"in_progress"}}`
+		_, visible, err := attempt.transformStreamData(context.Background(), declaration)
+		if err != nil || visible || !attempt.streamChunkStructural || attempt.streamImageCallResult {
+			t.Fatalf("image declaration counted as result: visible=%v structural=%v result=%v err=%v", visible, attempt.streamChunkStructural, attempt.streamImageCallResult, err)
+		}
+		failed := `{"type":"response.output_item.done","output_index":0,"item":{"id":"ig_fixture","type":"image_generation_call","status":"failed","result":null}}`
+		_, visible, err = attempt.transformStreamData(context.Background(), failed)
+		if err != nil || visible || !attempt.streamImageCallResult {
+			t.Fatalf("actual failed image result was lost: visible=%v result=%v err=%v", visible, attempt.streamImageCallResult, err)
+		}
+	}
+}
+
 func TestRawResponsesImageStreamKeepsOriginalFrames(t *testing.T) {
 	for _, adapter := range []outbound.OutboundType{outbound.OutboundTypeRaw, outbound.OutboundTypePassthrough} {
 		recorder := httptest.NewRecorder()
@@ -101,7 +119,7 @@ func TestRawResponsesImageStreamKeepsOriginalFrames(t *testing.T) {
 		attempt.outAdapter = &outopenai.ResponseOutbound{}
 		attempt.adapterType = adapter
 		attempt.internalRequest.RawAPIFormat = model.APIFormatOpenAIResponse
-		body := ": provider ping\r\n\r\nid: partial-1\r\nevent: response.image_generation_call.partial_image\r\ndata: {\"type\":\"response.image_generation_call.partial_image\",\"item_id\":\"ig_fixture\",\"partial_image_index\":0,\"partial_image_b64\":\"cHJldmlldw==\"}\r\n\r\n" +
+		body := ": provider ping\r\n\r\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"ig_fixture\",\"type\":\"image_generation_call\",\"status\":\"in_progress\"}}\r\n\r\nid: partial-1\r\nevent: response.image_generation_call.partial_image\r\ndata: {\"type\":\"response.image_generation_call.partial_image\",\"item_id\":\"ig_fixture\",\"partial_image_index\":0,\"partial_image_b64\":\"cHJldmlldw==\"}\r\n\r\n" +
 			"event: response.output_item.done\r\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"ig_fixture\",\"type\":\"image_generation_call\",\"result\":\"ZmluYWw=\"}}\r\n\r\n" +
 			"event: response.completed\r\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"id\":\"ig_fixture\",\"type\":\"image_generation_call\",\"result\":\"ZmluYWw=\"}]}}\r\n\r\n"
 		response := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(body))}

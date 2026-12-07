@@ -112,27 +112,34 @@ def main():
         if case == "responses_compat_late":
             for field in ("item_id", "call_id", "name"):
                 second[field] = first.pop(field)
+        elif case == "responses_compat_repeated":
+            for field in ("item_id", "call_id", "name"):
+                second[field] = first[field]
         return "".join("data: " + json.dumps(event, separators=(",", ":")) + "\n\n" for event in (
             first, second, {"type": "response.completed", "response": {"status": "completed", "output": []}}))
 
-    def image_response_wire(missing_terminal=False):
+    def image_response_wire(missing_terminal=False, image_first=False):
+        tool_index, image_index = (1, 0) if image_first else (0, 1)
         events = [
             {"type": "response.created", "response": {"id": "response_fixture", "status": "in_progress"}},
-            {"type": "response.output_item.added", "output_index": 0,
+            {"type": "response.output_item.added", "output_index": tool_index,
              "item": {**tool_item, "arguments": ""}},
-            {"type": "response.function_call_arguments.delta", "output_index": 0,
+            {"type": "response.function_call_arguments.delta", "output_index": tool_index,
              "item_id": "fc_fixture", "delta": '{"prompt":'},
-            {"type": "response.output_item.added", "output_index": 1,
+            {"type": "response.output_item.added", "output_index": image_index,
              "item": {"id": "ig_fixture", "type": "image_generation_call", "status": "in_progress"}},
-            {"type": "response.image_generation_call.partial_image", "output_index": 1,
+            {"type": "response.image_generation_call.partial_image", "output_index": image_index,
              "item_id": "ig_fixture", "partial_image_index": 0, "partial_image_b64": preview_b64},
-            {"type": "response.function_call_arguments.delta", "output_index": 0,
+            {"type": "response.function_call_arguments.delta", "output_index": tool_index,
              "item_id": "fc_fixture", "delta": '"blue"}'},
-            {"type": "response.output_item.done", "output_index": 0, "item": tool_item},
-            {"type": "response.output_item.done", "output_index": 1, "item": image_item},
+            {"type": "response.output_item.done", "output_index": tool_index, "item": tool_item},
+            {"type": "response.output_item.done", "output_index": image_index, "item": image_item},
         ]
+        if image_first:
+            events.insert(1, events.pop(3))
         if not missing_terminal:
-            events.append({"type": "response.completed", "response": image_response})
+            terminal = {**image_response, "output": [image_item, tool_item]} if image_first else image_response
+            events.append({"type": "response.completed", "response": terminal})
         return ": upstream-image-control\r\n\r\n" + "".join(
             "data: " + json.dumps(event, separators=(",", ":")) + "\r\n\r\n" for event in events)
 
@@ -240,12 +247,12 @@ def main():
                         errors.append("Responses image tool fields changed")
                     if case in ("responses_failed_image", "responses_incomplete_tool"):
                         self.send_stream(failed_item_wire(case))
-                    elif case in ("responses_compat_delta", "responses_compat_chat", "responses_compat_late"):
+                    elif case in ("responses_compat_delta", "responses_compat_chat", "responses_compat_late", "responses_compat_repeated"):
                         self.send_stream(compatible_tool_wire(case))
                     elif case in ("responses_terminal_tool_image", "responses_terminal_image_tool"):
                         self.send_stream("data: " + json.dumps({"type": "response.completed", "response": ordered_response(case)}) + "\n\n")
                     elif body.get("stream"):
-                        self.send_stream(image_response_wire(case == "responses_missing_terminal"))
+                        self.send_stream(image_response_wire(case == "responses_missing_terminal", case == "responses_image_first"))
                     else:
                         self.send(ordered_response(case))
                 elif case == "image_error":
@@ -506,7 +513,8 @@ def main():
                            "responses_images", "responses_chat", "responses_missing_terminal", "responses_buffered",
                            "responses_failed_image", "responses_incomplete_tool",
                            "responses_terminal_tool_image", "responses_terminal_image_tool", "responses_buffered_image_tool",
-                           "responses_compat_delta", "responses_compat_chat", "responses_compat_late"]
+                           "responses_compat_delta", "responses_compat_chat", "responses_compat_late", "responses_compat_repeated",
+                           "responses_image_first"]
             image_channel_payload = {**channel_payload, "name": "synthetic-images",
                 "model": ",".join("provider-full/" + case for case in image_cases),
                 "relay_retry_count": 0,
@@ -572,7 +580,7 @@ def main():
                         assert [item["id"] for item in output] == [item["id"] for item in ordered_response(case)["output"]]
                         assert next(item for item in output if item["type"] == "function_call")["arguments"] == tool_item["arguments"]
                         assert base64.b64decode(next(item for item in output if item["type"] == "image_generation_call")["result"]) == final_png
-                    elif case in ("responses_compat_delta", "responses_compat_chat", "responses_compat_late"):
+                    elif case in ("responses_compat_delta", "responses_compat_chat", "responses_compat_late", "responses_compat_repeated"):
                         events, done = parse_sse(wire)
                         if case == "responses_compat_chat":
                             assert done == 1
@@ -638,11 +646,16 @@ def main():
                         if case == "responses_missing_terminal":
                             assert not terminals and sum(event.get("type") == "error" for event in events) == 1
                         else:
-                            assert len(terminals) == 1 and terminals[0]["response"]["output"][0]["arguments"] == tool_item["arguments"]
-                            assert base64.b64decode(terminals[0]["response"]["output"][1]["result"]) == final_png
+                            expected_ids = ["ig_fixture", "fc_fixture"] if case == "responses_image_first" else ["fc_fixture", "ig_fixture"]
+                            assert len(terminals) == 1
+                            output = terminals[0]["response"]["output"]
+                            assert [item["id"] for item in output] == expected_ids
+                            assert next(item for item in output if item["type"] == "function_call")["arguments"] == tool_item["arguments"]
+                            assert base64.b64decode(next(item for item in output if item["type"] == "image_generation_call")["result"]) == final_png
+                            assert [event["item"]["id"] for event in events if event.get("type") == "response.output_item.added"] == expected_ids
                             assert sum(event.get("type") == "response.image_generation_call.partial_image" for event in events) == 1
                             tool_events = [event for event in events if event.get("type", "").startswith("response.function_call_arguments.")]
-                            assert all(event["output_index"] == 0 for event in tool_events)
+                            assert all(event["output_index"] == (1 if case == "responses_image_first" else 0) for event in tool_events)
                 assert counts[(case, "post")] == 1, (case, "image request resubmitted")
                 checks.append(case + "_http_bytes_and_result")
             assert not errors, errors

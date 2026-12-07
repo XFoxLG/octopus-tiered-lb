@@ -68,7 +68,11 @@ func (i *ResponseInbound) handleImageCalls(calls []model.GeneratedImage) [][]byt
 			events = append(events, i.enqueueEvent(&ResponsesStreamEvent{Type: "response.output_item.added", OutputIndex: &state.outputIndex, Item: &added}))
 		}
 		if !state.done {
-			state.item, state.done = item, true
+			state.item = item
+			if !image.IsTerminal() {
+				continue
+			}
+			state.done = true
 			i.rememberCompletedItem(state.outputIndex, item)
 			events = append(events, i.enqueueEvent(&ResponsesStreamEvent{Type: "response.output_item.done", OutputIndex: &state.outputIndex, Item: &item}))
 		}
@@ -121,6 +125,15 @@ func appendFinalContentParts(dst []model.MessageContentPart, groups ...[]model.M
 				}
 			}
 			dst = append(dst, part)
+		}
+	}
+	return dst
+}
+
+func appendFinalImageCalls(dst []model.GeneratedImage, calls []model.GeneratedImage) []model.GeneratedImage {
+	for _, call := range calls {
+		if call.IsTerminal() {
+			dst = append(dst, call)
 		}
 	}
 	return dst

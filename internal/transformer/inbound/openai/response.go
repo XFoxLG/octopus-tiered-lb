@@ -732,7 +732,7 @@ func (i *ResponseInbound) GetInternalResponse(ctx context.Context) (*model.Inter
 				existingChoice.Message.Content.MultipleContent = appendFinalContentParts(
 					existingChoice.Message.Content.MultipleContent, delta.Content.MultipleContent, delta.Images,
 				)
-				existingChoice.Message.ImageGenerationCalls = append(existingChoice.Message.ImageGenerationCalls, delta.ImageGenerationCalls...)
+				existingChoice.Message.ImageGenerationCalls = appendFinalImageCalls(existingChoice.Message.ImageGenerationCalls, delta.ImageGenerationCalls)
 
 				// Append reasoning content
 				if delta.ReasoningContent != nil {

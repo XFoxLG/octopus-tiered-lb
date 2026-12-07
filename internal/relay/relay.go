@@ -2239,8 +2239,12 @@ func (ra *relayAttempt) transformStreamData(ctx context.Context, data string) ([
 		ra.extractLeadingInlineReasoningStream(internalStream)
 	}
 	for _, choice := range internalStream.Choices {
-		if choice.Delta != nil && len(choice.Delta.ImageGenerationCalls) > 0 {
-			ra.streamImageCallResult = true
+		if choice.Delta != nil {
+			for _, image := range choice.Delta.ImageGenerationCalls {
+				if image.IsTerminal() {
+					ra.streamImageCallResult = true
+				}
+			}
 		}
 	}
 	hasVisible := streamChunkHasEffectiveOutput(internalStream)

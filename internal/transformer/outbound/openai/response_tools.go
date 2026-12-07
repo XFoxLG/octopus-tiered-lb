@@ -34,7 +34,10 @@ func (o *ResponseOutbound) rememberToolItem(index int, item ResponsesItem) {
 // Item snapshots contain complete arguments; only a not-yet-delivered suffix
 // may be added to the existing argument deltas.
 func (o *ResponseOutbound) finishToolItem(index int, item ResponsesItem) (model.ToolCall, error) {
-	previous, seen := o.toolItems[index]
+	previous := o.toolItems[index]
+	if previous.Name != "" && item.Name != "" && previous.Name != item.Name {
+		return model.ToolCall{}, fmt.Errorf("Responses tool name changed at output_index %d", index)
+	}
 	if !strings.HasPrefix(item.Arguments, previous.Arguments) {
 		return model.ToolCall{}, fmt.Errorf("Responses tool arguments changed at output_index %d", index)
 	}
@@ -43,7 +46,7 @@ func (o *ResponseOutbound) finishToolItem(index int, item ResponsesItem) (model.
 	item = o.toolItems[index]
 	tool := model.ToolCall{Index: index, ID: item.CallID, Type: "function", ResponseItem: responseToolItemMetadata(item),
 		Function: model.FunctionCall{Arguments: remaining}}
-	if !seen {
+	if previous.Name == "" {
 		tool.Function.Name = item.Name
 	}
 	return tool, nil

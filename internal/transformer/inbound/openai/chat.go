@@ -259,6 +259,7 @@ func (i *ChatInbound) GetInternalResponse(ctx context.Context) (*model.InternalL
 						delta.Images,
 					)
 				}
+				existingChoice.Message.ImageGenerationCalls = appendFinalImageCalls(existingChoice.Message.ImageGenerationCalls, delta.ImageGenerationCalls)
 
 				// Append reasoning content (supports both reasoning_content and reasoning fields)
 				if delta.GetReasoningContent() != "" {

@@ -54,6 +54,19 @@ func TestResponsesImageToolOptionsRoundTrip(t *testing.T) {
 	}
 }
 
+func TestResponsesToolNameConflictRetainsErrorIdentity(t *testing.T) {
+	provider := &ResponseOutbound{}
+	for index, name := range []string{"describe", "different_tool"} {
+		_, err := provider.TransformStream(context.Background(), []byte(`{"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc_fixture","call_id":"call_fixture","name":"`+name+`","delta":""}`))
+		if index == 0 && err != nil {
+			t.Fatal(err)
+		}
+		if index == 1 && (err == nil || !strings.Contains(err.Error(), "tool name changed at output_index 0")) {
+			t.Fatalf("changed upstream tool name became a callable tool: %v", err)
+		}
+	}
+}
+
 func decodeImageWireEvents(t *testing.T, payload []byte) []map[string]any {
 	t.Helper()
 	var events []map[string]any

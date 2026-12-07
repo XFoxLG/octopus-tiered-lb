@@ -175,6 +175,7 @@ func (o *ResponseOutbound) TransformStream(ctx context.Context, eventData []byte
 
 	case "response.function_call_arguments.delta":
 		item := o.toolItems[streamEvent.OutputIndex]
+		name := ""
 		if streamEvent.ItemID != nil {
 			item.ID = *streamEvent.ItemID
 		}
@@ -182,6 +183,12 @@ func (o *ResponseOutbound) TransformStream(ctx context.Context, eventData []byte
 			item.CallID = streamEvent.CallID
 		}
 		if streamEvent.Name != "" {
+			if item.Name != "" && item.Name != streamEvent.Name {
+				return nil, fmt.Errorf("Responses tool name changed at output_index %d", streamEvent.OutputIndex)
+			}
+			if item.Name == "" {
+				name = streamEvent.Name
+			}
 			item.Name = streamEvent.Name
 		}
 		item.Arguments += streamEvent.Delta
@@ -199,7 +206,7 @@ func (o *ResponseOutbound) TransformStream(ctx context.Context, eventData []byte
 							Type:         "function",
 							ResponseItem: responseToolItemMetadata(item),
 							Function: model.FunctionCall{
-								Name:      streamEvent.Name,
+								Name:      name,
 								Arguments: streamEvent.Delta,
 							},
 						},
@@ -234,8 +241,12 @@ func (o *ResponseOutbound) TransformStream(ctx context.Context, eventData []byte
 			if err := o.validateImageIdentity(streamEvent.OutputIndex, streamEvent.Item.ID); err != nil {
 				return nil, err
 			}
-			o.rememberImageItem(streamEvent.OutputIndex, *streamEvent.Item)
-			return nil, nil
+			item := *streamEvent.Item
+			item.Status = lo.ToPtr("in_progress")
+			o.rememberImageItem(streamEvent.OutputIndex, item)
+			resp.Choices = []model.Choice{{Index: 0, Delta: &model.Message{
+				Role: "assistant", ImageGenerationCalls: []model.GeneratedImage{responsesImageMetadata(item, streamEvent.OutputIndex)},
+			}}}
 		} else {
 			return nil, nil
 		}

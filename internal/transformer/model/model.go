@@ -726,6 +726,17 @@ type GeneratedImage struct {
 	Error             *ErrorDetail
 }
 
+func (image GeneratedImage) IsTerminal() bool {
+	if image.Status == nil {
+		return false
+	}
+	switch *image.Status {
+	case "completed", "failed", "incomplete":
+		return true
+	}
+	return false
+}
+
 // ImageURL represents an image URL with optional detail level.
 type Annotation struct {
 	Type        string `json:"type,omitempty"`
