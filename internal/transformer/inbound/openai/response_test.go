@@ -12,9 +12,9 @@ func TestResponseInboundTransformStreamEmitsIncompleteForTokenLimit(t *testing.T
 	finishReason := "length"
 	inbound := &ResponseInbound{}
 	streamPayload, err := inbound.TransformStream(context.Background(), &model.InternalLLMResponse{
-		ID:      "resp_1",
-		Model:   "gpt-test",
-		Object:  "chat.completion.chunk",
+		ID:     "resp_1",
+		Model:  "gpt-test",
+		Object: "chat.completion.chunk",
 		Choices: []model.Choice{{
 			Index:        0,
 			FinishReason: &finishReason,
@@ -48,9 +48,9 @@ func TestResponseInboundTransformStreamEmitsFailedForError(t *testing.T) {
 	finishReason := "error"
 	inbound := &ResponseInbound{}
 	streamPayload, err := inbound.TransformStream(context.Background(), &model.InternalLLMResponse{
-		ID:      "resp_1",
-		Model:   "gpt-test",
-		Object:  "chat.completion.chunk",
+		ID:     "resp_1",
+		Model:  "gpt-test",
+		Object: "chat.completion.chunk",
 		Choices: []model.Choice{{
 			Index:        0,
 			FinishReason: &finishReason,
@@ -131,7 +131,7 @@ func TestResponseInboundPromptBlockStreamStaysEmptyAndIncomplete(t *testing.T) {
 }
 
 func TestConvertToResponsesAPIResponseUsesIncompleteStatus(t *testing.T) {
-	response := convertToResponsesAPIResponse(&model.InternalLLMResponse{
+	response, err := convertToResponsesAPIResponse(&model.InternalLLMResponse{
 		ID:    "resp_1",
 		Model: "gpt-test",
 		Termination: model.TerminationMetadata{
@@ -139,6 +139,9 @@ func TestConvertToResponsesAPIResponseUsesIncompleteStatus(t *testing.T) {
 			Detail: "max_tokens",
 		},
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if response.Status == nil || *response.Status != "incomplete" {
 		t.Fatalf("status = %v, want incomplete", response.Status)
 	}

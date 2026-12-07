@@ -8,6 +8,7 @@ import (
 	"github.com/lingyuins/octopus/internal/utils/xurl"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -54,6 +55,88 @@ func TestConnectionCatalogRejectsMalformedAndRepeatingPages(t *testing.T) {
 				t.Fatal("unbounded pagination")
 			}
 		})
+	}
+}
+
+func TestConnectionImageCatalogUsesGETAndKeepsGenerationSeparate(t *testing.T) {
+	for _, tc := range []struct {
+		name, protocol, transport, basePath, catalogPath, auth string
+	}{
+		{"generation root", "image_generation", "", "", "/v1/models", "default"},
+		{"edit v1", "image_edit", "", "/v1", "/v1/models", "bearer"},
+		{"custom prefix", "image_generation", "", "/proxy/v1", "/proxy/v1/models", "api_key"},
+		{"explicit catalog", "image_generation", "", "", "/catalog?tenant=images", "default"},
+		{"lupi tasks", "image_generation", m.EndpointTransportLupiImageTasks, "", "/v1/models", "bearer"},
+		{"pipi tasks", "image_edit", m.EndpointTransportPipiImageTasks, "/v1", "/v1/models", "bearer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if r.Method != http.MethodGet || r.URL.RequestURI() != tc.catalogPath {
+					t.Errorf("catalog requested %s %s", r.Method, r.URL.RequestURI())
+				}
+				wantAuth, wantAPIKey := "Bearer test-secret", ""
+				if tc.auth == "api_key" {
+					wantAuth, wantAPIKey = "", "test-secret"
+				}
+				if r.Header.Get("Authorization") != wantAuth || r.Header.Get("api-key") != wantAPIKey || r.Header.Get("X-Catalog-Fixture") != "preserved" {
+					t.Error("catalog did not use the selected image endpoint authentication and headers")
+				}
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"data":[{"id":"gpt-image-2"},{"id":"gpt-image-2.5"}]}`)
+			}))
+			defer srv.Close()
+			endpoint := m.ChannelEndpoint{ID: "images", Protocol: tc.protocol, URL: srv.URL + tc.basePath, URLMode: "base", Auth: tc.auth, Transport: tc.transport, Headers: []m.CustomHeader{{HeaderKey: "X-Catalog-Fixture", HeaderValue: "preserved"}}}
+			catalog := m.ModelCatalog{Format: "openai", EndpointID: endpoint.ID}
+			if tc.name == "explicit catalog" {
+				catalog.URL = srv.URL + tc.catalogPath
+			}
+			ch := m.Channel{Keys: []m.ChannelKey{{Enabled: true, ChannelKey: "test-secret"}}, ConnectionConfig: &m.ConnectionConfig{Version: m.ConnectionConfigVersionMedia, Selection: "configured", Endpoints: []m.ChannelEndpoint{endpoint}, Catalog: catalog}}
+			names, err := fetchModelsWithClient(srv.Client(), context.Background(), ch)
+			if err != nil || !reflect.DeepEqual(names, []string{"gpt-image-2", "gpt-image-2.5"}) {
+				t.Fatalf("catalog=%v err=%v", names, err)
+			}
+			if calls != 1 || !reflect.DeepEqual(ch.ConnectionConfig.Endpoints[0], endpoint) || ch.ConnectionConfig.Catalog != catalog {
+				t.Fatal("catalog lookup changed the generation config or submitted more than one request")
+			}
+		})
+	}
+}
+
+func TestConnectionImageCatalogPerKeyPreservesAccessScope(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/models" {
+			t.Errorf("catalog requested %s %s", r.Method, r.URL.Path)
+		}
+		switch r.Header.Get("Authorization") {
+		case "Bearer image-key-one":
+			fmt.Fprint(w, `{"data":[{"id":"image-one"}]}`)
+		case "Bearer image-key-two":
+			fmt.Fprint(w, `{"data":[{"id":"image-two"}]}`)
+		default:
+			t.Error("catalog used an unexpected key")
+		}
+	}))
+	defer srv.Close()
+	ch := m.Channel{
+		Keys:             []m.ChannelKey{{ID: 11, Enabled: true, ChannelKey: "image-key-one"}, {ID: 12, Enabled: true, ChannelKey: "image-key-two"}},
+		ConnectionConfig: &m.ConnectionConfig{Version: m.ConnectionConfigVersionMedia, Selection: "configured", Endpoints: []m.ChannelEndpoint{{ID: "images", Protocol: "image_generation", URL: srv.URL, URLMode: "base", Auth: "default"}}, Catalog: m.ModelCatalog{Format: "openai", EndpointID: "images"}},
+	}
+	result, err := fetchModelsPerKeyWithClient(context.Background(), srv.Client(), ch)
+	if err != nil || len(result.Results) != 2 || calls != 2 {
+		t.Fatalf("per-key result=%+v err=%v calls=%d", result, err, calls)
+	}
+	for i, want := range []string{"image-one", "image-two"} {
+		row := result.Results[i]
+		if !row.Passed || row.KeyID != ch.Keys[i].ID || !reflect.DeepEqual(row.Models, []string{want}) {
+			t.Fatalf("key scope lost: %+v", row)
+		}
+	}
+	if len(result.AllModels) != 2 {
+		t.Fatalf("model union=%v", result.AllModels)
 	}
 }
 func TestConnectionProbeMatchesGenerationAndRedactsHeaders(t *testing.T) {

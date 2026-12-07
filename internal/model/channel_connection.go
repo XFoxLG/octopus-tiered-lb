@@ -291,13 +291,6 @@ func (config *ConnectionConfig) Validate() error {
 	if config.Catalog.Format != "manual" && !ids[config.Catalog.EndpointID] {
 		return fmt.Errorf("model catalog endpoint does not exist")
 	}
-	if config.Catalog.Format != "manual" {
-		for _, endpoint := range config.Endpoints {
-			if endpoint.ID == config.Catalog.EndpointID && (endpoint.Protocol == "image_generation" || endpoint.Protocol == "image_edit") {
-				return fmt.Errorf("image endpoint cannot be used as a model catalog source")
-			}
-		}
-	}
 	if config.Catalog.URL != "" {
 		if _, err := validateConnectionURL(config.Catalog.URL); err != nil {
 			return err

@@ -238,6 +238,10 @@ func cloneMessageForAttempt(message Message) Message {
 	cloned.ToolCallIsError = clonePointer(message.ToolCallIsError)
 	cloned.ToolCalls = cloneToolCalls(message.ToolCalls)
 	cloned.Images = cloneContentParts(message.Images)
+	cloned.ImageGenerationCalls = cloneSlice(message.ImageGenerationCalls)
+	for index := range message.ImageGenerationCalls {
+		cloned.ImageGenerationCalls[index] = cloneGeneratedImage(message.ImageGenerationCalls[index])
+	}
 	cloned.Annotations = cloneSlice(message.Annotations)
 	cloned.Audio = clonePointer(message.Audio)
 	cloned.ReasoningContent = clonePointer(message.ReasoningContent)
@@ -268,11 +272,27 @@ func cloneContentPart(part MessageContentPart) MessageContentPart {
 		imageURL.Detail = clonePointer(part.ImageURL.Detail)
 		cloned.ImageURL = &imageURL
 	}
+	if part.GeneratedImage != nil {
+		image := cloneGeneratedImage(*part.GeneratedImage)
+		cloned.GeneratedImage = &image
+	}
 	cloned.Audio = clonePointer(part.Audio)
 	cloned.File = clonePointer(part.File)
 	cloned.CacheControl = clonePointer(part.CacheControl)
 
 	return cloned
+}
+
+func cloneGeneratedImage(image GeneratedImage) GeneratedImage {
+	image.PartialImageIndex = clonePointer(image.PartialImageIndex)
+	image.Status = clonePointer(image.Status)
+	image.Background = clonePointer(image.Background)
+	image.OutputFormat = clonePointer(image.OutputFormat)
+	image.Quality = clonePointer(image.Quality)
+	image.Size = clonePointer(image.Size)
+	image.RevisedPrompt = clonePointer(image.RevisedPrompt)
+	image.Error = clonePointer(image.Error)
+	return image
 }
 
 func cloneToolCalls(toolCalls []ToolCall) []ToolCall {
@@ -289,6 +309,11 @@ func cloneToolCalls(toolCalls []ToolCall) []ToolCall {
 func cloneToolCall(toolCall ToolCall) ToolCall {
 	cloned := toolCall
 	cloned.CacheControl = clonePointer(toolCall.CacheControl)
+	if toolCall.ResponseItem != nil {
+		item := *toolCall.ResponseItem
+		item.Status = clonePointer(item.Status)
+		cloned.ResponseItem = &item
+	}
 	return cloned
 }
 

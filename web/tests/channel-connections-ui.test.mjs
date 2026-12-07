@@ -207,6 +207,64 @@ test('image interfaces are media-only, preview exact paths, and select task reco
     assert.equal(helpers.normalizeConnectionConfig({ version: 1, endpoints: [generation] }).version, 3);
 });
 
+test('switching a catalog source to image generation keeps its OpenAI catalog and image URL', () => {
+    const value = helpers.newConnectionConfig();
+    value.endpoints[0].url = 'https://image.example';
+    value.catalog.url = 'https://image.example/v1/models';
+    const ui = fixture({ value });
+    const protocol = () => all(ui.render(), (node) => node.type === 'select' && node.props.id?.endsWith('-protocol'))[0];
+    protocol().props.onChange({ target: { value: 'image_generation' } });
+    assert.equal(ui.value.version, 3);
+    assert.equal(ui.value.catalog.format, 'openai');
+    assert.equal(ui.value.catalog.endpoint_id, value.endpoints[0].id);
+    assert.equal(ui.value.catalog.url, value.catalog.url);
+    assert.equal(helpers.catalogFormatForEndpointProtocol('image_generation'), 'openai');
+    assert.equal(helpers.canFetchConnectionModels(ui.value), true);
+    const catalogSelect = all(ui.render(), (node) => node.type === 'select' && node.props.value === ui.value.catalog.endpoint_id)[0];
+    assert.ok(all(catalogSelect, (node) => node.type === 'option').some((node) => node.props.value === value.endpoints[0].id));
+    assert.match(renderToStaticMarkup(ui.render()), /https:\/\/image\.example\/v1\/images\/generations/);
+    protocol().props.onChange({ target: { value: 'image_edit' } });
+    assert.equal(ui.value.catalog.format, 'openai');
+    assert.equal(helpers.catalogFormatForEndpointProtocol('image_edit'), 'openai');
+    assert.match(renderToStaticMarkup(ui.render()), /https:\/\/image\.example\/v1\/images\/edits/);
+});
+
+test('an existing manual image-only channel can select its own endpoint for model lookup', () => {
+    const endpoint = { ...helpers.newEndpoint(), protocol: 'image_generation', url: 'https://image.example' };
+    const value = { version: 3, selection: 'configured', endpoints: [endpoint], catalog: { format: 'manual' } };
+    const ui = fixture({ value });
+    const formatSelect = all(ui.render(), (node) => node.type === 'select' && node.props.value === 'manual')[0];
+    formatSelect.props.onChange({ target: { value: 'openai' } });
+    const catalogSelect = all(ui.render(), (node) => node.type === 'select' && node.props.value === endpoint.id)[0];
+    assert.ok(all(catalogSelect, (node) => node.type === 'option').some((node) => node.props.value === endpoint.id));
+    assert.equal(ui.value.catalog.endpoint_id, endpoint.id);
+    assert.equal(helpers.canFetchConnectionModels(ui.value), true);
+    assert.deepEqual(JSON.parse(JSON.stringify(ui.value.endpoints)), JSON.parse(JSON.stringify(value.endpoints)));
+});
+
+test('changing an unrelated interface leaves the catalog source and parser alone', () => {
+    const value = helpers.newConnectionConfig();
+    value.endpoints = [
+        { ...value.endpoints[0], protocol: 'messages', url: 'https://messages.example/v1' },
+        { ...helpers.newEndpoint(), protocol: 'messages', url: 'https://image.example' },
+    ];
+    value.catalog = { format: 'anthropic', endpoint_id: value.endpoints[0].id, url: 'https://messages.example/v1/models' };
+    const ui = fixture({ value });
+    const protocolSelects = all(ui.render(), (node) => node.type === 'select' && node.props.id?.endsWith('-protocol'));
+    protocolSelects[1].props.onChange({ target: { value: 'image_generation' } });
+    assert.deepEqual(JSON.parse(JSON.stringify(ui.value.catalog)), value.catalog);
+});
+
+test('manual model maintenance remains an explicit choice when switching to images', () => {
+    const value = helpers.newConnectionConfig();
+    value.catalog = { format: 'manual' };
+    const ui = fixture({ value });
+    const protocolSelect = all(ui.render(), (node) => node.type === 'select' && node.props.id?.endsWith('-protocol'))[0];
+    protocolSelect.props.onChange({ target: { value: 'image_generation' } });
+    assert.deepEqual(JSON.parse(JSON.stringify(ui.value.catalog)), value.catalog);
+    assert.equal(helpers.canFetchConnectionModels(ui.value), false);
+});
+
 test('background replay is an explicit Chat endpoint field and raises config version', () => {
     const endpoint = { ...helpers.newEndpoint(), url: 'https://image.example/v1', background_replay: true };
     const normalized = helpers.normalizeConnectionConfig({ version: 1, selection: 'configured', endpoints: [endpoint], catalog: { format: 'manual' } });

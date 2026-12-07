@@ -590,10 +590,13 @@ type Message struct {
 
 	// Images is used by some providers (e.g., Gemini via OpenAI compat) for image generation responses.
 	// Images will be merged into Content.MultipleContent during response processing.
-	Images           []MessageContentPart `json:"images,omitempty"`
-	Annotations      []Annotation         `json:"annotations,omitempty"`
-	ErrorMessage     string               `json:"error_message,omitempty"`
-	FinalTextPreview string               `json:"final_text_preview,omitempty"`
+	Images []MessageContentPart `json:"images,omitempty"`
+	// ImageGenerationCalls retains image tool results without image bytes (for
+	// example a failed call). They are protocol metadata, not Chat image content.
+	ImageGenerationCalls []GeneratedImage `json:"-"`
+	Annotations          []Annotation     `json:"annotations,omitempty"`
+	ErrorMessage         string           `json:"error_message,omitempty"`
+	FinalTextPreview     string           `json:"final_text_preview,omitempty"`
 
 	Audio *struct {
 		Data       string `json:"data,omitempty"`
@@ -695,6 +698,9 @@ type MessageContentPart struct {
 
 	// ImageURL is the image URL content, required when type is "image_url"
 	ImageURL *ImageURL `json:"image_url,omitempty"`
+	// GeneratedImage preserves native image item identity and preview/final state
+	// for protocol conversion. It is not an extra Chat API field.
+	GeneratedImage *GeneratedImage `json:"-"`
 
 	// Audio is the audio content, required when type is "input_audio"
 	Audio *Audio `json:"input_audio,omitempty"`
@@ -705,6 +711,30 @@ type MessageContentPart struct {
 	// CacheControl is used for provider-specific cache control (e.g., Anthropic).
 	// This field is not serialized in JSON.
 	CacheControl *CacheControl `json:"-"`
+}
+
+type GeneratedImage struct {
+	ItemID            string
+	OutputIndex       int
+	PartialImageIndex *int
+	Status            *string
+	Background        *string
+	OutputFormat      *string
+	Quality           *string
+	Size              *string
+	RevisedPrompt     *string
+	Error             *ErrorDetail
+}
+
+func (image GeneratedImage) IsTerminal() bool {
+	if image.Status == nil {
+		return false
+	}
+	switch *image.Status {
+	case "completed", "failed", "incomplete":
+		return true
+	}
+	return false
 }
 
 // ImageURL represents an image URL with optional detail level.
@@ -1077,9 +1107,17 @@ type ToolCall struct {
 	// Index is the index of the tool call in the list of tool calls.
 	// Cannot use omitempty, as an index of 0 would be omitted, which can break consumers.
 	Index int `json:"index"`
+	// ResponseItem preserves the native Responses item state independently of
+	// streamed function arguments. It never becomes a private Chat API field.
+	ResponseItem *ResponseToolCallItem `json:"-"`
 
 	// CacheControl is used for provider-specific cache control (e.g., Anthropic).
 	CacheControl *CacheControl `json:"-"`
+}
+
+type ResponseToolCallItem struct {
+	ID     string
+	Status *string
 }
 
 type ToolFunction struct {

@@ -75,3 +75,34 @@ func TestTaskConnectionUpdateAndCacheReload(t *testing.T) {
 		t.Fatalf("disable did not restore v1: %+v", stored.ConnectionConfig)
 	}
 }
+
+func TestImageCatalogConnectionUpdateAndCacheReload(t *testing.T) {
+	setupBatchGroupTest(t)
+	seedChannel(t, 1, 1)
+	config := &model.ConnectionConfig{
+		Version: model.ConnectionConfigVersionMedia, Selection: "configured",
+		Catalog:   model.ModelCatalog{Format: "openai", EndpointID: "images", URL: "https://image.example/v1/models"},
+		Endpoints: []model.ChannelEndpoint{{ID: "images", Protocol: "image_generation", URL: "https://image.example", URLMode: "base", Auth: "bearer"}},
+	}
+	updated, err := Update(&model.ChannelUpdateRequest{ID: 1, ConnectionConfig: config}, context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(updated.ConnectionConfig, config) {
+		t.Fatalf("update lost image catalog: %+v", updated.ConnectionConfig)
+	}
+	if err := RefreshCache(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	back, err := Get(1, context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored model.Channel
+	if err := db.GetDB().First(&stored, 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(back.ConnectionConfig, config) || !reflect.DeepEqual(stored.ConnectionConfig, config) {
+		t.Fatal("image catalog changed after storage or cache reload")
+	}
+}

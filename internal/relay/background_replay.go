@@ -190,6 +190,7 @@ func (ra *relayAttempt) resetBackgroundReplayResponseState() {
 	ra.streamSawTerminalEvent = false
 	ra.streamOutputCommitted = false
 	ra.streamSawExplicitTerminalEvent = false
+	ra.streamImageCallResult = false
 	ra.streamObservedChoiceIndexes = nil
 	ra.streamFinishedChoiceIndexes = nil
 	ra.chatPendingFinishChoices = nil

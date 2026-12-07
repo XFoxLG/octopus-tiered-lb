@@ -1650,7 +1650,7 @@ func (ra *relayAttempt) handleStreamResponse(ctx context.Context, response *http
 		if ra.taskState != nil {
 			canReplayEmptyOutput = false
 		}
-		if isRetryEmptyOutputEnabled() && shouldBuffer && !hasVisibleContent && canReplayEmptyOutput && !ra.inlineReasoningExtracted {
+		if isRetryEmptyOutputEnabled() && shouldBuffer && !hasVisibleContent && canReplayEmptyOutput && !ra.inlineReasoningExtracted && !ra.streamImageCallResult {
 			log.Infof("channel %s returned empty stream (no visible content), will retry", ra.channel.Name)
 			return errEmptyOutput
 		}
@@ -2238,9 +2238,28 @@ func (ra *relayAttempt) transformStreamData(ctx context.Context, data string) ([
 	if !ra.canPassthroughStream() {
 		ra.extractLeadingInlineReasoningStream(internalStream)
 	}
+	for _, choice := range internalStream.Choices {
+		if choice.Delta != nil {
+			for _, image := range choice.Delta.ImageGenerationCalls {
+				if image.IsTerminal() {
+					ra.streamImageCallResult = true
+				}
+			}
+		}
+	}
 	hasVisible := streamChunkHasEffectiveOutput(internalStream)
+	_, chatInbound := ra.inAdapter.(*inopenai.ChatInbound)
+	chatImagePreviewHidden := chatInbound && !ra.canPassthroughStream()
+	if chatImagePreviewHidden {
+		// Chat does not render image previews. Only bytes it can actually deliver
+		// may satisfy the first-visible deadline or select the hedge winner.
+		hasVisible = streamChunkHasOutput(internalStream, false)
+	}
 	ra.streamChunkControl = streamChunkIsEmptyControl(internalStream)
 	ra.streamChunkStructural = streamChunkStructure(internalStream)
+	if chatImagePreviewHidden && !hasVisible && streamChunkHasEffectiveOutput(internalStream) && streamChunkReasoningBytes(internalStream) == 0 {
+		ra.streamChunkStructural = true
+	}
 	ra.streamAnswerText, ra.streamAnswerBypass = answerText(internalStream, true)
 	reasoningBytes := streamChunkReasoningBytes(internalStream)
 	ra.streamChunkReasoningBytes = reasoningBytes

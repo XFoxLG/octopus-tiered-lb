@@ -404,6 +404,37 @@ func TestImageTaskTransportValidationIsProtocolSpecific(t *testing.T) {
 	}
 }
 
+func TestImageCatalogSourceKeepsMediaRouting(t *testing.T) {
+	for _, protocol := range []string{"image_generation", "image_edit"} {
+		t.Run(protocol, func(t *testing.T) {
+			endpoint := connectionFixture(protocol)
+			config := &ConnectionConfig{
+				Version: ConnectionConfigVersionMedia, Selection: "same_protocol",
+				Endpoints: []ChannelEndpoint{endpoint}, Catalog: ModelCatalog{Format: "openai", EndpointID: endpoint.ID},
+			}
+			if err := config.Validate(); err != nil {
+				t.Fatalf("image model catalog rejected: %v", err)
+			}
+			channel := Channel{ConnectionConfig: config}
+			if plans := channel.ResolveConnectionPlans(connectionRequest(tm.APIFormatOpenAIChatCompletion), ""); len(plans) != 0 {
+				t.Fatalf("catalog source leaked into chat generation: %+v", plans)
+			}
+			plan := channel.ResolveMediaConnectionPlan(protocol)
+			if plan == nil || plan.Endpoint.ID != endpoint.ID {
+				t.Fatal("image generation endpoint no longer resolves")
+			}
+			wantPath := "/v1/images/generations"
+			if protocol == "image_edit" {
+				wantPath = "/v1/images/edits"
+			}
+			got, err := plan.Endpoint.BuildURL("gpt-image-2", false)
+			if err != nil || got != "https://example.com"+wantPath {
+				t.Fatalf("generation URL=%q err=%v", got, err)
+			}
+		})
+	}
+}
+
 func TestBackgroundReplayRequiresOptedInDirectStandardChat(t *testing.T) {
 	chat := connectionFixture("chat")
 	chat.BackgroundReplay = true
