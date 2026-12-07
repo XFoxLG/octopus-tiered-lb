@@ -98,6 +98,22 @@ def main():
     image_response = {"id": "response_fixture", "model": "synthetic-model", "status": "completed",
                       "output": [tool_item, image_item],
                       "usage": {"input_tokens": 16, "output_tokens": 272, "total_tokens": 288}}
+    chat_image_cases = {"responses_chat", "responses_compat_chat"}
+
+    def ordered_response(case):
+        if case in ("responses_terminal_image_tool", "responses_buffered_image_tool"):
+            return {**image_response, "output": [image_item, tool_item]}
+        return image_response
+
+    def compatible_tool_wire(case):
+        first = {"type": "response.function_call_arguments.delta", "output_index": 0,
+                 "item_id": "fc_fixture", "call_id": "call_fixture", "name": "describe", "delta": '{"prompt":'}
+        second = {"type": "response.function_call_arguments.delta", "output_index": 0, "delta": '"blue"}'}
+        if case == "responses_compat_late":
+            for field in ("item_id", "call_id", "name"):
+                second[field] = first.pop(field)
+        return "".join("data: " + json.dumps(event, separators=(",", ":")) + "\n\n" for event in (
+            first, second, {"type": "response.completed", "response": {"status": "completed", "output": []}}))
 
     def image_response_wire(missing_terminal=False):
         events = [
@@ -220,14 +236,18 @@ def main():
                 if self.headers.get("X-Acceptance") != "preserved":
                     errors.append("image endpoint header lost")
                 if target.path == "/v1/responses":
-                    if case != "responses_chat" and body.get("tools") != [image_tool]:
+                    if case not in chat_image_cases and body.get("tools") != [image_tool]:
                         errors.append("Responses image tool fields changed")
                     if case in ("responses_failed_image", "responses_incomplete_tool"):
                         self.send_stream(failed_item_wire(case))
+                    elif case in ("responses_compat_delta", "responses_compat_chat", "responses_compat_late"):
+                        self.send_stream(compatible_tool_wire(case))
+                    elif case in ("responses_terminal_tool_image", "responses_terminal_image_tool"):
+                        self.send_stream("data: " + json.dumps({"type": "response.completed", "response": ordered_response(case)}) + "\n\n")
                     elif body.get("stream"):
                         self.send_stream(image_response_wire(case == "responses_missing_terminal"))
                     else:
-                        self.send(image_response)
+                        self.send(ordered_response(case))
                 elif case == "image_error":
                     self.send({"error": {"message": "synthetic image failure", "code": "fixture_image_error",
                                          "type": "invalid_request_error"}}, 400)
@@ -484,7 +504,9 @@ def main():
             image_checks_start = len(checks)
             image_cases = ["image_sse", "image_json", "image_edit", "image_error",
                            "responses_images", "responses_chat", "responses_missing_terminal", "responses_buffered",
-                           "responses_failed_image", "responses_incomplete_tool"]
+                           "responses_failed_image", "responses_incomplete_tool",
+                           "responses_terminal_tool_image", "responses_terminal_image_tool", "responses_buffered_image_tool",
+                           "responses_compat_delta", "responses_compat_chat", "responses_compat_late"]
             image_channel_payload = {**channel_payload, "name": "synthetic-images",
                 "model": ",".join("provider-full/" + case for case in image_cases),
                 "relay_retry_count": 0,
@@ -500,18 +522,18 @@ def main():
             checks.append("image_catalog_uses_selected_endpoint_auth_and_headers")
             image_channel = api("/api/v1/channel/create", image_channel_payload)
             for case in image_cases:
-                endpoint = "chat" if case == "responses_chat" else "responses" if case.startswith("responses_") else "image_generation"
+                endpoint = "chat" if case in chat_image_cases else "responses" if case.startswith("responses_") else "image_generation"
                 api("/api/v1/group/create", {"name": "accept-" + case, "endpoint_type": endpoint, "mode": 3,
                     "first_token_time_out": 8, "attempt_time_out": 20, "stream_keepalive_enabled": False,
                     "relay_retry_count": 0, "relay_route_retries": 0,
                     "items": [{"channel_id": image_channel["id"], "model_name": "provider-full/" + case,
                                "endpoint_id": "responses" if case.startswith("responses_") else "images", "priority": 1, "weight": 1}]})
             for case in image_cases:
-                path = "/v1/responses" if case.startswith("responses_") and case != "responses_chat" else "/v1/chat/completions" if case == "responses_chat" else "/v1/images/edits" if case == "image_edit" else "/v1/images/generations"
-                body = {"model": "accept-" + case, "stream": case not in ("image_json", "responses_buffered")}
+                path = "/v1/responses" if case.startswith("responses_") and case not in chat_image_cases else "/v1/chat/completions" if case in chat_image_cases else "/v1/images/edits" if case == "image_edit" else "/v1/images/generations"
+                body = {"model": "accept-" + case, "stream": case not in ("image_json", "responses_buffered", "responses_buffered_image_tool")}
                 if path == "/v1/responses":
                     body.update(input="A blue circle", tools=[image_tool])
-                elif case == "responses_chat":
+                elif case in chat_image_cases:
                     body["messages"] = [{"role": "user", "content": "A blue circle"}]
                 else:
                     body["prompt"] = "A blue circle"
@@ -545,9 +567,42 @@ def main():
                         assert done == 0 and base64.b64decode(events[-1]["b64_json"]) == final_png
                     elif case == "image_json":
                         assert base64.b64decode(json.loads(wire)["data"][0]["b64_json"]) == final_png
-                    elif case == "responses_buffered":
+                    elif case in ("responses_buffered", "responses_buffered_image_tool"):
                         output = json.loads(wire)["output"]
-                        assert output[0]["arguments"] == tool_item["arguments"] and base64.b64decode(output[1]["result"]) == final_png
+                        assert [item["id"] for item in output] == [item["id"] for item in ordered_response(case)["output"]]
+                        assert next(item for item in output if item["type"] == "function_call")["arguments"] == tool_item["arguments"]
+                        assert base64.b64decode(next(item for item in output if item["type"] == "image_generation_call")["result"]) == final_png
+                    elif case in ("responses_compat_delta", "responses_compat_chat", "responses_compat_late"):
+                        events, done = parse_sse(wire)
+                        if case == "responses_compat_chat":
+                            assert done == 1
+                            tools = [tool for event in events for output_choice in event.get("choices", [])
+                                     for tool in output_choice.get("delta", {}).get("tool_calls", [])]
+                            assert any(tool.get("id") == "call_fixture" for tool in tools)
+                            assert "".join(tool["function"].get("name", "") for tool in tools) == "describe"
+                            assert "".join(tool["function"].get("arguments", "") for tool in tools) == tool_item["arguments"]
+                        else:
+                            assert done == 0
+                            added = [event for event in events if event.get("type") == "response.output_item.added"]
+                            terminals = [event for event in events if event.get("type") == "response.completed"]
+                            assert len(added) == len(terminals) == 1
+                            output = terminals[0]["response"]["output"]
+                            assert len(output) == 1 and output[0]["id"] == added[0]["item"]["id"]
+                            assert output[0]["call_id"] == "call_fixture" and output[0]["name"] == "describe" and output[0]["arguments"] == tool_item["arguments"]
+                            assert all(event["item_id"] == added[0]["item"]["id"] for event in events
+                                       if event.get("type", "").startswith("response.function_call_arguments."))
+                    elif case in ("responses_terminal_tool_image", "responses_terminal_image_tool"):
+                        events, done = parse_sse(wire)
+                        expected = ordered_response(case)["output"]
+                        assert done == 0
+                        added = [event for event in events if event.get("type") == "response.output_item.added"]
+                        terminals = [event for event in events if event.get("type") == "response.completed"]
+                        assert [event["item"]["id"] for event in added] == [item["id"] for item in expected]
+                        assert [event["output_index"] for event in added] == [0, 1]
+                        assert len(terminals) == 1 and [item["id"] for item in terminals[0]["response"]["output"]] == [item["id"] for item in expected]
+                        output = terminals[0]["response"]["output"]
+                        assert next(item for item in output if item["type"] == "function_call")["arguments"] == tool_item["arguments"]
+                        assert base64.b64decode(next(item for item in output if item["type"] == "image_generation_call")["result"]) == final_png
                     elif case == "responses_chat":
                         events, done = parse_sse(wire)
                         assert done == 1 and preview_b64 not in wire

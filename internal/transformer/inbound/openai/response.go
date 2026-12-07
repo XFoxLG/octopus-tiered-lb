@@ -169,17 +169,11 @@ func (i *ResponseInbound) TransformStream(ctx context.Context, stream *model.Int
 			events = append(events, i.handleTextContent(choice.Delta.Content.Content)...)
 		}
 		if choice.Delta != nil {
-			imageEvents, err := i.handleImageContent(choice.Delta.Content.MultipleContent, choice.Delta.Images)
+			itemEvents, err := i.handleNativeOutput(choice.Delta)
 			if err != nil {
 				return nil, err
 			}
-			events = append(events, imageEvents...)
-			events = append(events, i.handleImageCalls(choice.Delta.ImageGenerationCalls)...)
-		}
-
-		// Handle tool calls
-		if choice.Delta != nil && len(choice.Delta.ToolCalls) > 0 {
-			events = append(events, i.handleToolCalls(choice.Delta.ToolCalls)...)
+			events = append(events, itemEvents...)
 		}
 
 		// The canonical termination metadata is more precise than a Chat
@@ -413,7 +407,7 @@ func (i *ResponseInbound) handleToolCalls(toolCalls []model.ToolCall) [][]byte {
 				ID:    tc.ID,
 				Type:  tc.Type,
 				Function: model.FunctionCall{
-					Name:      tc.Function.Name,
+					Name:      "",
 					Arguments: "",
 				},
 			}
@@ -447,6 +441,10 @@ func (i *ResponseInbound) handleToolCalls(toolCalls []model.ToolCall) [][]byte {
 		}
 
 		// Accumulate arguments
+		if tc.ID != "" {
+			i.toolCalls[toolCallIndex].ID = tc.ID
+		}
+		i.toolCalls[toolCallIndex].Function.Name += tc.Function.Name
 		i.toolCalls[toolCallIndex].Function.Arguments += tc.Function.Arguments
 		if tc.ResponseItem != nil {
 			i.toolCalls[toolCallIndex].ResponseItem = tc.ResponseItem
@@ -1455,6 +1453,7 @@ func convertToResponsesAPIResponse(resp *model.InternalLLMResponse) (*ResponsesR
 
 	// Convert choices to output items
 	for _, choice := range resp.Choices {
+		outputStart := len(result.Output)
 		var message *model.Message
 		if choice.Message != nil {
 			message = choice.Message
@@ -1558,7 +1557,7 @@ func convertToResponsesAPIResponse(resp *model.InternalLLMResponse) (*ResponsesR
 
 			flushTextItems()
 		}
-
+		sortNativeResponseItems(result.Output[outputStart:], message)
 	}
 
 	// Preserve a provider-level no-candidate terminal result as output: [].

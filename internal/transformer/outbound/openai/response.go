@@ -175,6 +175,15 @@ func (o *ResponseOutbound) TransformStream(ctx context.Context, eventData []byte
 
 	case "response.function_call_arguments.delta":
 		item := o.toolItems[streamEvent.OutputIndex]
+		if streamEvent.ItemID != nil {
+			item.ID = *streamEvent.ItemID
+		}
+		if streamEvent.CallID != "" {
+			item.CallID = streamEvent.CallID
+		}
+		if streamEvent.Name != "" {
+			item.Name = streamEvent.Name
+		}
 		item.Arguments += streamEvent.Delta
 		o.rememberToolItem(streamEvent.OutputIndex, item)
 		item = o.toolItems[streamEvent.OutputIndex]
@@ -190,12 +199,7 @@ func (o *ResponseOutbound) TransformStream(ctx context.Context, eventData []byte
 							Type:         "function",
 							ResponseItem: responseToolItemMetadata(item),
 							Function: model.FunctionCall{
-								Name: func() string {
-									if streamEvent.Name != "" {
-										return streamEvent.Name
-									}
-									return ""
-								}(),
+								Name:      streamEvent.Name,
 								Arguments: streamEvent.Delta,
 							},
 						},
