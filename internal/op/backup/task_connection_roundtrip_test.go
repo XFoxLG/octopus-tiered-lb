@@ -22,7 +22,7 @@ func TestTaskImageConnectionAndProbeEvidenceBackupRoundTrip(t *testing.T) {
 	config := &model.ConnectionConfig{
 		Version:   model.ConnectionConfigVersionMedia,
 		Selection: "configured",
-		Catalog:   model.ModelCatalog{Format: "manual"},
+		Catalog:   model.ModelCatalog{Format: "openai", EndpointID: "lupi-images", URL: "https://image.fixture.example/v1/models"},
 		Endpoints: []model.ChannelEndpoint{
 			{ID: "task-chat", Protocol: "chat", URL: "https://fixture.example/v1", URLMode: "base", Auth: "bearer", ForwardMode: "convert", Transport: "catie_tasks", TaskAPIURL: "https://fixture.example/v1/openai/tasks", Headers: []model.CustomHeader{{HeaderKey: "X-Fixture", HeaderValue: "preserved"}}},
 			{ID: "chat-replay", Protocol: "chat", URL: "https://fixture.example/v1", URLMode: "base", Auth: "bearer", ForwardMode: "convert", BackgroundReplay: true},

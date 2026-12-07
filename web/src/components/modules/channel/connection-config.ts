@@ -54,6 +54,8 @@ const CATALOG_FORMAT_BY_PROTOCOL: Partial<Record<ChannelEndpoint['protocol'], Co
     responses: 'openai',
     embeddings: 'openai',
     rerank: 'openai',
+    image_generation: 'openai',
+    image_edit: 'openai',
     messages: 'anthropic',
     gemini: 'gemini',
     cloudflare: 'cloudflare',

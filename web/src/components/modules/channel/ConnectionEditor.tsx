@@ -101,10 +101,9 @@ export function ConnectionEditor({ value, onChange, channelId, idPrefix }: {
                         <label className="min-w-0 space-y-1 text-sm" htmlFor={`${prefix}-protocol`}><span>{t('protocol')}</span>
                             <select id={`${prefix}-protocol`} className={selectClass} value={endpoint.protocol} disabled={usesTasks} onChange={(e) => {
                                 const protocol = e.target.value as ChannelEndpoint['protocol'];
-                                const isMedia = protocol === 'image_generation' || protocol === 'image_edit';
-                                const catalog = isMedia && config.catalog.endpoint_id === endpoint.id
-                                    ? { format: 'manual' as const }
-                                    : { ...config.catalog, format: autoCatalogFormatOnEndpointChange(endpoint.protocol, protocol, config.catalog.format) };
+                                const catalog = config.catalog.endpoint_id === endpoint.id
+                                    ? { ...config.catalog, format: autoCatalogFormatOnEndpointChange(endpoint.protocol, protocol, config.catalog.format) }
+                                    : config.catalog;
                                 emit({
                                     ...config,
                                     endpoints: config.endpoints.map((entry) => entry.id === endpoint.id ? {
@@ -255,7 +254,7 @@ export function ConnectionEditor({ value, onChange, channelId, idPrefix }: {
                         const format = previousEndpoint && nextEndpoint ? autoCatalogFormatOnEndpointChange(previousEndpoint.protocol, nextEndpoint.protocol, config.catalog.format) : config.catalog.format;
                         emit({ ...config, catalog: { ...config.catalog, endpoint_id: e.target.value, format } });
                     }}>
-                                <option value="" disabled>{t('selectEndpoint')}</option>{config.endpoints.filter((endpoint) => !['image_generation', 'image_edit'].includes(endpoint.protocol)).map((endpoint) => <option key={endpoint.id} value={endpoint.id}>{config.endpoints.indexOf(endpoint) + 1}. {endpoint.protocol}</option>)}
+                                <option value="" disabled>{t('selectEndpoint')}</option>{config.endpoints.map((endpoint, index) => <option key={endpoint.id} value={endpoint.id}>{index + 1}. {endpoint.protocol === 'image_generation' ? t('imageGeneration') : endpoint.protocol === 'image_edit' ? t('imageEdit') : endpoint.protocol}</option>)}
                     </select></label>
                     <label className="block space-y-1 text-sm"><span>{t('catalogURL')}</span><Input type="url" value={config.catalog.url || ''} placeholder="https://example.com/v1/models" required={config.endpoints.find((e) => e.id === config.catalog.endpoint_id)?.url_mode === 'full'} onChange={(e) => emit({ ...config, catalog: { ...config.catalog, url: e.target.value } })} /></label>
                 </>}
