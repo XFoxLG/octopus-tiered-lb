@@ -107,8 +107,8 @@ func (i *ResponseInbound) handleImageContent(groups ...[]model.MessageContentPar
 			}
 			state := i.imageItems[key]
 			if state == nil {
-				events = append(events, i.closeCurrentContentPart()...)
-				events = append(events, i.closeCurrentOutputItem()...)
+				events = append(events, i.closeMessageItem()...)
+				events = append(events, i.closeReasoningItem()...)
 				state = &responseImageItem{item: item, outputIndex: i.outputIndex}
 				i.imageItems[key] = state
 				i.outputIndex++

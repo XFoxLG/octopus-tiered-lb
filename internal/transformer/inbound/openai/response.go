@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/lingyuins/octopus/internal/transformer"
+	"sort"
 	"strings"
 
 	"github.com/samber/lo"
@@ -41,6 +42,7 @@ type ResponseInbound struct {
 	toolCalls           map[int]*model.ToolCall
 	toolCallItemStarted map[int]bool
 	toolCallOutputIndex map[int]int
+	toolCallItemID      map[int]string
 	imageItems          map[string]*responseImageItem
 	completedItems      map[int]ResponsesItem
 
@@ -112,6 +114,7 @@ func (i *ResponseInbound) TransformStream(ctx context.Context, stream *model.Int
 		i.toolCalls = make(map[int]*model.ToolCall)
 		i.toolCallItemStarted = make(map[int]bool)
 		i.toolCallOutputIndex = make(map[int]int)
+		i.toolCallItemID = make(map[int]string)
 	}
 
 	// Update metadata from chunk
@@ -183,10 +186,6 @@ func (i *ResponseInbound) TransformStream(ctx context.Context, stream *model.Int
 		// failed Responses API turns.
 		if (choice.FinishReason != nil || choice.Termination.HasCause()) && !i.hasFinished {
 			i.setStreamTermination(choice.Termination, choice.FinishReason)
-
-			// Close any open content parts and output items
-			events = append(events, i.closeCurrentContentPart()...)
-			events = append(events, i.closeCurrentOutputItem()...)
 		}
 	}
 
@@ -199,6 +198,9 @@ func (i *ResponseInbound) TransformStream(ctx context.Context, stream *model.Int
 	// finish_reason, so we check here independently of the current chunk's Usage
 	// field (usage was already captured into i.usage on line 114).
 	if i.hasFinished && !i.responseCompleted {
+		// Content and tool deltas in the terminal frame must be accumulated before
+		// closing output items, including response-level terminal metadata.
+		events = append(events, i.closeCurrentOutputItem()...)
 		i.responseCompleted = true
 
 		terminalEventType, status, incompleteDetails, responseError := responsesTerminalEventForTermination(i.termination)
@@ -286,8 +288,8 @@ func (i *ResponseInbound) handleReasoningContent(content *string) [][]byte {
 
 	// Start reasoning output item if not started
 	if !i.hasReasoningItemStarted {
-		// Close any previous output item
-		events = append(events, i.closeCurrentOutputItem()...)
+		// Tool arguments may continue after reasoning or another output item.
+		events = append(events, i.closeMessageItem()...)
 
 		i.hasReasoningItemStarted = true
 		i.currentItemID = generateItemID()
@@ -405,9 +407,6 @@ func (i *ResponseInbound) handleToolCalls(toolCalls []model.ToolCall) [][]byte {
 
 		// Initialize tool call tracking if needed
 		if _, ok := i.toolCalls[toolCallIndex]; !ok {
-			events = append(events, i.closeCurrentContentPart()...)
-			events = append(events, i.closeCurrentOutputItem()...)
-
 			i.toolCalls[toolCallIndex] = &model.ToolCall{
 				Index: toolCallIndex,
 				ID:    tc.ID,
@@ -439,7 +438,7 @@ func (i *ResponseInbound) handleToolCalls(toolCalls []model.ToolCall) [][]byte {
 
 			i.toolCallItemStarted[toolCallIndex] = true
 			i.toolCallOutputIndex[toolCallIndex] = i.outputIndex
-			i.currentItemID = itemID
+			i.toolCallItemID[toolCallIndex] = itemID
 			i.outputIndex++
 		}
 
@@ -448,15 +447,12 @@ func (i *ResponseInbound) handleToolCalls(toolCalls []model.ToolCall) [][]byte {
 
 		// Emit function_call_arguments.delta
 		if tc.Function.Arguments != "" {
-			itemID := i.toolCalls[toolCallIndex].ID
-			if itemID == "" {
-				itemID = i.currentItemID
-			}
+			itemID := i.toolCallItemID[toolCallIndex]
 
 			events = append(events, i.enqueueEvent(&ResponsesStreamEvent{
 				Type:         "response.function_call_arguments.delta",
 				ItemID:       &itemID,
-				OutputIndex:  lo.ToPtr(i.outputIndex - 1),
+				OutputIndex:  lo.ToPtr(i.toolCallOutputIndex[toolCallIndex]),
 				ContentIndex: lo.ToPtr(0),
 				Delta:        tc.Function.Arguments,
 			}))
@@ -602,13 +598,18 @@ func (i *ResponseInbound) closeCurrentOutputItem() [][]byte {
 		events = append(events, i.closeReasoningItem()...)
 	}
 
-	// Close any open tool call items
-	for idx, tc := range i.toolCalls {
+	// Close tools only at the response terminal, in their output order.
+	indices := make([]int, 0, len(i.toolCalls))
+	for idx := range i.toolCalls {
+		indices = append(indices, idx)
+	}
+	sort.Slice(indices, func(a, b int) bool {
+		return i.toolCallOutputIndex[indices[a]] < i.toolCallOutputIndex[indices[b]]
+	})
+	for _, idx := range indices {
+		tc := i.toolCalls[idx]
 		if i.toolCallItemStarted[idx] {
-			itemID := tc.ID
-			if itemID == "" {
-				itemID = i.currentItemID
-			}
+			itemID := i.toolCallItemID[idx]
 
 			// Emit function_call_arguments.done
 			toolCallOutputIdx := i.toolCallOutputIndex[idx]
