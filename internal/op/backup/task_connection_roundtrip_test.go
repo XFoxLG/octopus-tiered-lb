@@ -12,6 +12,12 @@ import (
 )
 
 func TestTaskImageConnectionAndProbeEvidenceBackupRoundTrip(t *testing.T) {
+	for _, transport := range []string{"existing", model.EndpointTransportSub2APIImageTasks} {
+		t.Run(transport, func(t *testing.T) { taskImageConnectionBackupRoundTrip(t, transport) })
+	}
+}
+
+func taskImageConnectionBackupRoundTrip(t *testing.T, transport string) {
 	source := initBackupTestDB(t, "tasks-source.db")
 	if err := db.InitLogDB("", "", false); err != nil {
 		t.Fatal(err)
@@ -30,6 +36,12 @@ func TestTaskImageConnectionAndProbeEvidenceBackupRoundTrip(t *testing.T) {
 			{ID: "pipi-edits", Protocol: "image_edit", URL: "https://pipi.fixture.example", URLMode: "base", Auth: "bearer", Transport: model.EndpointTransportPipiImageTasks},
 		},
 	}
+	if transport == model.EndpointTransportSub2APIImageTasks {
+		for i := 2; i < len(config.Endpoints); i++ {
+			config.Endpoints[i].Transport = transport
+			config.Endpoints[i].URL = "https://sub2api.fixture.example/proxy/v1"
+		}
+	}
 	if err := config.Validate(); err != nil {
 		t.Fatalf("connection config invalid before backup: %v", err)
 	}
@@ -42,6 +54,13 @@ func TestTaskImageConnectionAndProbeEvidenceBackupRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	task := &model.RelayTaskDiagnostics{Transport: model.EndpointTransportLupiImageTasks, TaskID: "lupi-task-123", SubmissionState: "accepted", Status: "success", Done: true, PollCount: 2, CancelState: "not_requested", DeadlineAt: 1801000}
+	if transport == model.EndpointTransportSub2APIImageTasks {
+		task.Transport = transport
+		task.Status = "completed"
+		task.CancelState = "unsupported"
+		task.HTTPStatus = 200
+		task.RetryAfterMS = 3000
+	}
 	evidence := &model.ChannelProbeEvidence{Source: "draft", Transport: model.EndpointTransportLupiImageTasks, EndpointID: "lupi-images", Protocol: "image_generation", Model: "image-1", KeyID: 61, TerminalObserved: true, GenerationState: "completed", Network: &model.RelayNetworkDiagnostics{TimingSource: "image_task_submission", PreparationAt: 1000, DispatchAt: 1001, ResponseHeadersAt: 1002, FirstBodyByteAt: 1050}, Task: task}
 	probe := model.ChannelProbeResult{ID: 32, RunID: 31, ChannelID: 8, ModelName: "full-prefixed-model", Kind: model.ProbeKindCapability, Item: model.ProbeItemStreaming, Verdict: model.ProbeVerdictPass, Evidence: evidence}
 	if err := source.Create(&probe).Error; err != nil {

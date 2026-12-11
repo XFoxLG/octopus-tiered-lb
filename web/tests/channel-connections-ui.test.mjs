@@ -207,6 +207,84 @@ test('image interfaces are media-only, preview exact paths, and select task reco
     assert.equal(helpers.normalizeConnectionConfig({ version: 1, endpoints: [generation] }).version, 3);
 });
 
+test('Sub2API image tasks preserve each endpoint and show submission and query URLs', () => {
+    for (const protocol of ['image_generation', 'image_edit']) {
+        const endpoint = {
+            ...helpers.newEndpoint(), protocol, url: 'https://image.example/proxy/v1', auth: 'bearer',
+            headers: [{ header_key: 'X-Fixture', header_value: 'preserved' }],
+        };
+        const value = { version: 3, selection: 'configured', endpoints: [endpoint], catalog: { format: 'manual' } };
+        const ui = fixture({ value });
+        const transport = () => all(ui.render(), (node) => node.type === 'select' && node.props.id?.endsWith('-image-transport'))[0];
+        const options = all(transport(), (node) => node.type === 'option');
+        assert.equal(options.find((node) => node.props.value === 'sub2api_image_tasks').props.disabled, false);
+        assert.ok(options.some((node) => node.props.value === 'direct'));
+        assert.ok(options.some((node) => node.props.value === 'pipi_image_tasks'));
+
+        transport().props.onChange({ target: { value: 'sub2api_image_tasks' } });
+        assert.equal(transport().props.value, 'sub2api_image_tasks');
+        assert.deepEqual(JSON.parse(JSON.stringify(ui.value.endpoints[0])), { ...endpoint, transport: 'sub2api_image_tasks' });
+        assert.equal(ui.value.endpoints[0].task_api_url, undefined);
+        const markup = renderToStaticMarkup(ui.render());
+        const suffix = protocol === 'image_generation' ? 'generations' : 'edits';
+        assert.ok(markup.includes(`https://image.example/proxy/v1/images/${suffix}/async`));
+        assert.ok(markup.includes(`Example request URL: https://image.example/proxy/v1/images/${suffix}/async`));
+        assert.ok(markup.includes('https://image.example/proxy/v1/images/tasks/{task_id}'));
+        assert.doesNotMatch(markup, /Lupi asynchronous tasks support image generation only\./);
+        assert.match(markup, /Sub2API has no single-task cancel endpoint\. Stopping polling may leave the task running upstream\./);
+        assert.equal(all(ui.render(), (node) => node.type === 'input' && node.props.id?.endsWith('-task-url')).length, 0);
+        assert.equal(all(ui.render(), (node) => node.type === 'dt' && node.props.children === 'Cancel').length, 0);
+        const hintID = transport().props['aria-describedby'];
+        assert.equal(all(ui.render(), (node) => node.props.id === hintID).length, 1);
+
+        transport().props.onChange({ target: { value: 'direct' } });
+        assert.equal(transport().props.value, 'direct');
+        assert.deepEqual(JSON.parse(JSON.stringify(ui.value.endpoints[0])), endpoint);
+        assert.doesNotMatch(renderToStaticMarkup(ui.render()), /no single-task cancel endpoint/);
+    }
+});
+
+test('Sub2API image task previews preserve tenant queries and derive the edit operation', () => {
+    const endpoint = {
+        ...helpers.newEndpoint(), protocol: 'image_edit', transport: 'sub2api_image_tasks',
+        url: 'https://image.example/proxy/v1?tenant=a',
+    };
+    assert.deepEqual(JSON.parse(JSON.stringify(helpers.imageTaskTransportPreviews(endpoint))), {
+        submit: 'https://image.example/proxy/v1/images/edits/async?tenant=a',
+        query: 'https://image.example/proxy/v1/images/tasks/{task_id}?tenant=a',
+    });
+});
+
+test('Sub2API image task choices require standard image conversion with a base URL and Bearer credentials', () => {
+    for (const overrides of [
+        { auth: 'api_key' }, { auth: 'none' }, { forward_mode: 'raw' },
+        { forward_mode: 'passthrough' }, { compatibility: 'legacy' }, { url_mode: 'full' },
+    ]) {
+        const endpoint = { ...helpers.newEndpoint(), protocol: 'image_generation', url: 'https://image.example/v1', ...overrides };
+        const value = { version: 3, selection: 'configured', endpoints: [endpoint], catalog: { format: 'manual' } };
+        const ui = fixture({ value });
+        const option = all(ui.render(), (node) => node.type === 'option' && node.props.value === 'sub2api_image_tasks')[0];
+        assert.equal(option.props.disabled, true);
+        assert.deepEqual(JSON.parse(JSON.stringify(ui.value)), value);
+    }
+    const chatUI = fixture();
+    assert.equal(all(chatUI.render(), (node) => node.type === 'option' && node.props.value === 'sub2api_image_tasks').length, 0);
+});
+
+for (const locale of ['en', 'zh_hans', 'zh_hant']) test(`${locale}: Sub2API image task labels and polling guidance render without missing keys`, () => {
+    const endpoint = { ...helpers.newEndpoint(), protocol: 'image_edit', url: 'https://image.example/v1', transport: 'sub2api_image_tasks' };
+    const value = { version: 3, selection: 'configured', endpoints: [endpoint], catalog: { format: 'manual' } };
+    const ui = fixture({ locale, value });
+    const messages = JSON.parse(read(`../public/locale/${locale}.json`)).channel.connection;
+    const option = all(ui.render(), (node) => node.type === 'option' && node.props.value === 'sub2api_image_tasks')[0];
+    assert.equal(option.props.children, messages.transportSub2apiTasks);
+    assert.equal(option.props.disabled, false);
+    const markup = renderToStaticMarkup(ui.render());
+    assert.doesNotMatch(markup, /channel\.connection\./);
+    assert.ok(markup.includes(messages.sub2apiTaskHint));
+    assert.match(markup, /\/images\/tasks\/\{task_id\}/);
+});
+
 test('switching a catalog source to image generation keeps its OpenAI catalog and image URL', () => {
     const value = helpers.newConnectionConfig();
     value.endpoints[0].url = 'https://image.example';

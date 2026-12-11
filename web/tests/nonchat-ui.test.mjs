@@ -51,6 +51,28 @@ for (const locale of ['en','zh_hans','zh_hant']) test(`transport details use rea
  assert.ok(!html.includes('Token/s'));
 });
 
+for (const locale of ['en', 'zh_hans', 'zh_hant']) test(`Sub2API task diagnostics use translated transport and states (${locale})`, () => {
+ const messages=JSON.parse(fs.readFileSync(new URL(`../public/locale/${locale}.json`,import.meta.url),'utf8'));
+ const labels=messages.log.card.forensics.transport;
+ const states=['processing','submission_unknown','submission_rejected','query_failed','timed_out','invalid_result'];
+ for (const status of states) {
+  const html=renderNonChat(React.createElement(TransportDetails,{diagnostics:{task:{transport:'sub2api_image_tasks',submission_state:'accepted',status,done:false,cancel_state:'unsupported'}}}),locale);
+  assert.ok(html.includes(labels.sub2apiTasks));
+  assert.ok(html.includes(labels.statuses[status]));
+  assert.ok(html.includes(labels.cancelStates.unsupported));
+  assert.doesNotMatch(html,/MISSING_MESSAGE|forensics\.transport|undefined/);
+  assert.ok(!html.includes('Catie Tasks'));
+ }
+});
+
+test('transport diagnostics safely render provider states missing from the current locale', () => {
+ const html=renderNonChat(React.createElement(TransportDetails,{diagnostics:{task:{transport:'future_task_transport',submission_state:'future_submission_state',status:'future_task_state',done:false,cancel_state:'future_cancel_state'}}}),'en');
+ assert.match(html,/Future_task_transport|Asynchronous task/);
+ assert.match(html,/Unknown \(future_task_state\)/);
+ assert.match(html,/Unknown \(future_cancel_state\)/);
+ assert.doesNotMatch(html,/MISSING_MESSAGE|forensics\.transport|undefined/);
+});
+
 test('transport details keep legacy unknown and task failure separate from completion',()=>{
  assert.equal(renderNonChat(React.createElement(TransportDetails,{diagnostics:{version:3,attempts:[{attempt:1,protocol:'chat'}]}}),'en'),'');
  const html=renderNonChat(React.createElement(TransportDetails,{diagnostics:{task:{transport:'catie_tasks',submission_state:'unknown',done:false,cancel_state:'unconfirmed'}}}),'en');
