@@ -78,7 +78,7 @@ export function ConnectionEditor({ value, onChange, channelId, idPrefix }: {
                 const taskPreviews = taskTransportPreviews(endpoint);
                 const imageTaskPreviews = imageTaskTransportPreviews(endpoint);
                 const usesTasks = endpoint.transport === 'catie_tasks';
-                const usesImageTasks = endpoint.transport === 'lupi_image_tasks' || endpoint.transport === 'pipi_image_tasks';
+                const usesImageTasks = endpoint.transport === 'lupi_image_tasks' || endpoint.transport === 'pipi_image_tasks' || endpoint.transport === 'sub2api_image_tasks';
                 const taskProblem = usesTasks ? taskURLProblem(endpoint) : undefined;
                 const tasksAllowed = canUseTaskTransport(endpoint);
                 const supportsForward = ['chat', 'responses', 'messages'].includes(endpoint.protocol);
@@ -182,7 +182,7 @@ export function ConnectionEditor({ value, onChange, channelId, idPrefix }: {
                     {isImageProtocol && <div className="space-y-3 rounded-md border border-border/60 p-3">
                         <label className="block min-w-0 space-y-1 text-sm" htmlFor={`${prefix}-image-transport`}>
                             <span>{t('transport')}</span>
-                            <select id={`${prefix}-image-transport`} className={selectClass} value={usesImageTasks ? endpoint.transport : 'direct'} onChange={(event) => {
+                            <select id={`${prefix}-image-transport`} className={selectClass} value={usesImageTasks ? endpoint.transport : 'direct'} aria-describedby={endpoint.transport === 'sub2api_image_tasks' ? `${prefix}-sub2api-hint` : undefined} onChange={(event) => {
                                 const transport = event.target.value;
                                 update(endpoint.id, {
                                     transport: transport === 'direct' ? undefined : transport as ChannelEndpoint['transport'],
@@ -192,14 +192,16 @@ export function ConnectionEditor({ value, onChange, channelId, idPrefix }: {
                                 <option value="direct">{t('transportDirect')}</option>
                                 <option value="lupi_image_tasks" disabled={!canUseImageTaskTransport(endpoint, 'lupi_image_tasks')}>{t('transportLupiTasks')}</option>
                                 <option value="pipi_image_tasks" disabled={!canUseImageTaskTransport(endpoint, 'pipi_image_tasks')}>{t('transportPipiTasks')}</option>
+                                <option value="sub2api_image_tasks" disabled={!canUseImageTaskTransport(endpoint, 'sub2api_image_tasks')}>{t('transportSub2apiTasks')}</option>
                             </select>
-                            {endpoint.protocol === 'image_edit' && <span className="block text-xs text-muted-foreground">{t('lupiEditUnsupported')}</span>}
+                            {endpoint.protocol === 'image_edit' && endpoint.transport === 'lupi_image_tasks' && <span className="block text-xs text-muted-foreground">{t('lupiEditUnsupported')}</span>}
                         </label>
                         {imageTaskPreviews && <dl className="grid min-w-0 gap-2 text-xs text-muted-foreground">
                             <div className="min-w-0"><dt>{t('taskSubmit')}</dt><dd className="break-all font-mono">{imageTaskPreviews.submit}</dd></div>
                             <div className="min-w-0"><dt>{t('taskQuery')}</dt><dd className="break-all font-mono">{imageTaskPreviews.query}</dd></div>
                         </dl>}
                         {usesImageTasks && <p className="text-xs text-muted-foreground">{t('imageTaskHint')}</p>}
+                        {endpoint.transport === 'sub2api_image_tasks' && <p id={`${prefix}-sub2api-hint`} className="text-xs text-muted-foreground">{t('sub2apiTaskHint')}</p>}
                     </div>}
                     {usesTasks && <div className="min-w-0 rounded-md border border-border/60 p-3 text-sm">
                         <p className="font-medium">{t('taskEndpoints')}</p>

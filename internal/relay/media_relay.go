@@ -5,7 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -170,6 +170,9 @@ func MediaHandler(endpointType MediaEndpointType, c *gin.Context) {
 	var lastChannelID int
 	var lastChannelName string
 	var lastResolvedModel string
+	var forwardedAny bool
+	var streamTaskTransportUnsupported bool
+	var streamingCandidateAvailable bool
 
 	for routeRound := 1; routeRound <= maxRouteRetries; routeRound++ {
 		if budget.shouldFastFail(routeRound) {
@@ -235,8 +238,10 @@ func MediaHandler(endpointType MediaEndpointType, c *gin.Context) {
 				connectionEndpoint = mediaPlan.Endpoint
 				if streamRequested &&
 					(connectionEndpoint.EffectiveTransport() == dbmodel.EndpointTransportLupiImageTasks ||
-						connectionEndpoint.EffectiveTransport() == dbmodel.EndpointTransportPipiImageTasks) {
+						connectionEndpoint.EffectiveTransport() == dbmodel.EndpointTransportPipiImageTasks ||
+						connectionEndpoint.EffectiveTransport() == dbmodel.EndpointTransportSub2APIImageTasks) {
 					routeIter.Skip(channel.ID, 0, channel.Name, "image task transport does not support streaming requests")
+					streamTaskTransportUnsupported = true
 					continue
 				}
 			}
@@ -245,6 +250,17 @@ func MediaHandler(endpointType MediaEndpointType, c *gin.Context) {
 			if resolvedModel == "" {
 				routeIter.Skip(channel.ID, 0, channel.Name, "model not found in channel")
 				continue
+			}
+			if streamRequested {
+				transport := dbmodel.EndpointTransportDirect
+				if connectionEndpoint != nil {
+					transport = connectionEndpoint.EffectiveTransport()
+				}
+				if transport != dbmodel.EndpointTransportLupiImageTasks &&
+					transport != dbmodel.EndpointTransportPipiImageTasks &&
+					transport != dbmodel.EndpointTransportSub2APIImageTasks {
+					streamingCandidateAvailable = true
+				}
 			}
 			coolingCandidates.observe(channel, resolvedModel)
 			if rateLimited, remaining := balancer.IsChannelRateLimited(channel.ID, resolvedModel); rateLimited {
@@ -365,8 +381,12 @@ func MediaHandler(endpointType MediaEndpointType, c *gin.Context) {
 					stopCancel := context.AfterFunc(operationCtx, func() { finish(false) })
 					defer stopCancel()
 					requestTrace.startDiagnosticAttempt(span.AttemptNumber(), channel.ID, channel.Type.String(), operationCtx)
+					forwardedAny = true
 					status, err := forwardMediaRequest(c, cfg, group, channel, usedKey.ChannelKey, bodyBytes, requestModel, resolvedModel, streamRequested, operationCtx, requestTrace, span.AttemptNumber(), connectionEndpoint)
-					recordUpstreamRecovery(channel.ID, usedKey.ID, resolvedModel, ClassifyRelayError(status, err, false))
+					var taskErr *mediaTaskNoRetryError
+					if !errors.As(err, &taskErr) {
+						recordUpstreamRecovery(channel.ID, usedKey.ID, resolvedModel, ClassifyRelayError(status, err, false))
+					}
 					requestTrace.recordUpstreamError(span.AttemptNumber(), err)
 					requestTrace.endDiagnosticAttempt(span.AttemptNumber(), operationCtx, false, nil)
 					finish(err == nil)
@@ -400,11 +420,20 @@ func MediaHandler(endpointType MediaEndpointType, c *gin.Context) {
 					})
 					allAttempts = append(allAttempts, routeIter.Attempts()...)
 					recordMediaRelayLog(apiKeyID, requestModel, logEndpointType, bodyBytes, channel.ID, channel.Name, resolvedModel, time.Since(startTime), allAttempts, fwdErr, clientIP, mediaReportedIP, userAgent, requestTrace, mediaRerankUsageFromContext(c))
-					c.AbortWithStatusJSON(http.StatusBadGateway, gin.H{"error": gin.H{
-						"message": fwdErr.Error(),
-						"type":    "api_error",
-						"code":    taskNoRetry.Code,
-					}})
+					status := taskNoRetry.StatusCode
+					if status < http.StatusBadRequest || status > 599 {
+						status = http.StatusBadGateway
+					}
+					if len(taskNoRetry.ResponseBody) > 0 && json.Valid(taskNoRetry.ResponseBody) {
+						c.Data(status, "application/json", taskNoRetry.ResponseBody)
+						c.Abort()
+					} else {
+						c.AbortWithStatusJSON(status, gin.H{"error": gin.H{
+							"message": fwdErr.Error(),
+							"type":    "api_error",
+							"code":    taskNoRetry.Code,
+						}})
+					}
 					return
 				}
 
@@ -574,6 +603,21 @@ func MediaHandler(endpointType MediaEndpointType, c *gin.Context) {
 	}
 	if until := coolingCandidates.earliestRecovery(); !until.IsZero() && operationCtx.Err() == nil {
 		lastErr = &candidatesCoolingError{until}
+	}
+	if streamTaskTransportUnsupported && !streamingCandidateAvailable && !forwardedAny &&
+		coolingCandidates.earliestRecovery().IsZero() && operationCtx.Err() == nil {
+		taskErr := &mediaTaskNoRetryError{
+			Code:       "image_task_stream_unsupported",
+			StatusCode: http.StatusBadRequest,
+			Detail:     "configured asynchronous image task transports do not support streaming requests",
+		}
+		recordMediaRelayLog(apiKeyID, requestModel, logEndpointType, bodyBytes, lastChannelID, lastChannelName, lastResolvedModel, time.Since(startTime), allAttempts, taskErr, clientIP, mediaReportedIP, userAgent, requestTrace, mediaRerankUsageFromContext(c))
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": gin.H{
+			"message": taskErr.Error(),
+			"type":    "invalid_request_error",
+			"code":    taskErr.Code,
+		}})
+		return
 	}
 	recordMediaRelayLog(apiKeyID, requestModel, logEndpointType, bodyBytes, lastChannelID, lastChannelName, lastResolvedModel, time.Since(startTime), allAttempts, lastErr, clientIP, mediaReportedIP, userAgent, requestTrace, mediaRerankUsageFromContext(c))
 	// 对外返回通用文案，上游错误细节仅入日志（同 chat 路径）。
@@ -839,6 +883,16 @@ func forwardMediaRequestJSON(
 	connectionEndpoint *dbmodel.ChannelEndpoint,
 ) (int, error) {
 	ctx := operationCtx
+	var submissionStartedAt time.Time
+	if connectionEndpoint != nil && connectionEndpoint.EffectiveTransport() == dbmodel.EndpointTransportSub2APIImageTasks {
+		if streamRequested {
+			return http.StatusBadRequest, &mediaTaskNoRetryError{Code: "image_task_stream_unsupported", StatusCode: http.StatusBadRequest, Detail: "Sub2API async Images does not support streaming requests"}
+		}
+		submissionStartedAt = time.Now()
+		var cancelSubmission context.CancelFunc
+		ctx, cancelSubmission = sub2APIImageTaskContext(operationCtx, c.Request.Context(), submissionStartedAt)
+		defer cancelSubmission()
+	}
 
 	// Replace model name in the JSON body
 	modifiedBody, err := replaceModelInJSON(bodyBytes, requestModel, resolvedModel)
@@ -860,12 +914,12 @@ func forwardMediaRequestJSON(
 	if err != nil {
 		return 0, fmt.Errorf("failed to rewrite music request: %w", err)
 	}
-
 	// Build upstream URL. Explicit endpoint URLs are authoritative and never
 	// fall back to legacy base URLs.
 	var upstreamURL string
 	if connectionEndpoint != nil {
-		if connectionEndpoint.Protocol == "rerank" {
+		if connectionEndpoint.Protocol == "rerank" ||
+			connectionEndpoint.EffectiveTransport() == dbmodel.EndpointTransportSub2APIImageTasks {
 			upstreamURL, err = connectionEndpoint.BuildURL(resolvedModel, false)
 		} else {
 			upstreamURL, err = buildMediaUpstreamURL(connectionEndpoint.URL, cfg.UpstreamPath)
@@ -896,6 +950,11 @@ func forwardMediaRequestJSON(
 	if connectionEndpoint != nil {
 		channel.ApplyConnectionHeaders(req, dbmodel.ConnectionPlan{Endpoint: connectionEndpoint, AdapterType: -1}, key)
 	}
+	if connectionEndpoint != nil && connectionEndpoint.EffectiveTransport() == dbmodel.EndpointTransportSub2APIImageTasks {
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("Authorization", "Bearer "+key)
+		req.GetBody = nil
+	}
 
 	// MiMo Chat Completions API only accepts application/json, but the
 	// upstream TTS client (e.g. OpenAI SDK) sends Accept: audio/mpeg.
@@ -920,8 +979,30 @@ func forwardMediaRequestJSON(
 	if cfg.UpstreamPath == "/v1/rerank" {
 		req = transformerModel.StartNonChatTiming(req)
 	}
-	response, err := httpClient.Do(req)
+	submitClient := httpClient
+	if connectionEndpoint != nil && connectionEndpoint.EffectiveTransport() == dbmodel.EndpointTransportSub2APIImageTasks {
+		cloned := *httpClient
+		cloned.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+		submitClient = &cloned
+	}
+	response, err := submitClient.Do(req)
 	if err != nil {
+		if connectionEndpoint != nil && connectionEndpoint.EffectiveTransport() == dbmodel.EndpointTransportSub2APIImageTasks {
+			notifyUnknownImageTask(func(snapshot dbmodel.RelayTaskDiagnostics) {
+				if requestTrace != nil {
+					requestTrace.recordExternalTaskSnapshot(attemptNumber, snapshot)
+				}
+			}, c.Request.Context(), connectionEndpoint.EffectiveTransport(), submissionStartedAt, nil, 0)
+			if c.Request.Context().Err() != nil {
+				return 0, errClientDisconnected
+			}
+			return 0, &mediaTaskNoRetryError{
+				Code: "image_task_submission_unknown", StatusCode: http.StatusBadGateway,
+				Detail: "Sub2API image task submission response is unknown; refusing to submit again",
+			}
+		}
 		return 0, fmt.Errorf("failed to send request: %w", err)
 	}
 	// 上游可能发完响应头后把 body 永久 hang 住（或极慢涓流）。default 档 client
@@ -942,6 +1023,7 @@ func forwardMediaRequestJSON(
 		group,
 		connectionEndpoint,
 		key,
+		submissionStartedAt,
 		response,
 		func(snapshot dbmodel.RelayTaskDiagnostics) {
 			if requestTrace != nil {
@@ -972,6 +1054,9 @@ func forwardMediaRequestJSON(
 	if cfg.UpstreamPath == "/v1/rerank" {
 		return handleRerankResponse(c, response)
 	}
+	if connectionEndpoint != nil && connectionEndpoint.EffectiveTransport() == dbmodel.EndpointTransportSub2APIImageTasks {
+		c.Status(response.StatusCode)
+	}
 	return handleJSONResponse(c, response)
 }
 
@@ -991,12 +1076,26 @@ func forwardMediaRequestMultipart(
 	connectionEndpoint *dbmodel.ChannelEndpoint,
 ) (int, error) {
 	ctx := operationCtx
+	var submissionStartedAt time.Time
+	if connectionEndpoint != nil && connectionEndpoint.EffectiveTransport() == dbmodel.EndpointTransportSub2APIImageTasks {
+		if streamRequested {
+			return http.StatusBadRequest, &mediaTaskNoRetryError{Code: "image_task_stream_unsupported", StatusCode: http.StatusBadRequest, Detail: "Sub2API async Images does not support streaming requests"}
+		}
+		submissionStartedAt = time.Now()
+		var cancelSubmission context.CancelFunc
+		ctx, cancelSubmission = sub2APIImageTaskContext(operationCtx, c.Request.Context(), submissionStartedAt)
+		defer cancelSubmission()
+	}
 
 	// Build upstream URL
 	var upstreamURL string
 	var err error
 	if connectionEndpoint != nil {
-		upstreamURL, err = buildMediaUpstreamURL(connectionEndpoint.URL, cfg.UpstreamPath)
+		if connectionEndpoint.EffectiveTransport() == dbmodel.EndpointTransportSub2APIImageTasks {
+			upstreamURL, err = connectionEndpoint.BuildURL(resolvedModel, false)
+		} else {
+			upstreamURL, err = buildMediaUpstreamURL(connectionEndpoint.URL, cfg.UpstreamPath)
+		}
 	} else {
 		upstreamURL, err = buildMediaUpstreamURL(channel.GetBaseUrl(), cfg.UpstreamPath)
 	}
@@ -1005,6 +1104,7 @@ func forwardMediaRequestMultipart(
 	}
 
 	bodyReader, contentType := buildMultipartForwardBody(c.Request.MultipartForm, resolvedModel)
+	defer bodyReader.Close()
 
 	// Create upstream request
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, upstreamURL, bodyReader)
@@ -1016,6 +1116,10 @@ func forwardMediaRequestMultipart(
 	copyMediaForwardHeaders(req, c, group, channel, key, contentType, streamRequested)
 	if connectionEndpoint != nil {
 		channel.ApplyConnectionHeaders(req, dbmodel.ConnectionPlan{Endpoint: connectionEndpoint, AdapterType: -1}, key)
+	}
+	if connectionEndpoint != nil && connectionEndpoint.EffectiveTransport() == dbmodel.EndpointTransportSub2APIImageTasks {
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("Authorization", "Bearer "+key)
 	}
 
 	// SSRF 防护（issue #219）
@@ -1031,8 +1135,30 @@ func forwardMediaRequestMultipart(
 		return 0, fmt.Errorf("failed to get http client: %w", err)
 	}
 
-	response, err := httpClient.Do(req)
+	submitClient := httpClient
+	if connectionEndpoint != nil && connectionEndpoint.EffectiveTransport() == dbmodel.EndpointTransportSub2APIImageTasks {
+		cloned := *httpClient
+		cloned.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+		submitClient = &cloned
+	}
+	response, err := submitClient.Do(req)
 	if err != nil {
+		if connectionEndpoint != nil && connectionEndpoint.EffectiveTransport() == dbmodel.EndpointTransportSub2APIImageTasks {
+			notifyUnknownImageTask(func(snapshot dbmodel.RelayTaskDiagnostics) {
+				if requestTrace != nil {
+					requestTrace.recordExternalTaskSnapshot(attemptNumber, snapshot)
+				}
+			}, c.Request.Context(), connectionEndpoint.EffectiveTransport(), submissionStartedAt, nil, 0)
+			if c.Request.Context().Err() != nil {
+				return 0, errClientDisconnected
+			}
+			return 0, &mediaTaskNoRetryError{
+				Code: "image_task_submission_unknown", StatusCode: http.StatusBadGateway,
+				Detail: "Sub2API image task submission response is unknown; refusing to submit again",
+			}
+		}
 		return 0, fmt.Errorf("failed to send request: %w", err)
 	}
 	// 同 forwardMediaRequestJSON：multipart 路径的响应体读取同样必须有空闲上限，
@@ -1046,6 +1172,7 @@ func forwardMediaRequestMultipart(
 		group,
 		connectionEndpoint,
 		key,
+		submissionStartedAt,
 		response,
 		func(snapshot dbmodel.RelayTaskDiagnostics) {
 			if requestTrace != nil {
@@ -1064,6 +1191,9 @@ func forwardMediaRequestMultipart(
 
 	if isMediaSSEResponse(response) {
 		return handleSSEResponse(c, response)
+	}
+	if connectionEndpoint != nil && connectionEndpoint.EffectiveTransport() == dbmodel.EndpointTransportSub2APIImageTasks {
+		c.Status(response.StatusCode)
 	}
 	return handleJSONResponse(c, response)
 }
