@@ -30,10 +30,11 @@ const (
 	ConnectionConfigVersionTasks  = 2
 	ConnectionConfigVersionMedia  = 3
 
-	EndpointTransportDirect         = "direct"
-	EndpointTransportCatieTasks     = "catie_tasks"
-	EndpointTransportLupiImageTasks = "lupi_image_tasks"
-	EndpointTransportPipiImageTasks = "pipi_image_tasks"
+	EndpointTransportDirect            = "direct"
+	EndpointTransportCatieTasks        = "catie_tasks"
+	EndpointTransportLupiImageTasks    = "lupi_image_tasks"
+	EndpointTransportPipiImageTasks    = "pipi_image_tasks"
+	EndpointTransportSub2APIImageTasks = "sub2api_image_tasks"
 )
 
 type ChannelEndpoint struct {
@@ -221,6 +222,12 @@ func (config *ConnectionConfig) Validate() error {
 		case EndpointTransportPipiImageTasks:
 			mediaTaskEndpoints++
 			if err := validateImageTaskEndpoint(e, parsedURL, EndpointTransportPipiImageTasks); err != nil {
+				return err
+			}
+		case EndpointTransportSub2APIImageTasks:
+			mediaTaskEndpoints++
+			hasMediaFeature = true
+			if err := validateImageTaskEndpoint(e, parsedURL, EndpointTransportSub2APIImageTasks); err != nil {
 				return err
 			}
 		default:
@@ -518,6 +525,11 @@ func (e ChannelEndpoint) BuildURL(modelName string, stream bool) (string, error)
 	if err != nil {
 		return "", err
 	}
+	if e.EffectiveTransport() == EndpointTransportSub2APIImageTasks {
+		if err := validateImageTaskEndpoint(e, u, EndpointTransportSub2APIImageTasks); err != nil {
+			return "", err
+		}
+	}
 	if (e.Protocol == "gemini" || e.Protocol == "cloudflare") && (strings.ContainsAny(modelName, "?#\\") || strings.Contains(modelName, "..")) {
 		return "", fmt.Errorf("invalid model path")
 	}
@@ -551,8 +563,14 @@ func (e ChannelEndpoint) BuildURL(modelName string, stream bool) (string, error)
 			u.Path = root + "/rerank"
 		case "image_generation":
 			u.Path = root + "/images/generations"
+			if e.EffectiveTransport() == EndpointTransportSub2APIImageTasks {
+				u.Path += "/async"
+			}
 		case "image_edit":
 			u.Path = root + "/images/edits"
+			if e.EffectiveTransport() == EndpointTransportSub2APIImageTasks {
+				u.Path += "/async"
+			}
 		case "messages":
 			u.Path = root + "/messages"
 		case "embeddings":

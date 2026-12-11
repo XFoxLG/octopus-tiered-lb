@@ -3115,7 +3115,13 @@
       "forensics": {
         "transport": {
           "title": "Transport and timing",
+          "catieTasks": "Catie resumable task",
+          "lupiTasks": "Lupi asynchronous image task",
+          "pipiTasks": "Pipi image task recovery",
+          "sub2apiTasks": "Sub2API asynchronous image tasks",
+          "taskTransport": "Asynchronous task",
           "status": "Task status",
+          "unknownStatus": "Unknown ({status})",
           "cursor": "Accepted cursor",
           "polls": "Queries",
           "retries": "Query retries",
@@ -3134,10 +3140,16 @@
           "statuses": {
             "queued": "Queued",
             "running": "Running",
+            "processing": "Processing",
             "completed": "Completed",
             "failed": "Failed",
             "cancelled": "Cancelled",
-            "expired": "Expired"
+            "expired": "Expired",
+            "submission_unknown": "Submission uncertain",
+            "submission_rejected": "Submission rejected",
+            "query_failed": "Task query failed",
+            "timed_out": "Timed out",
+            "invalid_result": "Invalid task result"
           },
           "submissionStates": {
             "not_started": "Not submitted",
@@ -3151,7 +3163,8 @@
             "not_requested": "Not requested",
             "requested": "Requested",
             "confirmed": "Confirmed by service",
-            "unconfirmed": "Not confirmed"
+            "unconfirmed": "Not confirmed",
+            "unsupported": "Not supported by service"
           },
           "phases": {
             "preparation_at": "Network preparation",
@@ -3367,10 +3380,12 @@
       "transportCatieTasks": "Catie resumable task",
       "transportLupiTasks": "Lupi asynchronous image task",
       "transportPipiTasks": "Pipi image task recovery",
+      "transportSub2apiTasks": "Sub2API asynchronous image tasks",
       "imageGeneration": "Image generation",
       "imageEdit": "Image editing",
       "imageTaskHint": "Submit once, then query only the returned task ID. A missing or invalid ID ends the request without resubmitting. Async task responses are non-streaming.",
-      "lupiEditUnsupported": "Lupi task recovery is available for generation only; editing stays on direct HTTP.",
+      "sub2apiTaskHint": "Sub2API has no single-task cancel endpoint. Stopping polling may leave the task running upstream.",
+      "lupiEditUnsupported": "Lupi asynchronous tasks support image generation only.",
       "backgroundReplay": "Allow one same-endpoint background-result replay",
       "backgroundReplayHint": "For opted-in Chat endpoints that return the exact Odyfree queued notice. Replays once with the same endpoint, key, model, and request body; it never switches channels or races.",
       "taskAPIURL": "Task submission URL",

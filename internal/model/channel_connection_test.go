@@ -404,6 +404,48 @@ func TestImageTaskTransportValidationIsProtocolSpecific(t *testing.T) {
 	}
 }
 
+func TestSub2APIImageTaskTransportSupportsGenerationAndEditOnly(t *testing.T) {
+	for _, protocol := range []string{"image_generation", "image_edit"} {
+		endpoint := connectionFixture(protocol)
+		endpoint.Transport = EndpointTransportSub2APIImageTasks
+		config := &ConnectionConfig{
+			Version: ConnectionConfigVersionMedia, Selection: "configured",
+			Endpoints: []ChannelEndpoint{endpoint}, Catalog: ModelCatalog{Format: "manual"},
+		}
+		if err := config.Validate(); err != nil {
+			t.Errorf("%s Sub2API endpoint rejected: %v", protocol, err)
+		}
+		for name, mutate := range map[string]func(*ChannelEndpoint){
+			"full":         func(e *ChannelEndpoint) { e.URLMode = "full" },
+			"raw":          func(e *ChannelEndpoint) { e.ForwardMode = "raw" },
+			"non bearer":   func(e *ChannelEndpoint) { e.Auth = "api_key" },
+			"chat":         func(e *ChannelEndpoint) { e.Protocol = "chat" },
+			"custom tasks": func(e *ChannelEndpoint) { e.TaskAPIURL = "https://example.com/tasks" },
+		} {
+			t.Run(protocol+"/"+name, func(t *testing.T) {
+				invalid := endpoint
+				mutate(&invalid)
+				invalidConfig := *config
+				invalidConfig.Endpoints = []ChannelEndpoint{invalid}
+				if invalidConfig.Validate() == nil {
+					t.Fatal("invalid task endpoint accepted")
+				}
+			})
+		}
+	}
+
+	endpoint := connectionFixture("image_generation")
+	endpoint.Transport = EndpointTransportSub2APIImageTasks
+	endpoint.TaskAPIURL = "https://other.example/tasks"
+	config := &ConnectionConfig{
+		Version: ConnectionConfigVersionMedia, Selection: "configured",
+		Endpoints: []ChannelEndpoint{endpoint}, Catalog: ModelCatalog{Format: "manual"},
+	}
+	if err := config.Validate(); err == nil {
+		t.Fatal("Sub2API image transport accepted a guessed/custom task URL")
+	}
+}
+
 func TestImageCatalogSourceKeepsMediaRouting(t *testing.T) {
 	for _, protocol := range []string{"image_generation", "image_edit"} {
 		t.Run(protocol, func(t *testing.T) {

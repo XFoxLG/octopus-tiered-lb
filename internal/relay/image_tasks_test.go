@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	dbmodel "github.com/lingyuins/octopus/internal/model"
 	"github.com/lingyuins/octopus/internal/utils/xurl"
@@ -52,6 +54,7 @@ func TestImageTaskRecoveryQueriesExactReturnedTaskOnceWithoutResubmission(t *tes
 		dbmodel.Group{},
 		endpoint,
 		"fixture-key",
+		time.Time{},
 		&http.Response{StatusCode: http.StatusAccepted, Body: io.NopCloser(strings.NewReader(`{"task_id":"task-123"}`))},
 		func(snapshot dbmodel.RelayTaskDiagnostics) { snapshots = append(snapshots, snapshot) },
 	)
@@ -106,6 +109,7 @@ func TestPipiTaskRecoveryRequiresExactStructuredTaskIDAndSameKey(t *testing.T) {
 		dbmodel.Group{},
 		endpoint,
 		"pipi-key",
+		time.Time{},
 		&http.Response{StatusCode: http.StatusGatewayTimeout, Body: io.NopCloser(strings.NewReader(`{"detail":{"task_id":"task.42"}}`))},
 		nil,
 	)
@@ -141,6 +145,7 @@ func TestImageTaskSubmissionWithoutTrustedIDStopsWithoutQuery(t *testing.T) {
 		dbmodel.Group{},
 		endpoint,
 		"fixture-key",
+		time.Time{},
 		&http.Response{StatusCode: http.StatusAccepted, Body: io.NopCloser(strings.NewReader(`{"status":"queued"}`))},
 		nil,
 	)
@@ -175,6 +180,175 @@ func TestImageTaskIDExtractionRejectsUnexpectedNestingAndUnsafeCharacters(t *tes
 		if (err != nil) != tc.wantErr || got != tc.want {
 			t.Errorf("%s %s: got %q, err %v", tc.transport, tc.body, got, err)
 		}
+	}
+}
+
+func TestSub2APIImageTaskIDMatchesReturnedFieldsAndEscapesPath(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		body    string
+		want    string
+		wantErr bool
+	}{
+		{name: "matching fields", body: `{"id":"task-%2F Ω","task_id":"task-%2F Ω"}`, want: "task-%2F Ω"},
+		{name: "task id only", body: `{"task_id":"task-1"}`, want: "task-1"},
+		{name: "leading whitespace", body: `{"task_id":" task-1"}`, wantErr: true},
+		{name: "trailing whitespace", body: `{"id":"task-1 "}`, wantErr: true},
+		{name: "missing id", body: `{"status":"processing"}`, wantErr: true},
+		{name: "number", body: `{"id":123,"task_id":123}`, wantErr: true},
+		{name: "mismatch", body: `{"id":"task-1","task_id":"task-2"}`, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := imageTaskIDFromSubmission(dbmodel.EndpointTransportSub2APIImageTasks, []byte(tc.body))
+			if (err != nil) != tc.wantErr || got != tc.want {
+				t.Fatalf("ID=%q err=%v, want ID=%q err=%t", got, err, tc.want, tc.wantErr)
+			}
+		})
+	}
+
+	endpoint := &dbmodel.ChannelEndpoint{
+		Protocol: "image_generation", URL: "https://images.example/proxy%2Ftenant/v1",
+		URLMode: "base", Auth: "bearer", Transport: dbmodel.EndpointTransportSub2APIImageTasks,
+	}
+	got, err := imageTaskPollURL(endpoint, "task-%2F Ω")
+	want := "https://images.example/proxy%2Ftenant/v1/images/tasks/task-%252F%20%CE%A9"
+	if err != nil || got != want {
+		t.Fatalf("poll URL=%q err=%v, want=%q", got, err, want)
+	}
+}
+
+func TestSub2APITaskRequiresMatchingIDValidStatusAndImageResult(t *testing.T) {
+	const taskID = "task-123"
+	for _, tc := range []struct {
+		name    string
+		body    string
+		wantErr bool
+	}{
+		{name: "processing", body: `{"id":"task-123","task_id":"task-123","status":"processing"}`},
+		{name: "completed URL", body: `{"id":"task-123","task_id":"task-123","status":"completed","result":{"data":[{"url":"https://img.example/result.png"}]} }`},
+		{name: "completed base64", body: `{"id":"task-123","task_id":"task-123","status":"completed","result":{"data":[{"b64_json":"aGVsbG8="}]}}`},
+		{name: "failed", body: `{"id":"task-123","task_id":"task-123","status":"failed","http_status":422,"error":{"type":"invalid_request_error","message":"Rejected"}}`},
+		{name: "failed string error", body: `{"id":"task-123","task_id":"task-123","status":"failed","http_status":422,"error":"Rejected"}`},
+		{name: "wrong id", body: `{"id":"task-other","task_id":"task-other","status":"processing"}`, wantErr: true},
+		{name: "id only", body: `{"id":"task-123","status":"processing"}`},
+		{name: "invalid status", body: `{"id":"task-123","task_id":"task-123","status":"queued"}`, wantErr: true},
+		{name: "invalid result", body: `{"id":"task-123","task_id":"task-123","status":"completed","result":{"data":[{"url":"javascript:alert(1)"}]}}`, wantErr: true},
+		{name: "failed error missing", body: `{"id":"task-123","task_id":"task-123","status":"failed","http_status":500}`, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := parseImageTaskPollResult(dbmodel.EndpointTransportSub2APIImageTasks, taskID, []byte(tc.body))
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("result=%+v err=%v wantErr=%t", result, err, tc.wantErr)
+			}
+		})
+	}
+
+}
+
+func TestSub2APIInitialPollHonorsRetryAfterAndTimeoutIsBounded(t *testing.T) {
+	allowPrivateTestTarget(t)
+	var polls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		polls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"task-123","task_id":"task-123","status":"processing"}`)
+	}))
+	defer server.Close()
+	endpoint := &dbmodel.ChannelEndpoint{
+		Protocol: "image_generation", URL: server.URL + "/v1", URLMode: "base",
+		Auth: "bearer", Transport: dbmodel.EndpointTransportSub2APIImageTasks,
+	}
+	headers := http.Header{"Retry-After": []string{"2"}}
+	clientCtx, cancelClient := context.WithCancel(context.Background())
+	defer cancelClient()
+	operationCtx, cancelOperation := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancelOperation()
+	snapshots := make([]dbmodel.RelayTaskDiagnostics, 0, 2)
+	_, err := recoverImageTaskResponse(
+		operationCtx, clientCtx, server.Client(), &dbmodel.Channel{}, dbmodel.Group{}, endpoint,
+		"fixture-key", time.Now(), &http.Response{
+			StatusCode: http.StatusAccepted, Header: headers,
+			Body: io.NopCloser(strings.NewReader(`{"id":"task-123","task_id":"task-123","status":"processing"}`)),
+		}, func(snapshot dbmodel.RelayTaskDiagnostics) { snapshots = append(snapshots, snapshot) },
+	)
+	var taskErr *mediaTaskNoRetryError
+	if !errors.As(err, &taskErr) || taskErr.Code != "image_task_recovery_timeout" {
+		t.Fatalf("error=%v, want bounded timeout", err)
+	}
+	if polls.Load() != 0 {
+		t.Fatalf("first poll ignored Retry-After: polls=%d", polls.Load())
+	}
+	if len(snapshots) < 2 || snapshots[0].CancelState != "unsupported" || snapshots[0].RetryAfterMS != 2000 {
+		t.Fatalf("task snapshots=%+v", snapshots)
+	}
+}
+
+func TestSub2APIPollRetriesTruncatedTemporaryResponse(t *testing.T) {
+	allowPrivateTestTarget(t)
+	var polls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if polls.Add(1) == 1 {
+			w.Header().Set("Content-Length", "128")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"temporary":"truncated"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"task-1","status":"completed","http_status":200,"result":{"data":[{"b64_json":"aGVsbG8="}]}}`)
+	}))
+	defer server.Close()
+	endpoint := &dbmodel.ChannelEndpoint{Protocol: "image_generation", URL: server.URL, URLMode: "base", Auth: "bearer", Transport: dbmodel.EndpointTransportSub2APIImageTasks}
+	result, err := fetchImageTask(context.Background(), server.Client(), &dbmodel.Channel{}, dbmodel.Group{}, endpoint, "fixture-key", "task-1")
+	if err != nil || polls.Load() != 2 || result.QueryRetryCount != 1 || result.Status != "completed" {
+		t.Fatalf("result=%+v error=%v GET=%d", result, err, polls.Load())
+	}
+}
+
+func TestSub2APIFailedTaskPreservesResponseAndKeepsDiagnosticsSafe(t *testing.T) {
+	allowPrivateTestTarget(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"task-123","task_id":"task-123","status":"failed","http_status":422,"error":{"type":"invalid_request_error","message":"private prompt details"}}`)
+	}))
+	defer server.Close()
+	endpoint := &dbmodel.ChannelEndpoint{
+		Protocol: "image_edit", URL: server.URL + "/proxy/v1", URLMode: "base",
+		Auth: "bearer", Transport: dbmodel.EndpointTransportSub2APIImageTasks,
+	}
+	var snapshots []dbmodel.RelayTaskDiagnostics
+	_, err := recoverImageTaskResponse(
+		context.Background(), context.Background(), server.Client(), &dbmodel.Channel{}, dbmodel.Group{},
+		endpoint, "fixture-key", time.Now(), &http.Response{
+			StatusCode: http.StatusAccepted, Header: make(http.Header),
+			Body: io.NopCloser(strings.NewReader(`{"id":"task-123","task_id":"task-123","status":"processing"}`)),
+		}, func(snapshot dbmodel.RelayTaskDiagnostics) { snapshots = append(snapshots, snapshot) },
+	)
+	var taskErr *mediaTaskNoRetryError
+	if !errors.As(err, &taskErr) || taskErr.StatusCode != 422 {
+		t.Fatalf("error=%v, want HTTP 422", err)
+	}
+	if strings.Contains(taskErr.Error(), "private prompt details") {
+		t.Fatalf("diagnostic error exposed upstream prompt details: %v", taskErr)
+	}
+	encoded, _ := json.Marshal(snapshots)
+	if strings.Contains(string(encoded), "private prompt details") || strings.Contains(string(encoded), "fixture-key") {
+		t.Fatal("task diagnostics contain response content or credentials")
+	}
+	if len(snapshots) == 0 || snapshots[len(snapshots)-1].Status != "failed" || snapshots[len(snapshots)-1].HTTPStatus != 422 {
+		t.Fatalf("failed task diagnostics=%s", encoded)
+	}
+	var errorEnvelope struct {
+		Status     string `json:"status"`
+		HTTPStatus int    `json:"http_status"`
+		Error      struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(taskErr.ResponseBody, &errorEnvelope); err != nil ||
+		errorEnvelope.Status != "failed" || errorEnvelope.HTTPStatus != 422 ||
+		errorEnvelope.Error.Type != "invalid_request_error" || errorEnvelope.Error.Message != "private prompt details" {
+		t.Fatalf("failed task envelope=%s err=%v", taskErr.ResponseBody, err)
 	}
 }
 

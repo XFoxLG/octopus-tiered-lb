@@ -114,7 +114,7 @@ export type CustomHeader = {
 export type EndpointProtocol = 'chat' | 'responses' | 'messages' | 'gemini' | 'embeddings' | 'cloudflare' | 'volcengine' | 'codex';
 /** Connection-only protocol: rerank uses an exact endpoint and is not part of LLM probe protocol naming. */
 export type ChannelEndpointProtocol = EndpointProtocol | 'rerank' | 'image_generation' | 'image_edit';
-export type ChannelEndpointTransport = 'direct' | 'catie_tasks' | 'lupi_image_tasks' | 'pipi_image_tasks';
+export type ChannelEndpointTransport = 'direct' | 'catie_tasks' | 'lupi_image_tasks' | 'pipi_image_tasks' | 'sub2api_image_tasks';
 export type ChannelEndpoint = {
     id: string;
     protocol: ChannelEndpointProtocol;
