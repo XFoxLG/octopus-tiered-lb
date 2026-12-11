@@ -123,14 +123,17 @@ func recoverImageTaskResponse(
 			body, readErr := readImageTaskBody(submission.Body, maxErrorBodyBytes)
 			_ = submission.Body.Close()
 			if readErr != nil {
-				notifyUnknownImageTask(onSnapshot, transport, submissionStartedAt, submission, submission.StatusCode)
+				notifyUnknownImageTask(onSnapshot, clientCtx, transport, submissionStartedAt, submission, submission.StatusCode)
+				if clientCtx.Err() != nil {
+					return nil, errClientDisconnected
+				}
 				return nil, &mediaTaskNoRetryError{
 					Code: "image_task_submission_unknown", StatusCode: http.StatusBadGateway,
 					Detail: "Sub2API submission response could not be confirmed; refusing to submit again",
 				}
 			}
 			if submission.StatusCode < http.StatusBadRequest || submission.StatusCode >= http.StatusInternalServerError {
-				notifyUnknownImageTask(onSnapshot, transport, submissionStartedAt, submission, submission.StatusCode)
+				notifyUnknownImageTask(onSnapshot, clientCtx, transport, submissionStartedAt, submission, submission.StatusCode)
 				return nil, &mediaTaskNoRetryError{
 					Code: "image_task_submission_unknown", StatusCode: http.StatusBadGateway,
 					Detail: "Sub2API submission response did not confirm rejection or task identity; refusing to submit again",
@@ -163,7 +166,10 @@ func recoverImageTaskResponse(
 	_ = submission.Body.Close()
 	if readErr != nil {
 		if transport == dbmodel.EndpointTransportSub2APIImageTasks {
-			notifyUnknownImageTask(onSnapshot, transport, submissionStartedAt, submission, 0)
+			notifyUnknownImageTask(onSnapshot, clientCtx, transport, submissionStartedAt, submission, 0)
+			if clientCtx.Err() != nil {
+				return nil, errClientDisconnected
+			}
 		}
 		return nil, &mediaTaskNoRetryError{
 			Code:       "image_task_submission_unknown",
@@ -175,7 +181,7 @@ func recoverImageTaskResponse(
 	taskID, parseErr := imageTaskIDFromSubmission(transport, body)
 	if parseErr != nil {
 		if transport == dbmodel.EndpointTransportSub2APIImageTasks {
-			notifyUnknownImageTask(onSnapshot, transport, submissionStartedAt, submission, 0)
+			notifyUnknownImageTask(onSnapshot, clientCtx, transport, submissionStartedAt, submission, 0)
 		}
 		code := "image_task_submission_unknown"
 		detail := "upstream may have accepted the image task but returned no usable task ID; refusing to submit again"
@@ -193,7 +199,7 @@ func recoverImageTaskResponse(
 		if err := json.Unmarshal(body, &accepted); err != nil ||
 			accepted.Status != "processing" ||
 			imageTaskTaskIDMismatch(accepted.ID, accepted.TaskID, taskID) {
-			notifyUnknownImageTask(onSnapshot, transport, submissionStartedAt, submission, 0)
+			notifyUnknownImageTask(onSnapshot, clientCtx, transport, submissionStartedAt, submission, 0)
 			return nil, &mediaTaskNoRetryError{
 				Code: "image_task_submission_unknown", StatusCode: http.StatusBadGateway,
 				Detail: "Sub2API accepted an image task with an invalid status; refusing to submit again",
@@ -308,6 +314,21 @@ func recoverImageTaskResponse(
 			if taskCtx.Err() != nil {
 				continue
 			}
+			if transport == dbmodel.EndpointTransportSub2APIImageTasks && response.Status == "completed" {
+				snapshot.Status = "invalid_result"
+				snapshot.Done = true
+				snapshot.TerminalReported = true
+				snapshot.RetryAfterMS = response.RetryAfter.Milliseconds()
+				if response.HTTPStatus != 0 {
+					snapshot.HTTPStatus = response.HTTPStatus
+				}
+				snapshot.LastObservedAt = time.Now().UnixMilli()
+				notifyImageTaskSnapshot(onSnapshot, snapshot)
+				return nil, &mediaTaskNoRetryError{
+					Code: "image_task_invalid_result", StatusCode: http.StatusBadGateway,
+					Detail: "image task completed but returned an invalid result",
+				}
+			}
 			snapshot.Status = "query_failed"
 			snapshot.LastObservedAt = time.Now().UnixMilli()
 			notifyImageTaskSnapshot(onSnapshot, snapshot)
@@ -344,6 +365,8 @@ func recoverImageTaskResponse(
 				continue
 			}
 		case "completed", "complete", "succeeded", "success", "done":
+			snapshot.Done = true
+			snapshot.TerminalReported = true
 			var result []byte
 			var err error
 			if transport == dbmodel.EndpointTransportSub2APIImageTasks {
@@ -361,8 +384,6 @@ func recoverImageTaskResponse(
 					Detail:     "image task completed but returned an invalid result",
 				}
 			}
-			snapshot.Done = true
-			snapshot.TerminalReported = true
 			snapshot.LastObservedAt = time.Now().UnixMilli()
 			notifyImageTaskSnapshot(onSnapshot, snapshot)
 			statusCode := http.StatusOK
@@ -418,6 +439,7 @@ func recoverImageTaskResponse(
 
 func notifyUnknownImageTask(
 	callback func(dbmodel.RelayTaskDiagnostics),
+	clientCtx context.Context,
 	transport string,
 	startedAt time.Time,
 	submission *http.Response,
@@ -436,6 +458,10 @@ func notifyUnknownImageTask(
 		if status == 0 {
 			snapshot.HTTPStatus = submission.StatusCode
 		}
+	}
+	if clientErr := clientCtx.Err(); clientErr != nil {
+		snapshot.CancelledAt = snapshot.LastObservedAt
+		snapshot.TimedOut = errors.Is(clientErr, context.DeadlineExceeded)
 	}
 	notifyImageTaskSnapshot(callback, snapshot)
 }
@@ -806,7 +832,7 @@ func parseImageTaskPollResult(transport, taskID string, body []byte) (imageTaskP
 		}
 		if direct.Status == "completed" {
 			if _, err := sub2APICompletedImageResult(result.Result); err != nil {
-				return imageTaskPollResult{}, errors.New("Sub2API completed task returned an invalid image result")
+				return result, errors.New("Sub2API completed task returned an invalid image result")
 			}
 		}
 		return result, nil

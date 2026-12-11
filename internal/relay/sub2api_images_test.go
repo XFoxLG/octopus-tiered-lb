@@ -16,11 +16,13 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/lingyuins/octopus/internal/client"
 	"github.com/lingyuins/octopus/internal/db"
 	dbmodel "github.com/lingyuins/octopus/internal/model"
 	"github.com/lingyuins/octopus/internal/op"
 	"github.com/lingyuins/octopus/internal/op/channel"
 	"github.com/lingyuins/octopus/internal/op/group"
+	"github.com/lingyuins/octopus/internal/op/stats"
 	"github.com/lingyuins/octopus/internal/transformer/outbound"
 )
 
@@ -296,6 +298,87 @@ func TestSub2APICancelStopsWaitingWithoutUpstreamCancelRequest(t *testing.T) {
 	}
 }
 
+func TestSub2APICancelDuringSubmissionBodyReadPreservesUnknownTask(t *testing.T) {
+	for _, status := range []int{http.StatusAccepted, http.StatusUnprocessableEntity} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			clientCtx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			reader, writer := io.Pipe()
+			defer reader.Close()
+			defer writer.Close()
+			bodyDone := make(chan struct{})
+			go func() {
+				defer close(bodyDone)
+				_, _ = io.WriteString(writer, `{"id":`)
+				cancel()
+				_ = writer.CloseWithError(context.Canceled)
+			}()
+			endpoint := &dbmodel.ChannelEndpoint{
+				Protocol: "image_generation", Transport: dbmodel.EndpointTransportSub2APIImageTasks,
+			}
+			var latest dbmodel.RelayTaskDiagnostics
+			response, err := recoverImageTaskResponse(
+				context.Background(), clientCtx, nil, nil, dbmodel.Group{}, endpoint,
+				"fixture-key", time.Now(), &http.Response{
+					StatusCode: status, Header: make(http.Header), Body: reader,
+				}, func(snapshot dbmodel.RelayTaskDiagnostics) { latest = snapshot },
+			)
+			<-bodyDone
+			if response != nil || !errors.Is(err, errClientDisconnected) || responseStatusForTaskError(err) != 0 {
+				t.Fatalf("response=%v error=%v", response, err)
+			}
+			if latest.SubmissionState != "unknown" || latest.Status != "submission_unknown" ||
+				latest.HTTPStatus != status || latest.CancelledAt == 0 || latest.CancelState != "unsupported" ||
+				latest.Done || latest.TerminalReported || latest.PollCount != 0 || latest.TaskID != "" {
+				t.Fatalf("canceled submission diagnostics=%+v", latest)
+			}
+		})
+	}
+}
+
+func TestSub2APICompletedInvalidResultPreservesTerminalDiagnostics(t *testing.T) {
+	allowPrivateTestTarget(t)
+	for _, result := range []string{
+		`{"data":[]}`,
+		`{"data":[{"url":"javascript:alert(1)"}]}`,
+		`{"data":[{"b64_json":"invalid-base64"}]}`,
+	} {
+		t.Run(result, func(t *testing.T) {
+			var polls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/v1/images/tasks/task-1" {
+					t.Errorf("unexpected task request: %s %s", r.Method, r.URL.Path)
+				}
+				polls.Add(1)
+				_, _ = io.WriteString(w, `{"id":"task-1","status":"completed","http_status":200,"result":`+result+`}`)
+			}))
+			defer server.Close()
+			endpoint := &dbmodel.ChannelEndpoint{
+				Protocol: "image_generation", URL: server.URL, URLMode: "base", Auth: "bearer",
+				Transport: dbmodel.EndpointTransportSub2APIImageTasks,
+			}
+			var latest dbmodel.RelayTaskDiagnostics
+			response, err := recoverImageTaskResponse(
+				context.Background(), context.Background(), server.Client(), &dbmodel.Channel{}, dbmodel.Group{},
+				endpoint, "fixture-key", time.Now(), &http.Response{
+					StatusCode: http.StatusAccepted, Header: http.Header{"Retry-After": []string{"0"}},
+					Body: io.NopCloser(strings.NewReader(`{"id":"task-1","status":"processing"}`)),
+				}, func(snapshot dbmodel.RelayTaskDiagnostics) { latest = snapshot },
+			)
+			var taskErr *mediaTaskNoRetryError
+			if response != nil || !errors.As(err, &taskErr) || taskErr.Code != "image_task_invalid_result" ||
+				taskErr.StatusCode != http.StatusBadGateway || polls.Load() != 1 {
+				t.Fatalf("response=%v error=%v GET=%d", response, err, polls.Load())
+			}
+			if latest.Status != "invalid_result" || !latest.Done || !latest.TerminalReported ||
+				latest.TaskID != "task-1" || latest.HTTPStatus != http.StatusOK || latest.PollCount != 1 ||
+				latest.QueryRetryCount != 0 || latest.CancelState != "unsupported" {
+				t.Fatalf("invalid result diagnostics=%+v", latest)
+			}
+		})
+	}
+}
+
 func TestSub2APIRecoveryThirtyMinuteMaximumStartsBeforeSubmission(t *testing.T) {
 	allowPrivateTestTarget(t)
 	var requests atomic.Int32
@@ -390,13 +473,17 @@ func TestSub2APIMediaHandlerNeverRetriesUncertainOrFailedTask(t *testing.T) {
 		t.Fatal(err)
 	}
 	allowPrivateTestTarget(t)
-	for _, mode := range []string{"lost", "failed", "completed_created"} {
+	for _, mode := range []string{"lost", "failed", "completed_created", "invalid_result"} {
 		t.Run(mode, func(t *testing.T) {
 			var posts, polls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				if r.Method == http.MethodGet {
 					polls.Add(1)
+					if mode == "invalid_result" {
+						_, _ = io.WriteString(w, `{"id":"task-1","status":"completed","http_status":200,"result":{"data":[]}}`)
+						return
+					}
 					if mode == "completed_created" {
 						_, _ = io.WriteString(w, `{"id":"task-1","status":"completed","http_status":201,"result":{"data":[{"b64_json":"aGVsbG8="}]}}`)
 						return
@@ -466,8 +553,108 @@ func TestSub2APIMediaHandlerNeverRetriesUncertainOrFailedTask(t *testing.T) {
 				if recorder.Code != http.StatusCreated || polls.Load() != 1 || json.Unmarshal(recorder.Body.Bytes(), &response) != nil || len(response.Data) != 1 {
 					t.Fatalf("completed task response=%d %s polls=%d", recorder.Code, recorder.Body.String(), polls.Load())
 				}
+			} else if mode == "invalid_result" {
+				if recorder.Code != http.StatusBadGateway || polls.Load() != 1 || !strings.Contains(recorder.Body.String(), "image_task_invalid_result") {
+					t.Fatalf("invalid result response=%d %s polls=%d", recorder.Code, recorder.Body.String(), polls.Load())
+				}
 			} else if recorder.Code != 502 || polls.Load() != 0 || !strings.Contains(recorder.Body.String(), "image_task_submission_unknown") {
 				t.Fatalf("unknown task response=%d %s polls=%d", recorder.Code, recorder.Body.String(), polls.Load())
+			}
+		})
+	}
+}
+
+func TestSub2APIMediaHandlerCancellationDuringSubmissionBodyRead(t *testing.T) {
+	if runIndependentRequestTestInSubprocess(t) {
+		return
+	}
+	if err := db.InitDB("sqlite", t.TempDir()+"/sub2api-cancel.db", false); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := op.InitCache(); err != nil {
+		t.Fatal(err)
+	}
+	fixtureClient, err := client.GetHTTPClientSystemProxy(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalTransport := fixtureClient.Transport
+	t.Cleanup(func() { fixtureClient.Transport = originalTransport })
+	for _, mode := range []string{"json", "multipart"} {
+		t.Run(mode, func(t *testing.T) {
+			model := "sub2api-cancel-" + mode
+			protocol, endpointType, path := "image_generation", MediaEndpointImageGeneration, "/v1/images/generations"
+			if mode == "multipart" {
+				protocol, endpointType, path = "image_edit", MediaEndpointImageEdit, "/v1/images/edits"
+			}
+			testChannel := dbmodel.Channel{
+				Name: model, Type: outbound.OutboundTypeOpenAIChat, Enabled: true, Model: model,
+				RelayRetryCountOverride: 3,
+				Keys:                    []dbmodel.ChannelKey{{Enabled: true, ChannelKey: "fixture-1"}, {Enabled: true, ChannelKey: "fixture-2"}},
+				ConnectionConfig: &dbmodel.ConnectionConfig{
+					Version: dbmodel.ConnectionConfigVersionMedia, Selection: "configured", Catalog: dbmodel.ModelCatalog{Format: "manual"},
+					Endpoints: []dbmodel.ChannelEndpoint{{
+						ID: "images", Protocol: protocol, URL: "http://192.0.2.1", URLMode: "base", Auth: "bearer",
+						Transport: dbmodel.EndpointTransportSub2APIImageTasks,
+					}},
+				},
+			}
+			if err := channel.Create(&testChannel, context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			testGroup := dbmodel.Group{
+				Name: model, EndpointType: dbmodel.EndpointTypeImageGeneration, Mode: dbmodel.GroupModeFailover,
+				Items: []dbmodel.GroupItem{{ChannelID: testChannel.ID, ModelName: model}},
+			}
+			if err := group.GroupCreate(&testGroup, context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			clientCtx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			reader, writer := io.Pipe()
+			defer reader.Close()
+			defer writer.Close()
+			bodyDone := make(chan struct{})
+			var requests atomic.Int32
+			fixtureClient.Transport = independentRequestTransport(func(request *http.Request) (*http.Response, error) {
+				if requests.Add(1) != 1 || request.Method != http.MethodPost || request.URL.Path != path+"/async" {
+					return nil, errors.New("unexpected image task request")
+				}
+				go func() {
+					defer close(bodyDone)
+					_, _ = io.WriteString(writer, `{"id":`)
+					cancel()
+					_ = writer.CloseWithError(context.Canceled)
+				}()
+				return &http.Response{StatusCode: http.StatusAccepted, Header: make(http.Header), Body: reader, Request: request}, nil
+			})
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			body := bytes.NewBufferString(fmt.Sprintf(`{"model":%q,"prompt":"fixture"}`, model))
+			contentType := "application/json"
+			if mode == "multipart" {
+				body.Reset()
+				form := multipart.NewWriter(body)
+				_ = form.WriteField("model", model)
+				_ = form.WriteField("prompt", "fixture")
+				image, err := form.CreateFormFile("image", "fixture.png")
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, _ = io.WriteString(image, "safe fixture")
+				_ = form.Close()
+				contentType = form.FormDataContentType()
+			}
+			c.Request = httptest.NewRequest(http.MethodPost, path, body).WithContext(clientCtx)
+			c.Request.Header.Set("Content-Type", contentType)
+			MediaHandler(endpointType, c)
+			if requests.Load() != 1 || c.Writer.Written() || recorder.Body.Len() != 0 {
+				t.Fatalf("canceled request wrote a response or retried: requests=%d written=%t body=%s", requests.Load(), c.Writer.Written(), recorder.Body.String())
+			}
+			<-bodyDone
+			if got := stats.ChannelGet(testChannel.ID); got.RequestFailed != 0 || got.RequestSuccess != 0 {
+				t.Fatalf("canceled request changed channel statistics: %+v", got)
 			}
 		})
 	}

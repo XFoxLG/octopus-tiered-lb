@@ -994,7 +994,7 @@ func forwardMediaRequestJSON(
 				if requestTrace != nil {
 					requestTrace.recordExternalTaskSnapshot(attemptNumber, snapshot)
 				}
-			}, connectionEndpoint.EffectiveTransport(), submissionStartedAt, nil, 0)
+			}, c.Request.Context(), connectionEndpoint.EffectiveTransport(), submissionStartedAt, nil, 0)
 			if c.Request.Context().Err() != nil {
 				return 0, errClientDisconnected
 			}
@@ -1150,7 +1150,7 @@ func forwardMediaRequestMultipart(
 				if requestTrace != nil {
 					requestTrace.recordExternalTaskSnapshot(attemptNumber, snapshot)
 				}
-			}, connectionEndpoint.EffectiveTransport(), submissionStartedAt, nil, 0)
+			}, c.Request.Context(), connectionEndpoint.EffectiveTransport(), submissionStartedAt, nil, 0)
 			if c.Request.Context().Err() != nil {
 				return 0, errClientDisconnected
 			}
