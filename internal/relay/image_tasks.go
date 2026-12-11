@@ -365,8 +365,6 @@ func recoverImageTaskResponse(
 				continue
 			}
 		case "completed", "complete", "succeeded", "success", "done":
-			snapshot.Done = true
-			snapshot.TerminalReported = true
 			var result []byte
 			var err error
 			if transport == dbmodel.EndpointTransportSub2APIImageTasks {
@@ -384,6 +382,8 @@ func recoverImageTaskResponse(
 					Detail:     "image task completed but returned an invalid result",
 				}
 			}
+			snapshot.Done = true
+			snapshot.TerminalReported = true
 			snapshot.LastObservedAt = time.Now().UnixMilli()
 			notifyImageTaskSnapshot(onSnapshot, snapshot)
 			statusCode := http.StatusOK
