@@ -3162,6 +3162,8 @@ exhausted:
 			writeCandidatesCooling(req.c, cooling)
 		} else if errors.Is(req.operationCtx.Err(), context.DeadlineExceeded) {
 			writeClientTerminalError(req.c, nil, outbound.OutboundTypeOpenAIChat, http.StatusGatewayTimeout, errors.New("relay operation timed out"))
+		} else if errors.Is(lastErr, errFirstVisibleOutputTimeout) {
+			writeClientTerminalError(req.c, nil, outbound.OutboundTypeOpenAIChat, http.StatusGatewayTimeout, errors.New("first visible output timed out"))
 		} else if modelUnavailableFailures > 0 && onlyModelUnavailableFailures {
 			writeClientTerminalError(req.c, nil, outbound.OutboundTypeOpenAIChat, http.StatusServiceUnavailable, &modelTargetsUnavailableClientError{})
 		} else {
