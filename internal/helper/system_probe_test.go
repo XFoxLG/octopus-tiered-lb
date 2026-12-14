@@ -86,7 +86,7 @@ func TestSystemProbeModelSyncRecordsSuccessFailureAndRedactsSecrets(t *testing.T
 	if len(logs) != 2 {
 		t.Fatalf("system probe logs = %d, want 2: %#v", len(logs), logs)
 	}
-	seen := map[int]bool{}
+	seen := map[int]appmodel.RelayLog{}
 	for _, entry := range logs {
 		if !entry.IsTest || entry.Diagnostics == nil || entry.Diagnostics.Probe == nil {
 			t.Fatalf("missing system probe marker: %#v", entry)
@@ -98,14 +98,31 @@ func TestSystemProbeModelSyncRecordsSuccessFailureAndRedactsSecrets(t *testing.T
 		if probe.KeyID != 101 && probe.KeyID != 202 {
 			t.Fatalf("probe key id = %d", probe.KeyID)
 		}
-		seen[probe.KeyID] = true
+		seen[probe.KeyID] = entry
 		if entry.RequestAPIKeyName == successKey || entry.RequestAPIKeyName == failureKey ||
 			strings.Contains(entry.Error, successKey) || strings.Contains(entry.Error, failureKey) {
 			t.Fatalf("secret leaked in relay log: %#v", entry)
 		}
 	}
-	if !seen[101] || !seen[202] {
+	if _, ok := seen[101]; !ok {
+		t.Fatalf("success key log is missing: %#v", logs)
+	}
+	if _, ok := seen[202]; !ok {
 		t.Fatalf("logs did not preserve both key identities: %#v", logs)
+	}
+	successProbe := seen[101].Diagnostics.Probe
+	if seen[101].GenerationOutcome != appmodel.RelayLogGenerationSuccess ||
+		seen[101].UpstreamOutcome != appmodel.RelayLogUpstreamSuccess ||
+		successProbe.ReadState != "complete" ||
+		!successProbe.TerminalObserved {
+		t.Fatalf("successful JSON model fetch was recorded as incomplete: %#v", seen[101])
+	}
+	failureProbe := seen[202].Diagnostics.Probe
+	if seen[202].GenerationOutcome != appmodel.RelayLogGenerationFailed ||
+		seen[202].UpstreamOutcome != appmodel.RelayLogUpstreamFailed ||
+		failureProbe.ReadState != "complete" ||
+		!failureProbe.TerminalObserved {
+		t.Fatalf("failed JSON model fetch lost its terminal read state: %#v", seen[202])
 	}
 }
 
