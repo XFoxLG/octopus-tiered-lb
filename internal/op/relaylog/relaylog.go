@@ -107,6 +107,16 @@ var relayLogDiscardThroughSequence atomic.Uint64
 
 func GetCacheAndLock() ([]model.RelayLog, *sync.Mutex) { return relayLogCache, &relayLogCacheLock }
 
+// SnapshotCache returns a point-in-time copy of the in-memory relay log cache.
+// Callers that need to inspect the cache while RelayLogAdd may append to it
+// must use this helper instead of reading the slice header before acquiring
+// the lock returned by GetCacheAndLock.
+func SnapshotCache() []model.RelayLog {
+	relayLogCacheLock.Lock()
+	defer relayLogCacheLock.Unlock()
+	return append([]model.RelayLog(nil), relayLogCache...)
+}
+
 var relayLogFlushLock sync.Mutex
 
 var flushCh = make(chan struct{}, 1)
