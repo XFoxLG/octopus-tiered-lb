@@ -18,10 +18,7 @@ import (
 
 func systemProbeLogs(t *testing.T) []appmodel.RelayLog {
 	t.Helper()
-	logs, lock := relaylog.GetCacheAndLock()
-	lock.Lock()
-	defer lock.Unlock()
-	return append([]appmodel.RelayLog(nil), logs...)
+	return relaylog.SnapshotCache()
 }
 
 func waitForSystemProbeLogs(t *testing.T, want int) []appmodel.RelayLog {
