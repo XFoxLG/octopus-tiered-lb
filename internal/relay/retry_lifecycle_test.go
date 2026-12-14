@@ -251,6 +251,48 @@ func TestHandlerUncommittedStreamFailureReturnsJSON(testContext *testing.T) {
 	}
 }
 
+func TestHandlerFirstVisibleTimeoutReturnsGatewayTimeoutWithoutRetry(testContext *testing.T) {
+	if runIndependentRequestTestInSubprocess(testContext) {
+		return
+	}
+
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	upstreamCalls := 0
+	fixtureID := prepareIndependentRequestFixture(testContext, func(request *http.Request) (*http.Response, error) {
+		upstreamCalls++
+		response := newIndependentFixtureResponse(request, http.StatusOK, "")
+		response.Header.Set("Content-Type", "text/event-stream")
+		response.Body = reader
+		return response, nil
+	})
+	fixtureGroup, err := group.GroupGet(fixtureID, context.Background())
+	if err != nil {
+		testContext.Fatal(err)
+	}
+	fixtureGroup.FirstTokenTimeOut = 1
+	fixtureGroup.RelayRouteRetries = 3
+	group.GetCache().Set(fixtureID, *fixtureGroup)
+	group.RebuildIndexes()
+	if err := setting.SetString(appmodel.SettingKeyRelayMaxTotalAttempts, "4"); err != nil {
+		testContext.Fatal(err)
+	}
+
+	recorder := serveIndependentFixtureRequest(`{"model":"creative-fixture","messages":[{"role":"user","content":"Continue the story"}],"stream":true}`)
+	if recorder.Code != http.StatusGatewayTimeout || upstreamCalls != 1 {
+		testContext.Fatalf("first-visible timeout must return one 504 without retry: status=%d calls=%d body=%s",
+			recorder.Code, upstreamCalls, recorder.Body.String())
+	}
+	if !strings.HasPrefix(recorder.Header().Get("Content-Type"), "application/json") {
+		testContext.Errorf("uncommitted first-visible timeout retained SSE content type: %v", recorder.Header())
+	}
+	var payload map[string]any
+	if err := jsonAPI.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
+		testContext.Fatalf("expected one JSON timeout error: %v; body=%s", err, recorder.Body.String())
+	}
+}
+
 func TestHandlerRateLimitHoldStopsAtBudgetOrOperationDeadline(testContext *testing.T) {
 	if runIndependentRequestTestInSubprocess(testContext) {
 		return

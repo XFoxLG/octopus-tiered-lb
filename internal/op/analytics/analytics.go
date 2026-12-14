@@ -930,8 +930,7 @@ func loadAnalyticsSummary(ctx context.Context, r model.AnalyticsRange) (*analyti
 		}
 	}
 
-	cache, lock := relaylog.GetCacheAndLock()
-	lock.Lock()
+	cache := relaylog.SnapshotCache()
 	for _, logItem := range cache {
 		if startUnix != nil && logItem.Time < *startUnix {
 			continue
@@ -944,7 +943,6 @@ func loadAnalyticsSummary(ctx context.Context, r model.AnalyticsRange) (*analyti
 			row.FallbackCount++
 		}
 	}
-	lock.Unlock()
 
 	return row, nil
 }
@@ -1017,8 +1015,7 @@ func loadAnalyticsActiveCounts(ctx context.Context, r model.AnalyticsRange) (int
 	}
 
 	// 内存缓存（最近未落库的日志）无条件合并
-	cache, lock := relaylog.GetCacheAndLock()
-	lock.Lock()
+	cache := relaylog.SnapshotCache()
 	for _, logItem := range cache {
 		if startUnix != nil && logItem.Time < *startUnix {
 			continue
@@ -1038,7 +1035,6 @@ func loadAnalyticsActiveCounts(ctx context.Context, r model.AnalyticsRange) (int
 			modelSet[modelName] = struct{}{}
 		}
 	}
-	lock.Unlock()
 
 	return len(channelSet), len(modelSet), len(apiKeySet), nil
 }
@@ -1425,9 +1421,7 @@ func loadAnalyticsProviderRowsFromRelayLogs(ctx context.Context, r model.Analyti
 			rows[row.ChannelID] = &rowCopy
 		}
 	}
-	cache, lock := relaylog.GetCacheAndLock()
-	lock.Lock()
-	defer lock.Unlock()
+	cache := relaylog.SnapshotCache()
 	for _, logItem := range cache {
 		if startUnix != nil && logItem.Time < *startUnix {
 			continue
@@ -1486,9 +1480,7 @@ func loadAnalyticsModelRowsFromRelayLogs(ctx context.Context, r model.AnalyticsR
 			rows[modelName] = &rowCopy
 		}
 	}
-	cache, lock := relaylog.GetCacheAndLock()
-	lock.Lock()
-	defer lock.Unlock()
+	cache := relaylog.SnapshotCache()
 	for _, logItem := range cache {
 		if startUnix != nil && logItem.Time < *startUnix {
 			continue
@@ -1546,9 +1538,7 @@ func loadAnalyticsAPIKeyRowsFromRelayLogs(ctx context.Context, r model.Analytics
 			rows[makeAnalyticsAPIKeyAggregateKey(row.APIKeyID, rowCopy.Name)] = &rowCopy
 		}
 	}
-	cache, lock := relaylog.GetCacheAndLock()
-	lock.Lock()
-	defer lock.Unlock()
+	cache := relaylog.SnapshotCache()
 	for _, logItem := range cache {
 		if startUnix != nil && logItem.Time < *startUnix {
 			continue
@@ -1613,9 +1603,7 @@ func loadAnalyticsChannelModelRowsFromRelayLogs(ctx context.Context, r model.Ana
 		}
 	}
 	// 内存缓存仍可走完整 merge（含 attempts），体量有界（relayLogMaxSize）。
-	cache, lock := relaylog.GetCacheAndLock()
-	lock.Lock()
-	defer lock.Unlock()
+	cache := relaylog.SnapshotCache()
 	for _, logItem := range cache {
 		if startUnix != nil && logItem.Time < *startUnix {
 			continue
@@ -1936,8 +1924,7 @@ func loadAnalyticsFailureRows(ctx context.Context, since time.Time) (map[string]
 	}
 
 	// 内存缓存中尚未落库的失败尝试同样按尝试维度聚合。
-	cache, lock := relaylog.GetCacheAndLock()
-	lock.Lock()
+	cache := relaylog.SnapshotCache()
 	for _, logItem := range cache {
 		if logItem.Time < startUnix {
 			continue
@@ -1984,7 +1971,6 @@ func loadAnalyticsFailureRows(ctx context.Context, since time.Time) (map[string]
 			}
 		}
 	}
-	lock.Unlock()
 
 	return rows, nil
 }
@@ -2137,8 +2123,7 @@ func loadLatencyDistribution(ctx context.Context, r model.AnalyticsRange) (*mode
 	}
 
 	// 合并内存缓存（尚未落库的日志，≤200 条，逐条处理无内存压力）。
-	cache, lock := relaylog.GetCacheAndLock()
-	lock.Lock()
+	cache := relaylog.SnapshotCache()
 	for _, logItem := range cache {
 		if startUnix != nil && logItem.Time < *startUnix {
 			continue
@@ -2179,7 +2164,6 @@ func loadLatencyDistribution(ctx context.Context, r model.AnalyticsRange) (*mode
 			}
 		}
 	}
-	lock.Unlock()
 
 	result.TotalRequests = totalCount
 	if totalCount > 0 {
