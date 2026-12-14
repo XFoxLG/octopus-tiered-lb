@@ -144,7 +144,7 @@ func fetchOpenAIModels(client *http.Client, ctx context.Context, request model.C
 
 	var result model.OpenAIModelList
 
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := decodeAndDrainJSONBody(resp.Body, &result); err != nil {
 		return nil, err
 	}
 
@@ -191,7 +191,7 @@ func fetchGeminiModels(client *http.Client, ctx context.Context, request model.C
 
 			var result model.GeminiModelList
 
-			if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+			if err := decodeAndDrainJSONBody(resp.Body, &result); err != nil {
 				return err
 			}
 
@@ -260,7 +260,7 @@ func fetchAnthropicModels(client *http.Client, ctx context.Context, request mode
 
 			var result model.AnthropicModelList
 
-			if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+			if err := decodeAndDrainJSONBody(resp.Body, &result); err != nil {
 				return err
 			}
 
@@ -287,6 +287,15 @@ func fetchAnthropicModels(client *http.Client, ctx context.Context, request mode
 		return fetchOpenAIModels(client, ctx, request)
 	}
 	return allModels, nil
+}
+
+func decodeAndDrainJSONBody(body io.ReadCloser, target any) error {
+	decoder := json.NewDecoder(body)
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	_, err := io.Copy(io.Discard, io.MultiReader(decoder.Buffered(), body))
+	return err
 }
 
 // KeyModelResult 单个 key 拉取模型的结果
