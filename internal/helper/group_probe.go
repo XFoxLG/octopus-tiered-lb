@@ -908,6 +908,7 @@ func sendGroupProbeRequestObserved(ctx context.Context, outAdapter transmodel.Ou
 	if err != nil {
 		return 0, "", nil, err
 	}
+	httpClient = instrumentSystemProbeClient(httpClient, *channel, systemProbeSource(ctx))
 
 	probeRequest, err := buildGroupProbeRequest(endpointType, modelName)
 	if err != nil {

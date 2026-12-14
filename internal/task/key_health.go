@@ -99,7 +99,8 @@ func CheckKeyHealth() {
 			continue
 		}
 
-		summary, testErr := helper.TestChannel(ctx, *ch)
+		probeCtx := helper.WithSystemProbeSource(ctx, helper.SystemProbeSourceKeyHealth)
+		summary, testErr := helper.TestChannel(probeCtx, *ch)
 		now := time.Now()
 
 		if testErr != nil {

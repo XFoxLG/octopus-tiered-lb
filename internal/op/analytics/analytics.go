@@ -22,6 +22,33 @@ import (
 
 const analyticsRouteHealthFailureWindow = 24 * time.Hour
 
+var analyticsSystemProbeEndpointTypes = []string{
+	"system_probe_model_sync",
+	"system_probe_key_health_check",
+}
+
+func isSystemProbeRelayLog(log *model.RelayLog) bool {
+	if log == nil || !log.IsTest || log.RequestAPIKeyID != 0 {
+		return false
+	}
+	endpointType := strings.ToLower(strings.TrimSpace(log.EndpointType))
+	return endpointType == analyticsSystemProbeEndpointTypes[0] ||
+		endpointType == analyticsSystemProbeEndpointTypes[1]
+}
+
+func excludeSystemProbeRelayLogs(query *gorm.DB, tableAlias string) *gorm.DB {
+	prefix := ""
+	if tableAlias != "" {
+		prefix = tableAlias + "."
+	}
+	return query.Where(
+		"NOT (COALESCE("+prefix+"is_test, FALSE) = ? AND COALESCE("+prefix+"request_api_key_id, 0) = ? AND COALESCE("+prefix+"endpoint_type, '') IN ?)",
+		true,
+		0,
+		analyticsSystemProbeEndpointTypes,
+	)
+}
+
 type analyticsSummaryRow struct {
 	model.NonChatMetrics
 	InputTokens    int64   `gorm:"column:input_tokens"`
@@ -894,6 +921,7 @@ func loadAnalyticsSummary(ctx context.Context, r model.AnalyticsRange) (*analyti
 				COUNT(*) AS request_count,
 				COALESCE(SUM(CASE WHEN total_attempts > 1 THEN 1 ELSE 0 END), 0) AS fallback_count
 			`)
+		query = excludeSystemProbeRelayLogs(query, "")
 		if startUnix != nil {
 			query = query.Where("time >= ?", *startUnix)
 		}
@@ -906,6 +934,9 @@ func loadAnalyticsSummary(ctx context.Context, r model.AnalyticsRange) (*analyti
 	lock.Lock()
 	for _, logItem := range cache {
 		if startUnix != nil && logItem.Time < *startUnix {
+			continue
+		}
+		if isSystemProbeRelayLog(&logItem) {
 			continue
 		}
 		row.RequestCount++
@@ -939,6 +970,7 @@ func loadAnalyticsActiveCounts(ctx context.Context, r model.AnalyticsRange) (int
 		var chIDs []int
 		chQ := relayLogReadConn().WithContext(ctx).Model(&model.RelayLog{}).
 			Distinct("channel_id")
+		chQ = excludeSystemProbeRelayLogs(chQ, "")
 		if startUnix != nil {
 			chQ = chQ.Where("time >= ?", *startUnix)
 		}
@@ -953,6 +985,7 @@ func loadAnalyticsActiveCounts(ctx context.Context, r model.AnalyticsRange) (int
 		var modelNames []string
 		mQ := relayLogReadConn().WithContext(ctx).Model(&model.RelayLog{}).
 			Distinct("COALESCE(NULLIF(actual_model_name, ''), request_model_name)")
+		mQ = excludeSystemProbeRelayLogs(mQ, "")
 		if startUnix != nil {
 			mQ = mQ.Where("time >= ?", *startUnix)
 		}
@@ -971,6 +1004,7 @@ func loadAnalyticsActiveCounts(ctx context.Context, r model.AnalyticsRange) (int
 		kQ := relayLogReadConn().WithContext(ctx).Model(&model.RelayLog{}).
 			Distinct("request_api_key_id").
 			Where("request_api_key_id > 0")
+		kQ = excludeSystemProbeRelayLogs(kQ, "")
 		if startUnix != nil {
 			kQ = kQ.Where("time >= ?", *startUnix)
 		}
@@ -987,6 +1021,9 @@ func loadAnalyticsActiveCounts(ctx context.Context, r model.AnalyticsRange) (int
 	lock.Lock()
 	for _, logItem := range cache {
 		if startUnix != nil && logItem.Time < *startUnix {
+			continue
+		}
+		if isSystemProbeRelayLog(&logItem) {
 			continue
 		}
 		channelSet[logItem.ChannelId] = struct{}{}
@@ -1126,6 +1163,9 @@ func loadAnalyticsChannelModelRows(ctx context.Context, r model.AnalyticsRange, 
 }
 
 func mergeRelayLogIntoChannelModelRows(rows map[string]*analyticsChannelModelAggregateRow, log *model.RelayLog, inScope func(int, string) bool) {
+	if isSystemProbeRelayLog(log) {
+		return
+	}
 	success := log.Error == ""
 	if len(log.Attempts) > 0 {
 		nonChat := !log.NonChatMetrics.IsZero()
@@ -1373,6 +1413,7 @@ func loadAnalyticsProviderRowsFromRelayLogs(ctx context.Context, r model.Analyti
 		query := relayLogReadConn().WithContext(ctx).Model(&model.RelayLog{}).
 			Select(`channel_id, channel_name, COALESCE(SUM(input_tokens), 0) AS input_tokens, COALESCE(SUM(output_tokens), 0) AS output_tokens, ` + analyticsNonChatSelect("") + `, COALESCE(SUM(cost), 0) AS total_cost, COALESCE(SUM(CASE WHEN error = '' THEN 1 ELSE 0 END), 0) AS request_success, COALESCE(SUM(CASE WHEN error <> '' THEN 1 ELSE 0 END), 0) AS request_failed`).
 			Group("channel_id, channel_name")
+		query = excludeSystemProbeRelayLogs(query, "")
 		if startUnix != nil {
 			query = query.Where("time >= ?", *startUnix)
 		}
@@ -1389,6 +1430,9 @@ func loadAnalyticsProviderRowsFromRelayLogs(ctx context.Context, r model.Analyti
 	defer lock.Unlock()
 	for _, logItem := range cache {
 		if startUnix != nil && logItem.Time < *startUnix {
+			continue
+		}
+		if isSystemProbeRelayLog(&logItem) {
 			continue
 		}
 		row, ok := rows[logItem.ChannelId]
@@ -1425,6 +1469,7 @@ func loadAnalyticsModelRowsFromRelayLogs(ctx context.Context, r model.AnalyticsR
 		query := relayLogReadConn().WithContext(ctx).Model(&model.RelayLog{}).
 			Select(modelExpr + ` AS model_name, COALESCE(SUM(input_tokens), 0) AS input_tokens, COALESCE(SUM(output_tokens), 0) AS output_tokens, ` + analyticsNonChatSelect("") + `, COALESCE(SUM(cost), 0) AS total_cost, COALESCE(SUM(CASE WHEN error = '' THEN 1 ELSE 0 END), 0) AS request_success, COALESCE(SUM(CASE WHEN error <> '' THEN 1 ELSE 0 END), 0) AS request_failed`).
 			Group(modelExpr)
+		query = excludeSystemProbeRelayLogs(query, "")
 		if startUnix != nil {
 			query = query.Where("time >= ?", *startUnix)
 		}
@@ -1446,6 +1491,9 @@ func loadAnalyticsModelRowsFromRelayLogs(ctx context.Context, r model.AnalyticsR
 	defer lock.Unlock()
 	for _, logItem := range cache {
 		if startUnix != nil && logItem.Time < *startUnix {
+			continue
+		}
+		if isSystemProbeRelayLog(&logItem) {
 			continue
 		}
 		modelName := strings.TrimSpace(logItem.ActualModelName)
@@ -1485,6 +1533,7 @@ func loadAnalyticsAPIKeyRowsFromRelayLogs(ctx context.Context, r model.Analytics
 		query := relayLogReadConn().WithContext(ctx).Model(&model.RelayLog{}).
 			Select(`request_api_key_id AS api_key_id, request_api_key_name AS name, COALESCE(SUM(input_tokens), 0) AS input_tokens, COALESCE(SUM(output_tokens), 0) AS output_tokens, ` + analyticsNonChatSelect("") + `, COALESCE(SUM(cost), 0) AS total_cost, COALESCE(SUM(CASE WHEN error = '' THEN 1 ELSE 0 END), 0) AS request_success, COALESCE(SUM(CASE WHEN error <> '' THEN 1 ELSE 0 END), 0) AS request_failed`).
 			Group("request_api_key_id, request_api_key_name")
+		query = excludeSystemProbeRelayLogs(query, "")
 		if startUnix != nil {
 			query = query.Where("time >= ?", *startUnix)
 		}
@@ -1502,6 +1551,9 @@ func loadAnalyticsAPIKeyRowsFromRelayLogs(ctx context.Context, r model.Analytics
 	defer lock.Unlock()
 	for _, logItem := range cache {
 		if startUnix != nil && logItem.Time < *startUnix {
+			continue
+		}
+		if isSystemProbeRelayLog(&logItem) {
 			continue
 		}
 		keyName := strings.TrimSpace(logItem.RequestAPIKeyName)
@@ -1610,6 +1662,7 @@ func loadChannelModelRowsFromAttemptsTable(
 		`, string(model.AttemptSuccess), string(model.AttemptSuccess), string(model.AttemptSuccess), string(model.AttemptSuccess), string(model.AttemptFailed)).
 		Joins("JOIN relay_logs AS l ON l.id = a.relay_log_id").
 		Group("a.channel_id, COALESCE(NULLIF(a.model_name, ''), NULLIF(l.actual_model_name, ''), l.request_model_name)")
+	query = excludeSystemProbeRelayLogs(query, "l")
 	if startUnix != nil {
 		query = query.Where("a.time >= ?", *startUnix)
 	}
@@ -1641,6 +1694,7 @@ func loadChannelModelRowsFromAttemptsTable(
 		Where("embedding_input_observed > 0 OR rerank_documents_observed > 0").
 		Where("EXISTS (SELECT 1 FROM relay_log_attempts a WHERE a.relay_log_id = relay_logs.id)").
 		Group("channel_id, COALESCE(NULLIF(actual_model_name, ''), request_model_name)")
+	amountQuery = excludeSystemProbeRelayLogs(amountQuery, "")
 	if startUnix != nil {
 		amountQuery = amountQuery.Where("time >= ?", *startUnix)
 	}
@@ -1679,6 +1733,7 @@ func loadChannelModelRowsFromTopLevelMissingAttempts(
 		// 无 attempts JSON，且（若表存在）无 attempts 表行。
 		Where("(attempts IS NULL OR attempts = '' OR attempts = 'null' OR attempts = '[]')").
 		Group("channel_id, " + modelExpr)
+	query = excludeSystemProbeRelayLogs(query, "")
 	if startUnix != nil {
 		query = query.Where("time >= ?", *startUnix)
 	}
@@ -1735,20 +1790,24 @@ func loadChannelModelRowsFromAttemptsJSONBatched(
 		ChannelName      string                 `gorm:"column:channel_name"`
 		RequestModelName string                 `gorm:"column:request_model_name"`
 		ActualModelName  string                 `gorm:"column:actual_model_name"`
+		RequestAPIKeyID  int                    `gorm:"column:request_api_key_id"`
+		EndpointType     string                 `gorm:"column:endpoint_type"`
 		InputTokens      int64                  `gorm:"column:input_tokens"`
 		OutputTokens     int64                  `gorm:"column:output_tokens"`
 		Cost             float64                `gorm:"column:cost"`
 		Error            string                 `gorm:"column:error"`
+		IsTest           bool                   `gorm:"column:is_test"`
 		Attempts         []model.ChannelAttempt `gorm:"column:attempts;serializer:json"`
 	}
 	var lastID int64
 	for {
 		var idBatch []rowWithID
 		query := conn.WithContext(ctx).Table("relay_logs").
-			Select("id", "channel_id", "channel_name", "request_model_name", "actual_model_name", "input_tokens", "output_tokens", "unattributed_token", "billed_token", "usage_reported_requests", "usage_partial_requests", "usage_billed_requests", "usage_invalid_requests", "embedding_input_items", "embedding_input_observed", "embedding_vectors", "embedding_vectors_observed", "rerank_documents", "rerank_documents_observed", "rerank_results", "rerank_results_observed", "cost", "error", "attempts").
+			Select("id", "channel_id", "channel_name", "request_model_name", "actual_model_name", "request_api_key_id", "endpoint_type", "input_tokens", "output_tokens", "unattributed_token", "billed_token", "usage_reported_requests", "usage_partial_requests", "usage_billed_requests", "usage_invalid_requests", "embedding_input_items", "embedding_input_observed", "embedding_vectors", "embedding_vectors_observed", "rerank_documents", "rerank_documents_observed", "rerank_results", "rerank_results_observed", "cost", "error", "is_test", "attempts").
 			Where("attempts IS NOT NULL AND attempts <> '' AND attempts <> 'null' AND attempts <> '[]'").
 			Order("id ASC").
 			Limit(channelModelAttemptsJSONBatchSize)
+		query = excludeSystemProbeRelayLogs(query, "")
 		if startUnix != nil {
 			query = query.Where("time >= ?", *startUnix)
 		}
@@ -1776,10 +1835,13 @@ func loadChannelModelRowsFromAttemptsJSONBatched(
 				ChannelName:      lite.ChannelName,
 				RequestModelName: lite.RequestModelName,
 				ActualModelName:  lite.ActualModelName,
+				RequestAPIKeyID:  lite.RequestAPIKeyID,
+				EndpointType:     lite.EndpointType,
 				InputTokens:      lite.InputTokens,
 				OutputTokens:     lite.OutputTokens,
 				Cost:             lite.Cost,
 				Error:            lite.Error,
+				IsTest:           lite.IsTest,
 				Attempts:         lite.Attempts,
 			}, inScope)
 		}
@@ -1834,6 +1896,7 @@ func loadAnalyticsFailureRows(ctx context.Context, since time.Time) (map[string]
 				Where("a.status = ?", string(model.AttemptFailed)).
 				Where("a.time >= ?", startUnix).
 				Group("a.channel_id, l.request_model_name, a.model_name")
+			query = excludeSystemProbeRelayLogs(query, "l")
 			if err := query.Scan(&dbRows).Error; err != nil {
 				return nil, err
 			}
@@ -1859,6 +1922,7 @@ func loadAnalyticsFailureRows(ctx context.Context, since time.Time) (map[string]
 					Where("error <> ''").
 					Where("time >= ?", startUnix).
 					Group("channel_id, request_model_name, actual_model_name")
+				query = excludeSystemProbeRelayLogs(query, "")
 				if err := query.Scan(&dbRows).Error; err != nil {
 					return nil, err
 				}
@@ -1876,6 +1940,9 @@ func loadAnalyticsFailureRows(ctx context.Context, since time.Time) (map[string]
 	lock.Lock()
 	for _, logItem := range cache {
 		if logItem.Time < startUnix {
+			continue
+		}
+		if isSystemProbeRelayLog(&logItem) {
 			continue
 		}
 		// 整体失败：用顶层渠道记一次（与历史行为一致）。
@@ -2046,6 +2113,7 @@ func loadLatencyDistribution(ctx context.Context, r model.AnalyticsRange) (*mode
 				COUNT(CASE WHEN ftut >= 1000 AND ftut < 5000 THEN 1 END) AS fh_1k_5k,
 				COUNT(CASE WHEN ftut >= 5000 THEN 1 END) AS fh_gt5k
 			`)
+		query = excludeSystemProbeRelayLogs(query, "")
 		if startUnix != nil {
 			query = query.Where("time >= ?", *startUnix)
 		}
@@ -2073,6 +2141,9 @@ func loadLatencyDistribution(ctx context.Context, r model.AnalyticsRange) (*mode
 	lock.Lock()
 	for _, logItem := range cache {
 		if startUnix != nil && logItem.Time < *startUnix {
+			continue
+		}
+		if isSystemProbeRelayLog(&logItem) {
 			continue
 		}
 		if logItem.UseTime > 0 {
