@@ -103,8 +103,9 @@ func SyncModelsTask() {
 			// 开启「按 key 隔离模型」的渠道：逐个 key 抓取并回填 SupportedModels；
 			// 渠道级 Model 写成功目录并集，并保留失败或空目录 key 的最后有效目录。
 			// 与单 key 路径同样使用短超时 client，避免不可达 endpoint 拖垮整轮同步。
+			probeCtx := helper.WithSystemProbeSource(fgctx, helper.SystemProbeSourceModelSync)
 			if ch.AutoSyncKeyModels {
-				perKey, err := helper.FetchModelsPerKeyShortTimeout(fgctx, ch)
+				perKey, err := helper.FetchModelsPerKeyShortTimeout(probeCtx, ch)
 				if err != nil {
 					log.Warnf("failed to fetch models per key for channel %s: %v", ch.Name, err)
 					syncFailureTracker.RecordFailure(ch.ID, ch.Name)
@@ -140,7 +141,7 @@ func SyncModelsTask() {
 				return nil
 			}
 
-			fetchModels, err := helper.FetchModelsShortTimeout(fgctx, ch)
+			fetchModels, err := helper.FetchModelsShortTimeout(probeCtx, ch)
 			if err != nil {
 				log.Warnf("failed to fetch models for channel %s: %v", ch.Name, err)
 				syncFailureTracker.RecordFailure(ch.ID, ch.Name)

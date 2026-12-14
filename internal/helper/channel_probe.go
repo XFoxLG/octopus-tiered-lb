@@ -66,6 +66,7 @@ func TestChannel(ctx context.Context, request appmodel.Channel) (*ChannelTestSum
 	if err != nil {
 		return nil, err
 	}
+	client = instrumentSystemProbeClient(client, request, systemProbeSource(ctx))
 
 	baseURLs := make([]probeBaseURL, 0, len(request.BaseUrls))
 	for _, item := range request.BaseUrls {
@@ -248,7 +249,14 @@ func performChannelModelFallback(ctx context.Context, channel *appmodel.Channel,
 	// 临时把 baseURL 替换为当前探测的 baseURL，保证回退请求打到同一地址。
 	cloned := *channel
 	cloned.BaseUrls = []appmodel.BaseUrl{{URL: base.url, SuffixMode: base.suffixMode}}
-	cloned.Keys = []appmodel.ChannelKey{{ChannelKey: apiKey}}
+	selectedKey := appmodel.ChannelKey{ChannelKey: apiKey}
+	for _, key := range channel.Keys {
+		if strings.TrimSpace(key.ChannelKey) == strings.TrimSpace(apiKey) {
+			selectedKey = key
+			break
+		}
+	}
+	cloned.Keys = []appmodel.ChannelKey{selectedKey}
 
 	// 与 group probe 一致，对 OpenAI 类型渠道走 adapter 回退（issue #187）：
 	// 先尝试 Chat Completions，失败再回退 Responses API。

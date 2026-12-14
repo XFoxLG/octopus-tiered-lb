@@ -23,6 +23,7 @@ func FetchModels(ctx context.Context, request model.Channel) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	client = instrumentSystemProbeClient(client, request, systemProbeSource(ctx))
 	return fetchModelsWithClient(client, ctx, request)
 }
 
@@ -37,6 +38,7 @@ func FetchModelsShortTimeout(ctx context.Context, request model.Channel) ([]stri
 	if err != nil {
 		return nil, err
 	}
+	client = instrumentSystemProbeClient(client, request, systemProbeSource(ctx))
 	return fetchModelsWithClient(client, ctx, request)
 }
 
@@ -360,8 +362,9 @@ func fetchModelsPerKeyWithClient(ctx context.Context, client *http.Client, reque
 		// 构造一个只包含当前 key 的临时 channel 副本
 		ch := request
 		ch.Keys = []model.ChannelKey{key}
+		probeClient := instrumentSystemProbeClient(client, ch, systemProbeSource(ctx))
 
-		fetchModel, err := fetchModelsWithClient(client, ctx, ch)
+		fetchModel, err := fetchModelsWithClient(probeClient, ctx, ch)
 		result := KeyModelResult{
 			KeyID:     key.ID,
 			KeyRemark: key.Remark,
