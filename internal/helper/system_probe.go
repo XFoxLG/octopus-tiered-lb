@@ -27,6 +27,52 @@ const (
 )
 
 type systemProbeContextKey struct{}
+type systemProbeSemanticOutcomeContextKey struct{}
+
+type systemProbeSemanticOutcome struct {
+	mu           sync.Mutex
+	completed    bool
+	evidence     *appmodel.ChannelProbeEvidence
+	err          error
+	observations []systemProbeObservation
+}
+
+func withSystemProbeSemanticOutcome(ctx context.Context, outcome *systemProbeSemanticOutcome) context.Context {
+	return context.WithValue(ctx, systemProbeSemanticOutcomeContextKey{}, outcome)
+}
+
+func systemProbeSemanticOutcomeFromContext(ctx context.Context) *systemProbeSemanticOutcome {
+	if ctx == nil {
+		return nil
+	}
+	outcome, _ := ctx.Value(systemProbeSemanticOutcomeContextKey{}).(*systemProbeSemanticOutcome)
+	return outcome
+}
+
+func completeSystemProbeSemanticOutcome(outcome *systemProbeSemanticOutcome, evidence *appmodel.ChannelProbeEvidence, err error) {
+	if outcome == nil {
+		return
+	}
+	if err != nil && evidence != nil {
+		if evidence.GenerationState == "" {
+			evidence.GenerationState = "unknown"
+		}
+		if evidence.TerminalKind == "" {
+			evidence.TerminalKind = "terminal_unconfirmed"
+		}
+	}
+	outcome.mu.Lock()
+	outcome.completed = true
+	outcome.evidence = evidence
+	outcome.err = err
+	observations := append([]systemProbeObservation(nil), outcome.observations...)
+	outcome.observations = nil
+	outcome.mu.Unlock()
+
+	for _, observation := range observations {
+		recordSystemProbeObservation(observation)
+	}
+}
 
 // WithSystemProbeSource marks requests made by a background probe task. The
 // marker is intentionally opt-in so user-triggered and group probes retain
@@ -61,6 +107,7 @@ type systemProbeObservation struct {
 	req                  *http.Request
 	channel              appmodel.Channel
 	source               string
+	semanticOutcome      *systemProbeSemanticOutcome
 	startedAt            time.Time
 	responseHeadersAt    time.Time
 	statusCode           int
@@ -127,6 +174,7 @@ func (t *systemProbeTransport) RoundTrip(req *http.Request) (*http.Response, err
 			req:               req,
 			channel:           t.channel,
 			source:            t.source,
+			semanticOutcome:   systemProbeSemanticOutcomeFromContext(req.Context()),
 			startedAt:         startedAt,
 			responseHeadersAt: headersAt,
 			statusCode:        response.StatusCode,
@@ -152,7 +200,7 @@ func (b *systemProbeBody) Read(p []byte) (int, error) {
 	observation, terminal := b.finishLocked()
 	b.mu.Unlock()
 	if terminal {
-		recordSystemProbeObservation(observation)
+		finishSystemProbeObservation(observation)
 	}
 	return n, err
 }
@@ -166,7 +214,7 @@ func (b *systemProbeBody) Close() error {
 	observation, terminal := b.finishLocked()
 	b.mu.Unlock()
 	if terminal {
-		recordSystemProbeObservation(observation)
+		finishSystemProbeObservation(observation)
 	}
 	return err
 }
@@ -184,6 +232,25 @@ func (b *systemProbeBody) finishLocked() (systemProbeObservation, bool) {
 	return b.observation, true
 }
 
+func finishSystemProbeObservation(observation systemProbeObservation) {
+	if observation.semanticOutcome == nil ||
+		systemProbeRequestCategory(observation.req) != systemProbeCategoryModelCall ||
+		!observation.responseBodyComplete {
+		recordSystemProbeObservation(observation)
+		return
+	}
+
+	outcome := observation.semanticOutcome
+	outcome.mu.Lock()
+	if outcome.completed {
+		outcome.mu.Unlock()
+		recordSystemProbeObservation(observation)
+		return
+	}
+	outcome.observations = append(outcome.observations, observation)
+	outcome.mu.Unlock()
+}
+
 func recordSystemProbeObservation(observation systemProbeObservation) {
 	if observation.source == "" || observation.req == nil {
 		return
@@ -198,6 +265,13 @@ func recordSystemProbeObservation(observation systemProbeObservation) {
 		observation.transportErr == nil &&
 		observation.responseBodyErr == nil &&
 		!observation.responseBodyClosed
+	semanticEvidence, semanticErr := systemProbeSemanticEvidence(observation.semanticOutcome)
+	semanticFailed := systemProbeStatusPassed(observation.source, category, observation.statusCode) &&
+		semanticEvidence != nil &&
+		(semanticErr != nil || semanticEvidence.GenerationState != "completed")
+	if semanticEvidence != nil {
+		success = success && !semanticFailed
+	}
 	headersLatency := observation.responseHeadersAt.Sub(observation.startedAt)
 	if headersLatency < 0 {
 		headersLatency = 0
@@ -213,6 +287,8 @@ func recordSystemProbeObservation(observation systemProbeObservation) {
 		errorText = "response body closed before EOF"
 	} else if observation.responseBodyErr != nil {
 		errorText = "response body read error"
+	} else if semanticFailed {
+		errorText = "model response did not complete normally"
 	} else if !success && observation.statusCode > 0 {
 		errorText = fmt.Sprintf("upstream HTTP %d", observation.statusCode)
 	}
@@ -258,6 +334,11 @@ func recordSystemProbeObservation(observation systemProbeObservation) {
 		ParseState:        "not_applicable",
 		Network:           network,
 	}
+	if semanticEvidence != nil {
+		evidence.GenerationState = semanticEvidence.GenerationState
+		evidence.TerminalObserved = semanticEvidence.TerminalObserved
+		evidence.ParseState = semanticEvidence.ParseState
+	}
 	if bodyComplete {
 		evidence.ResponseCompleteMS = &totalLatencyMS
 		evidence.TerminalMS = &totalLatencyMS
@@ -284,7 +365,7 @@ func recordSystemProbeObservation(observation systemProbeObservation) {
 		UseTime:           int(totalLatencyMS),
 		HTTPStatus:        observation.statusCode,
 		GenerationOutcome: systemProbeGenerationState(success),
-		UpstreamOutcome:   systemProbeUpstreamState(observation.source, category, observation.statusCode, observation.transportErr, observation.responseBodyErr, observation.responseBodyClosed),
+		UpstreamOutcome:   systemProbeUpstreamState(observation.source, category, observation.statusCode, observation.transportErr, observation.responseBodyErr, observation.responseBodyClosed, semanticFailed),
 		IsTest:            true,
 		Diagnostics: &appmodel.RelayDiagnostics{
 			Version: appmodel.RelayDiagnosticsVersion,
@@ -365,11 +446,23 @@ func systemProbeGenerationState(passed bool) string {
 	return appmodel.RelayLogGenerationFailed
 }
 
-func systemProbeUpstreamState(source, category string, statusCode int, requestErr, bodyReadErr error, bodyClosed bool) string {
-	if requestErr != nil || bodyReadErr != nil || bodyClosed || !systemProbeStatusPassed(source, category, statusCode) {
+func systemProbeUpstreamState(source, category string, statusCode int, requestErr, bodyReadErr error, bodyClosed, semanticFailed bool) string {
+	if requestErr != nil || bodyReadErr != nil || bodyClosed || semanticFailed || !systemProbeStatusPassed(source, category, statusCode) {
 		return appmodel.RelayLogUpstreamFailed
 	}
 	return appmodel.RelayLogUpstreamSuccess
+}
+
+func systemProbeSemanticEvidence(outcome *systemProbeSemanticOutcome) (*appmodel.ChannelProbeEvidence, error) {
+	if outcome == nil {
+		return nil, nil
+	}
+	outcome.mu.Lock()
+	defer outcome.mu.Unlock()
+	if !outcome.completed {
+		return nil, nil
+	}
+	return outcome.evidence, outcome.err
 }
 
 func systemProbeReadState(observation systemProbeObservation) string {
