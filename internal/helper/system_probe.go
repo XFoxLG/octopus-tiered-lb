@@ -115,6 +115,8 @@ type systemProbeObservation struct {
 	responseBodyComplete bool
 	responseBodyErr      error
 	responseBodyClosed   bool
+	responseParseErr     error
+	parsePending         bool
 }
 
 type systemProbeBody struct {
@@ -220,7 +222,7 @@ func (b *systemProbeBody) Close() error {
 }
 
 func (b *systemProbeBody) finishLocked() (systemProbeObservation, bool) {
-	if b.finished || b.inFlightRead > 0 {
+	if b.finished || b.inFlightRead > 0 || b.observation.parsePending {
 		return systemProbeObservation{}, false
 	}
 	if !b.observation.responseBodyComplete &&
@@ -230,6 +232,31 @@ func (b *systemProbeBody) finishLocked() (systemProbeObservation, bool) {
 	}
 	b.finished = true
 	return b.observation, true
+}
+
+func beginSystemProbeBodyParsing(body io.ReadCloser) {
+	probeBody, ok := body.(*systemProbeBody)
+	if !ok {
+		return
+	}
+	probeBody.mu.Lock()
+	probeBody.observation.parsePending = true
+	probeBody.mu.Unlock()
+}
+
+func completeSystemProbeBodyParsing(body io.ReadCloser, parseErr error) {
+	probeBody, ok := body.(*systemProbeBody)
+	if !ok {
+		return
+	}
+	probeBody.mu.Lock()
+	probeBody.observation.responseParseErr = parseErr
+	probeBody.observation.parsePending = false
+	observation, terminal := probeBody.finishLocked()
+	probeBody.mu.Unlock()
+	if terminal {
+		finishSystemProbeObservation(observation)
+	}
 }
 
 func finishSystemProbeObservation(observation systemProbeObservation) {
@@ -265,14 +292,17 @@ func recordSystemProbeObservation(observation systemProbeObservation) {
 		observation.transportErr == nil &&
 		observation.responseBodyErr == nil &&
 		!observation.responseBodyClosed &&
+		observation.responseParseErr == nil &&
 		bodyComplete
 	semanticEvidence, semanticErr := systemProbeSemanticEvidence(observation.semanticOutcome)
 	semanticFailed := systemProbeStatusPassed(observation.source, category, observation.statusCode) &&
 		semanticEvidence != nil &&
 		(semanticErr != nil || semanticEvidence.GenerationState != "completed")
+	applicationFailed := observation.responseParseErr != nil
 	if semanticEvidence != nil {
 		success = success && !semanticFailed
 	}
+	success = success && !applicationFailed
 	headersLatency := observation.responseHeadersAt.Sub(observation.startedAt)
 	if headersLatency < 0 {
 		headersLatency = 0
@@ -288,6 +318,8 @@ func recordSystemProbeObservation(observation systemProbeObservation) {
 		errorText = "response body closed before EOF"
 	} else if observation.responseBodyErr != nil {
 		errorText = "response body read error"
+	} else if observation.responseParseErr != nil {
+		errorText = "response parse error"
 	} else if semanticFailed {
 		errorText = "model response did not complete normally"
 	} else if !success && observation.statusCode > 0 {
@@ -366,7 +398,7 @@ func recordSystemProbeObservation(observation systemProbeObservation) {
 		UseTime:           int(totalLatencyMS),
 		HTTPStatus:        observation.statusCode,
 		GenerationOutcome: systemProbeGenerationState(success),
-		UpstreamOutcome:   systemProbeUpstreamState(observation.source, category, observation.statusCode, observation.transportErr, observation.responseBodyErr, observation.responseBodyClosed, semanticFailed),
+		UpstreamOutcome:   systemProbeUpstreamState(observation.source, category, observation.statusCode, observation.transportErr, observation.responseBodyErr, observation.responseBodyClosed, semanticFailed || applicationFailed),
 		IsTest:            true,
 		Diagnostics: &appmodel.RelayDiagnostics{
 			Version: appmodel.RelayDiagnosticsVersion,

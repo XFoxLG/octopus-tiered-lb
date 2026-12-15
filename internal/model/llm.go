@@ -1,6 +1,9 @@
 package model
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 type LLMPrice struct {
 	Input      float64 `json:"input" gorm:"column:input"`
@@ -93,8 +96,9 @@ type GeminiModel struct {
 }
 
 type GeminiModelList struct {
-	Models        []GeminiModel `json:"models"`
-	NextPageToken string        `json:"nextPageToken"`
+	Models        []GeminiModel   `json:"models"`
+	NextPageToken string          `json:"nextPageToken"`
+	Error         json.RawMessage `json:"error,omitempty"`
 }
 
 type OpenAIModel struct {
@@ -105,8 +109,9 @@ type OpenAIModel struct {
 }
 
 type OpenAIModelList struct {
-	Object string        `json:"object"`
-	Data   []OpenAIModel `json:"data"`
+	Object string          `json:"object"`
+	Data   []OpenAIModel   `json:"data"`
+	Error  json.RawMessage `json:"error,omitempty"`
 }
 type AnthropicModel struct {
 	ID          string `json:"id"`
@@ -120,6 +125,7 @@ type AnthropicModelList struct {
 	FirstID string           `json:"first_id"`
 	HasMore bool             `json:"has_more"`
 	LastID  string           `json:"last_id"`
+	Error   json.RawMessage  `json:"error,omitempty"`
 }
 
 // TableName explicitly returns "-" for DTO structs to prevent GORM auto-mapping.

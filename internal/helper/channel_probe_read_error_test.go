@@ -112,3 +112,34 @@ func TestTestChannelDoesNotRunModelFallbackWhenAcceptedStatusBodyReadFails(t *te
 		})
 	}
 }
+
+func TestTestChannelRejectsSuccessfulHTTPErrorEnvelope(t *testing.T) {
+	xurl.SetSSRFAllowPrivateForTest(true)
+	t.Cleanup(func() { xurl.SetSSRFAllowPrivateForTest(false) })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"error":{"message":"quota exhausted","type":"insufficient_quota"}}`)
+	}))
+	t.Cleanup(server.Close)
+
+	summary, err := TestChannel(context.Background(), appmodel.Channel{
+		Type:     outbound.OutboundTypeOpenAIChat,
+		BaseUrls: []appmodel.BaseUrl{{URL: server.URL}},
+		Keys:     []appmodel.ChannelKey{{ChannelKey: "sk-test"}},
+		Model:    "gpt-test",
+	})
+	if err != nil {
+		t.Fatalf("TestChannel() error = %v", err)
+	}
+	if summary.Passed || len(summary.Results) != 1 {
+		t.Fatalf("TestChannel() summary = %#v, want one failed result", summary)
+	}
+	if summary.Results[0].Passed {
+		t.Fatal("channel result passed = true, want false for an HTTP 200 error envelope")
+	}
+	if !strings.Contains(summary.Results[0].Message, "upstream error") {
+		t.Fatalf("message = %q, want upstream error diagnostic", summary.Results[0].Message)
+	}
+}

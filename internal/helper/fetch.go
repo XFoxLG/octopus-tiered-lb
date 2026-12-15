@@ -133,19 +133,21 @@ func fetchOpenAIModels(client *http.Client, ctx context.Context, request model.C
 		return nil, err
 	}
 	defer resp.Body.Close()
+	beginSystemProbeBodyParsing(resp.Body)
+	var parseErr error
+	defer func() { completeSystemProbeBodyParsing(resp.Body, parseErr) }()
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		message := strings.TrimSpace(string(body))
-		if message == "" {
-			message = resp.Status
-		}
-		return nil, fmt.Errorf("fetch models failed: status %d: %s", resp.StatusCode, message)
+		parseErr = readModelListHTTPError(resp)
+		return nil, parseErr
 	}
 
 	var result model.OpenAIModelList
 
-	if err := decodeAndDrainJSONBody(resp.Body, &result); err != nil {
-		return nil, err
+	if parseErr = decodeAndDrainJSONBody(resp.Body, &result); parseErr != nil {
+		return nil, parseErr
+	}
+	if parseErr = modelListApplicationError(result.Error); parseErr != nil {
+		return nil, parseErr
 	}
 
 	models := make([]string, 0, len(result.Data))
@@ -188,11 +190,21 @@ func fetchGeminiModels(client *http.Client, ctx context.Context, request model.C
 				return err
 			}
 			defer resp.Body.Close()
+			beginSystemProbeBodyParsing(resp.Body)
+			var parseErr error
+			defer func() { completeSystemProbeBodyParsing(resp.Body, parseErr) }()
 
 			var result model.GeminiModelList
 
-			if err := decodeAndDrainJSONBody(resp.Body, &result); err != nil {
-				return err
+			if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+				parseErr = readModelListHTTPError(resp)
+				return parseErr
+			}
+			if parseErr = decodeAndDrainJSONBody(resp.Body, &result); parseErr != nil {
+				return parseErr
+			}
+			if parseErr = modelListApplicationError(result.Error); parseErr != nil {
+				return parseErr
 			}
 
 			for _, m := range result.Models {
@@ -257,11 +269,21 @@ func fetchAnthropicModels(client *http.Client, ctx context.Context, request mode
 				return err
 			}
 			defer resp.Body.Close()
+			beginSystemProbeBodyParsing(resp.Body)
+			var parseErr error
+			defer func() { completeSystemProbeBodyParsing(resp.Body, parseErr) }()
 
 			var result model.AnthropicModelList
 
-			if err := decodeAndDrainJSONBody(resp.Body, &result); err != nil {
-				return err
+			if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+				parseErr = readModelListHTTPError(resp)
+				return parseErr
+			}
+			if parseErr = decodeAndDrainJSONBody(resp.Body, &result); parseErr != nil {
+				return parseErr
+			}
+			if parseErr = modelListApplicationError(result.Error); parseErr != nil {
+				return parseErr
 			}
 
 			for _, m := range result.Data {
@@ -296,6 +318,53 @@ func decodeAndDrainJSONBody(body io.ReadCloser, target any) error {
 	}
 	_, err := io.Copy(io.Discard, io.MultiReader(decoder.Buffered(), body))
 	return err
+}
+
+func readModelListHTTPError(resp *http.Response) error {
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	message := strings.TrimSpace(string(body))
+	if message == "" {
+		message = resp.Status
+	}
+	return fmt.Errorf("fetch models failed: status %d: %s", resp.StatusCode, message)
+}
+
+func modelListApplicationError(raw json.RawMessage) error {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+
+	var message string
+	if err := json.Unmarshal(raw, &message); err == nil && strings.TrimSpace(message) != "" {
+		return fmt.Errorf("fetch models failed: upstream error: %s", strings.TrimSpace(message))
+	}
+
+	var envelope struct {
+		Message string          `json:"message"`
+		Type    string          `json:"type"`
+		Status  string          `json:"status"`
+		Code    json.RawMessage `json:"code"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err == nil {
+		parts := make([]string, 0, 4)
+		if strings.TrimSpace(envelope.Message) != "" {
+			parts = append(parts, "message="+strings.TrimSpace(envelope.Message))
+		}
+		if strings.TrimSpace(envelope.Type) != "" {
+			parts = append(parts, "type="+strings.TrimSpace(envelope.Type))
+		}
+		if strings.TrimSpace(envelope.Status) != "" {
+			parts = append(parts, "status="+strings.TrimSpace(envelope.Status))
+		}
+		if len(envelope.Code) > 0 && string(envelope.Code) != "null" {
+			parts = append(parts, "code="+strings.TrimSpace(string(envelope.Code)))
+		}
+		if len(parts) > 0 {
+			return fmt.Errorf("fetch models failed: upstream error: %s", strings.Join(parts, ", "))
+		}
+	}
+
+	return fmt.Errorf("fetch models failed: upstream error envelope present")
 }
 
 // KeyModelResult 单个 key 拉取模型的结果

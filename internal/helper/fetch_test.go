@@ -173,3 +173,70 @@ func TestFetchModelsPerKeyShortTimeoutUsesSameSemantics(t *testing.T) {
 		t.Errorf("AllModels = %v, want the 3-model union", result.AllModels)
 	}
 }
+
+func TestFetchModelsRejectsSuccessfulHTTPErrorEnvelopes(t *testing.T) {
+	xurl.SetSSRFAllowPrivateForTest(true)
+	t.Cleanup(func() { xurl.SetSSRFAllowPrivateForTest(false) })
+
+	for _, tc := range []struct {
+		name        string
+		channelType outbound.OutboundType
+		body        string
+		header      string
+	}{
+		{
+			name:        "openai",
+			channelType: outbound.OutboundTypeOpenAIChat,
+			body:        `{"error":{"message":"quota exhausted","type":"insufficient_quota","code":"quota"}}`,
+			header:      "Authorization",
+		},
+		{
+			name:        "gemini",
+			channelType: outbound.OutboundTypeGemini,
+			body:        `{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"quota exhausted"}}`,
+			header:      "X-Goog-Api-Key",
+		},
+		{
+			name:        "anthropic",
+			channelType: outbound.OutboundTypeAnthropic,
+			body:        `{"type":"error","error":{"type":"rate_limit_error","message":"quota exhausted"}}`,
+			header:      "X-Api-Key",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if got := r.Header.Get(tc.header); got == "" {
+					t.Errorf("missing %s header", tc.header)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(server.Close)
+
+			request := model.Channel{
+				Type:     tc.channelType,
+				BaseUrls: []model.BaseUrl{{URL: server.URL}},
+				Keys:     []model.ChannelKey{{Enabled: true, ChannelKey: "sk-test"}},
+			}
+			_, err := FetchModels(context.Background(), request)
+			if err == nil {
+				t.Fatal("FetchModels() error = nil, want application error")
+			}
+			if !strings.Contains(err.Error(), "upstream error") {
+				t.Fatalf("FetchModels() error = %q, want upstream error diagnostic", err)
+			}
+
+			perKey, err := FetchModelsPerKey(context.Background(), request)
+			if err != nil {
+				t.Fatalf("FetchModelsPerKey() error = %v", err)
+			}
+			if len(perKey.Results) != 1 || perKey.Results[0].Passed {
+				t.Fatalf("per-key result = %#v, want one failed key result", perKey.Results)
+			}
+			if len(perKey.AllModels) != 0 {
+				t.Fatalf("AllModels = %v, want empty", perKey.AllModels)
+			}
+		})
+	}
+}
