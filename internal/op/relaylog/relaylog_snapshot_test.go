@@ -134,3 +134,45 @@ func TestSnapshotCacheDoesNotAliasMutableRelayLogFields(t *testing.T) {
 		t.Fatalf("cached diagnostics non-chat usage changed through snapshot: %#v", cached.Diagnostics.NonChatUsage)
 	}
 }
+
+func TestRelayLogFlushBatchReleaseDoesNotMutateSharedCacheContents(t *testing.T) {
+	restore := SetCacheForTest([]model.RelayLog{{
+		ID:              1,
+		Time:            1,
+		RequestContent:  "request-body",
+		ResponseContent: "response-body",
+		Contents: []model.RelayLogCapturedContent{{
+			RelayLogContentRef: model.RelayLogContentRef{
+				Boundary:  model.RelayLogBoundaryClientIngress,
+				Kind:      "body",
+				State:     model.RelayLogContentStateReady,
+				Complete:  true,
+				CreatedAt: 1,
+			},
+			Data: []byte("captured-payload"),
+			Text: "captured text",
+		}},
+	}})
+	t.Cleanup(restore)
+
+	relayLogCacheLock.Lock()
+	batch := cloneRelayLogFlushBatch(relayLogCache)
+	relayLogCacheLock.Unlock()
+
+	batch[0].Contents[0].RelayLogID = 99
+	releaseRelayLogFlushBatchPayloads(batch)
+	snapshot := SnapshotCache()
+	if len(snapshot) != 1 {
+		t.Fatalf("cache length after batch release = %d, want 1", len(snapshot))
+	}
+	cached := snapshot[0]
+	if cached.RequestContent != "request-body" || cached.ResponseContent != "response-body" {
+		t.Fatalf("batch release mutated cached request bodies: %#v", cached)
+	}
+	if len(cached.Contents) != 1 ||
+		cached.Contents[0].RelayLogID != 0 ||
+		string(cached.Contents[0].Data) != "captured-payload" ||
+		cached.Contents[0].Text != "captured text" {
+		t.Fatalf("batch release mutated cached boundary content: %#v", cached.Contents)
+	}
+}
