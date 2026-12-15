@@ -107,7 +107,13 @@ func TestChannel(ctx context.Context, request appmodel.Channel) (*ChannelTestSum
 			result.LatencyMS = time.Since(startedAt).Milliseconds()
 			result.StatusCode = statusCode
 			result.ResponseBody = bodyText
-			result.Passed = statusCode == http.StatusOK || statusCode == http.StatusTooManyRequests
+			// An accepted HTTP status is only a connectivity success when the
+			// response body was read to its terminal state. A truncated or
+			// otherwise failed body read must not mark the channel healthy:
+			// background key-health state and the system-probe log must share
+			// the same outcome.
+			result.Passed = testErr == nil &&
+				(statusCode == http.StatusOK || statusCode == http.StatusTooManyRequests)
 			if testErr != nil {
 				result.Message = testErr.Error()
 			} else if result.Passed {
