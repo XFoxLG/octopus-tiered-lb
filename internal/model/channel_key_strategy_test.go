@@ -563,3 +563,20 @@ func TestKeySupportedModelsEmptyModelNameSkipsFilter(t *testing.T) {
 		t.Fatalf("expected key 1 (empty model=skip filter, lowest cost), got key %d", key.ID)
 	}
 }
+
+func TestGetChannelKeySkipsBlankEnabledKeys(t *testing.T) {
+	cleanup := setupCostTest()
+	defer cleanup()
+
+	blank := enabledKey(1, 0.1)
+	blank.ChannelKey = " \t\n"
+	empty := enabledKey(2, 0.2)
+	empty.ChannelKey = ""
+	valid := enabledKey(3, 10.0)
+	ch := makeChannelWithKeys(blank, empty, valid)
+
+	key := ch.GetChannelKey()
+	if key.ID != valid.ID {
+		t.Fatalf("expected valid enabled key %d, got key %d", valid.ID, key.ID)
+	}
+}

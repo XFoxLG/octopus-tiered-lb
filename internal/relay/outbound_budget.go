@@ -41,6 +41,12 @@ func observeOutboundBudget(req *http.Request, internal *tm.InternalLLMRequest) o
 		Reasoning           struct {
 			Effort string `json:"effort"`
 		} `json:"reasoning"`
+		OutputConfig struct {
+			Effort string `json:"effort"`
+		} `json:"output_config"`
+		Thinking struct {
+			Type string `json:"type"`
+		} `json:"thinking"`
 		GenerationConfig struct {
 			MaxOutputTokens *int64 `json:"maxOutputTokens"`
 			ThinkingConfig  struct {
@@ -64,6 +70,10 @@ func observeOutboundBudget(req *http.Request, internal *tm.InternalLLMRequest) o
 		result.ReasoningEffort, result.ReasoningField = fields.Reasoning.Effort, "reasoning.effort"
 	case fields.ReasoningEffort != "":
 		result.ReasoningEffort, result.ReasoningField = fields.ReasoningEffort, "reasoning_effort"
+	case fields.OutputConfig.Effort != "":
+		result.ReasoningEffort, result.ReasoningField = fields.OutputConfig.Effort, "output_config.effort"
+	case fields.Thinking.Type != "":
+		result.ReasoningEffort, result.ReasoningField = fields.Thinking.Type, "thinking.type"
 	}
 	choices := []struct {
 		field string

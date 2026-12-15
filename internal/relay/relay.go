@@ -134,6 +134,25 @@ func outboundAttemptTypesForChannel(channelType outbound.OutboundType, request *
 	return outbound.ResolveAttemptTypesForChannelDeclared(channelType, request, groupOutboundFormat, channelOverride, channelProtocols)
 }
 
+func (ra *relayAttempt) diagnosticProtocol() string {
+	if ra == nil {
+		return ""
+	}
+	if ra.channel != nil {
+		if plan, err := ra.channel.ConnectionPlanFor(ra.adapterType); err == nil &&
+			plan.Endpoint != nil && plan.Endpoint.Protocol != "" {
+			return plan.Endpoint.Protocol
+		}
+	}
+	if protocol := ra.adapterEndpointProtocol(); protocol != "" {
+		return protocol
+	}
+	if ra.adapterType == outbound.OutboundTypeOpenAIEmbedding {
+		return "embeddings"
+	}
+	return ra.adapterType.String()
+}
+
 func shouldTryAdapterFallback(result attemptResult, adapterIndex, attemptCount int) bool {
 	if result.Success || result.Written || adapterIndex >= attemptCount-1 {
 		return false
@@ -764,7 +783,7 @@ func (ra *relayAttempt) forward() (statusCode int, resultErr error) {
 	}()
 	requestForOutbound := ra.internalRequest
 	if trace := relayRequestTraceFromContext(ra.c); trace != nil {
-		trace.startDiagnosticAttempt(ra.logAttemptNumber, ra.channel.ID, ra.adapterType.String(), ctx)
+		trace.startDiagnosticAttempt(ra.logAttemptNumber, ra.channel.ID, ra.diagnosticProtocol(), ctx)
 	}
 	defer func() {
 		if trace := relayRequestTraceFromContext(ra.c); trace != nil {
@@ -819,7 +838,7 @@ func (ra *relayAttempt) forward() (statusCode int, resultErr error) {
 			if plan.Endpoint != nil {
 				endpointID = plan.Endpoint.ID
 			}
-			trace.recordAttemptNetwork(ra.logAttemptNumber, ra.channel.ID, ra.adapterType.String(), ra.networkObserver.Snapshot(), endpointID, ra.internalRequest.Model, ra.usedKey.ID, ra.diagnosticHedgeLane)
+			trace.recordAttemptNetwork(ra.logAttemptNumber, ra.channel.ID, ra.diagnosticProtocol(), ra.networkObserver.Snapshot(), endpointID, ra.internalRequest.Model, ra.usedKey.ID, ra.diagnosticHedgeLane)
 		}
 	}()
 	outboundRequest, err := ra.channel.BuildConnectionRequest(ctx, plan, ra.outAdapter, requestForOutbound, ra.usedKey.ChannelKey)
@@ -844,7 +863,7 @@ func (ra *relayAttempt) forward() (statusCode int, resultErr error) {
 		ra.channel.ApplyConnectionHeaders(outboundRequest, plan, ra.usedKey.ChannelKey)
 	}
 	if trace := relayRequestTraceFromContext(ra.c); trace != nil {
-		trace.wrapUpstreamRequest(ra.logAttemptNumber, ra.adapterType.String(), outboundRequest)
+		trace.wrapUpstreamRequest(ra.logAttemptNumber, ra.diagnosticProtocol(), outboundRequest)
 	}
 
 	ra.configureBackgroundReplay(plan, outboundRequest)
@@ -892,7 +911,7 @@ func (ra *relayAttempt) sendAndHandleRequest(ctx context.Context, outboundReques
 	if trace := relayRequestTraceFromContext(ra.c); trace != nil {
 		trace.wrapUpstreamResponse(
 			ra.logAttemptNumber,
-			ra.adapterType.String(),
+			ra.diagnosticProtocol(),
 			response,
 			ra.channel.RelayLogRawSSEUntil > time.Now().Unix(),
 		)

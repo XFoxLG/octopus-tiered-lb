@@ -830,6 +830,9 @@ func (c *Channel) GetChannelKeyExcludingWithCooldown(excludeKeyIDs []int, modelN
 		if !k.Enabled {
 			continue
 		}
+		if strings.TrimSpace(k.ChannelKey) == "" {
+			continue
+		}
 		if _, excluded := excludeSet[k.ID]; excluded {
 			continue
 		}
