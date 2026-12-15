@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	appmodel "github.com/lingyuins/octopus/internal/model"
@@ -119,4 +120,74 @@ func TestChannelProbeDrainsSuccessfulLargeResponses(t *testing.T) {
 			t.Fatalf("failed response preview was not bounded: %#v", entry.Diagnostics.Probe)
 		}
 	})
+}
+
+func TestKeyHealthProbeRejectsUnreadableAcceptedResponses(t *testing.T) {
+	setupHelperDB(t)
+	relaylog.SetCacheForTest(nil)
+	t.Cleanup(func() { relaylog.SetCacheForTest(nil) })
+	xurl.SetSSRFAllowPrivateForTest(true)
+	t.Cleanup(func() { xurl.SetSSRFAllowPrivateForTest(false) })
+
+	for _, statusCode := range []int{http.StatusOK, http.StatusTooManyRequests} {
+		t.Run(http.StatusText(statusCode), func(t *testing.T) {
+			relaylog.SetCacheForTest(nil)
+			var getCount atomic.Int32
+			var postCount atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method {
+				case http.MethodGet:
+					getCount.Add(1)
+					w.Header().Set("Content-Length", "128")
+					w.WriteHeader(statusCode)
+					_, _ = io.WriteString(w, `{"data":[]}`)
+				case http.MethodPost:
+					postCount.Add(1)
+					http.Error(w, "unexpected fallback", http.StatusInternalServerError)
+				default:
+					http.Error(w, "unexpected method", http.StatusMethodNotAllowed)
+				}
+			}))
+			t.Cleanup(server.Close)
+
+			channel := appmodel.Channel{
+				ID:       73,
+				Type:     outbound.OutboundTypeOpenAIChat,
+				BaseUrls: []appmodel.BaseUrl{{URL: server.URL}},
+				Keys:     []appmodel.ChannelKey{{ID: 703, Enabled: true, ChannelKey: "sk-incomplete-probe"}},
+				Model:    "model-a",
+			}
+			summary, err := TestChannel(
+				WithSystemProbeSource(context.Background(), SystemProbeSourceKeyHealth),
+				channel,
+			)
+			if err != nil {
+				t.Fatalf("TestChannel() error = %v", err)
+			}
+			if summary.Passed || len(summary.Results) != 1 || summary.Results[0].Passed {
+				t.Fatalf("TestChannel() summary = %#v, want one failed result", summary)
+			}
+			if summary.Results[0].StatusCode != statusCode ||
+				!strings.Contains(summary.Results[0].Message, "read response body") {
+				t.Fatalf("TestChannel() result = %#v, want HTTP %d body-read failure", summary.Results[0], statusCode)
+			}
+			if getCount.Load() != 1 || postCount.Load() != 0 {
+				t.Fatalf("request counts GET/POST = %d/%d, want 1/0", getCount.Load(), postCount.Load())
+			}
+
+			logs := waitForSystemProbeLogs(t, 1)
+			if len(logs) != 1 {
+				t.Fatalf("system probe logs = %d, want exactly 1: %#v", len(logs), logs)
+			}
+			entry := logs[0]
+			probe := entry.Diagnostics.Probe
+			if entry.HTTPStatus != statusCode ||
+				entry.GenerationOutcome != appmodel.RelayLogGenerationFailed ||
+				entry.UpstreamOutcome != appmodel.RelayLogUpstreamFailed ||
+				probe.ReadState != "error" ||
+				probe.TerminalObserved {
+				t.Fatalf("incomplete key-health response was misclassified: %#v", entry)
+			}
+		})
+	}
 }

@@ -164,6 +164,35 @@ func TestObserveOutboundBudgetUsesMetadataPreferredAlias(t *testing.T) {
 	}
 }
 
+func TestRelayDiagnosticsReadsCodeAssistNestedThinkingAndBudget(t *testing.T) {
+	trace := &relayRequestTrace{id: "request", startedAt: time.Now()}
+	trace.startDiagnosticAttempt(1, 42, "gemini", context.Background())
+	snapshot := observeOutboundBudget(
+		outboundBudgetRequest(t, `{"model":"gemini-4-hydrogen","request":{"generationConfig":{"maxOutputTokens":512,"thinkingConfig":{"thinkingLevel":"xhigh"}}}}`),
+		&transmodel.InternalLLMRequest{},
+	)
+	if snapshot.ReasoningEffort != "xhigh" ||
+		snapshot.ReasoningField != "request.generationConfig.thinkingConfig.thinkingLevel" {
+		t.Fatalf("Code Assist reasoning snapshot = %#v", snapshot)
+	}
+	if snapshot.State != "set" || snapshot.Value == nil || *snapshot.Value != 512 ||
+		snapshot.Field != "request.generationConfig.maxOutputTokens" {
+		t.Fatalf("Code Assist output budget snapshot = %#v", snapshot)
+	}
+
+	trace.recordOutboundMaxTokens(1, snapshot)
+	trace.selectDiagnosticAttempt(1)
+	diagnostics := trace.diagnosticsSnapshot()
+	if diagnostics == nil || len(diagnostics.Attempts) != 1 ||
+		diagnostics.Attempts[0].OutboundReasoningEffort != "xhigh" ||
+		diagnostics.Attempts[0].OutboundReasoningField != "request.generationConfig.thinkingConfig.thinkingLevel" ||
+		diagnostics.Attempts[0].OutboundMaxTokens == nil ||
+		*diagnostics.Attempts[0].OutboundMaxTokens != 512 ||
+		diagnostics.Attempts[0].OutboundMaxTokensField != "request.generationConfig.maxOutputTokens" {
+		t.Fatalf("Code Assist diagnostics = %#v", diagnostics)
+	}
+}
+
 func TestObserveOutboundBudgetRejectsTrailingJSON(t *testing.T) {
 	snapshot := observeOutboundBudget(
 		outboundBudgetRequest(t, `{"max_tokens":8192} trailing`),
