@@ -244,7 +244,7 @@ func recordSystemProbeObservation(observation systemProbeObservation) {
 		Source:            observation.source,
 		Transport:         "system",
 		EndpointURL:       endpointURL,
-		Protocol:          systemProbeProtocol(observation.channel),
+		Protocol:          systemProbeProtocol(observation.channel, observation.req),
 		Model:             systemProbeModel(observation.channel, category),
 		KeyScope:          keyScope,
 		KeyID:             key.ID,
@@ -404,8 +404,15 @@ func systemProbeTerminalKind(category string, observation systemProbeObservation
 	return category
 }
 
-func systemProbeProtocol(channel appmodel.Channel) string {
+func systemProbeProtocol(channel appmodel.Channel, req *http.Request) string {
 	if channel.ConnectionConfig != nil {
+		if endpointID := appmodel.EndpointIDFromRequest(req); endpointID != "" {
+			for _, endpoint := range channel.ConnectionConfig.Endpoints {
+				if endpoint.ID == endpointID {
+					return endpoint.Protocol
+				}
+			}
+		}
 		if channel.SelectedEndpointID != "" {
 			for _, endpoint := range channel.ConnectionConfig.Endpoints {
 				if endpoint.ID == channel.SelectedEndpointID {

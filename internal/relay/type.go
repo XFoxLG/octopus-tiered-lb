@@ -407,6 +407,7 @@ type relayRequest struct {
 	c                    *gin.Context
 	clientCtx            context.Context
 	operationCtx         context.Context
+	requestStartedAt     time.Time
 	inAdapter            model.Inbound
 	internalRequest      *model.InternalLLMRequest
 	metrics              *RelayMetrics

@@ -74,6 +74,7 @@ func fetchConnectionModels(client *http.Client, ctx context.Context, channel mod
 			req.Header.Set("Authorization", "Bearer "+key)
 		}
 		channel.ApplyConnectionHeaders(req, model.ConnectionPlan{Endpoint: endpoint, AdapterType: endpoint.AdapterType()}, key)
+		req = req.WithContext(model.WithEndpointID(req.Context(), endpoint.ID))
 		q := req.URL.Query()
 		if cursor != "" {
 			if cfg.Catalog.Format == "gemini" {

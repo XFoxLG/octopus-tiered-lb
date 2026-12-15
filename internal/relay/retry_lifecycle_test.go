@@ -293,6 +293,42 @@ func TestHandlerFirstVisibleTimeoutReturnsGatewayTimeoutWithoutRetry(testContext
 	}
 }
 
+func TestHandlerFirstVisibleTimeoutIncludesPreDispatchTime(testContext *testing.T) {
+	if runIndependentRequestTestInSubprocess(testContext) {
+		return
+	}
+
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	upstreamCalls := 0
+	fixtureID := prepareIndependentRequestFixture(testContext, func(request *http.Request) (*http.Response, error) {
+		upstreamCalls++
+		response := newIndependentFixtureResponse(request, http.StatusOK, "")
+		response.Header.Set("Content-Type", "text/event-stream")
+		response.Body = reader
+		return response, nil
+	})
+	fixtureGroup, err := group.GroupGet(fixtureID, context.Background())
+	if err != nil {
+		testContext.Fatal(err)
+	}
+	fixtureGroup.FirstTokenTimeOut = 1
+	group.GetCache().Set(fixtureID, *fixtureGroup)
+	group.RebuildIndexes()
+
+	startedAt := time.Now().Add(-750 * time.Millisecond)
+	recorder := serveIndependentFixtureRequestWithTrace(
+		`{"model":"creative-fixture","messages":[{"role":"user","content":"Continue the story"}],"stream":true}`,
+		startedAt,
+		nil,
+	)
+	if recorder.Code != http.StatusGatewayTimeout || upstreamCalls != 1 {
+		testContext.Fatalf("pre-dispatch time must consume first-visible budget: status=%d calls=%d body=%s",
+			recorder.Code, upstreamCalls, recorder.Body.String())
+	}
+}
+
 func TestHandlerFirstVisibleTimeoutAfterKeepaliveUsesOneStreamError(testContext *testing.T) {
 	if runIndependentRequestTestInSubprocess(testContext) {
 		return
