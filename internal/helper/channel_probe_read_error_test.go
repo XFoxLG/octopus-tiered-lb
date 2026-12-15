@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	appmodel "github.com/lingyuins/octopus/internal/model"
@@ -44,6 +45,59 @@ func TestTestChannelDoesNotMarkSuccessfulStatusWithUnreadableBodyAsPassed(t *tes
 	}
 	if result.Passed {
 		t.Fatal("channel result passed = true, want false for a body read error")
+	}
+	if !strings.Contains(result.Message, "read response body") {
+		t.Fatalf("message = %q, want body read diagnostic", result.Message)
+	}
+}
+
+func TestTestChannelDoesNotRunModelFallbackWhenAcceptedStatusBodyReadFails(t *testing.T) {
+	xurl.SetSSRFAllowPrivateForTest(true)
+	t.Cleanup(func() { xurl.SetSSRFAllowPrivateForTest(false) })
+
+	var getCount atomic.Int32
+	var postCount atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			getCount.Add(1)
+			w.Header().Set("Content-Length", "128")
+			_, _ = io.WriteString(w, `{"data":[]}`)
+		case http.MethodPost:
+			postCount.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}`)
+		default:
+			t.Errorf("unexpected request method %q", r.Method)
+			http.Error(w, "unexpected request", http.StatusMethodNotAllowed)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	summary, err := TestChannel(context.Background(), appmodel.Channel{
+		Type:     outbound.OutboundTypeOpenAIChat,
+		BaseUrls: []appmodel.BaseUrl{{URL: server.URL}},
+		Keys:     []appmodel.ChannelKey{{ChannelKey: "sk-test"}},
+		Model:    "gpt-test",
+	})
+	if err != nil {
+		t.Fatalf("TestChannel() error = %v", err)
+	}
+	if got := getCount.Load(); got != 1 {
+		t.Errorf("GET request count = %d, want 1", got)
+	}
+	if got := postCount.Load(); got != 0 {
+		t.Errorf("model POST request count = %d, want 0 after an incomplete /models response", got)
+	}
+	if summary.Passed {
+		t.Fatal("TestChannel() passed = true, want false for a truncated /models response")
+	}
+	if len(summary.Results) != 1 {
+		t.Fatalf("results len = %d, want 1", len(summary.Results))
+	}
+	result := summary.Results[0]
+	if result.Passed {
+		t.Fatal("channel result passed = true, want false for an incomplete /models response")
 	}
 	if !strings.Contains(result.Message, "read response body") {
 		t.Fatalf("message = %q, want body read diagnostic", result.Message)

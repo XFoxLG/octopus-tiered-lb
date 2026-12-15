@@ -112,8 +112,8 @@ func TestChannel(ctx context.Context, request appmodel.Channel) (*ChannelTestSum
 			// otherwise failed body read must not mark the channel healthy:
 			// background key-health state and the system-probe log must share
 			// the same outcome.
-			result.Passed = testErr == nil &&
-				(statusCode == http.StatusOK || statusCode == http.StatusTooManyRequests)
+			statusAccepted := statusCode == http.StatusOK || statusCode == http.StatusTooManyRequests
+			result.Passed = testErr == nil && statusAccepted
 			if testErr != nil {
 				result.Message = testErr.Error()
 			} else if result.Passed {
@@ -125,7 +125,11 @@ func TestChannel(ctx context.Context, request appmodel.Channel) (*ChannelTestSum
 			// 即使 key/网络正常也返回非 200，导致健康渠道误报失败（issue 反馈）。
 			// 真实调用成功则视为渠道可用。SkipModelTest 渠道（低字节请求会扣费/
 			// 封禁，issue #98）不发真实调用，手动测试入口同样要遵守该约定。
-			if !result.Passed && !request.SkipModelTest && fallbackModelName(&request) != "" {
+			// An accepted status with a body read error is an incomplete probe,
+			// not evidence that /models is unsupported. Avoid an extra real model
+			// request on this path because it can consume upstream quota.
+			if !result.Passed && !(statusAccepted && testErr != nil) &&
+				!request.SkipModelTest && fallbackModelName(&request) != "" {
 				fallbackStatus, fallbackBody, _, fallbackErr := performChannelModelFallback(ctx, &request, base, key.ChannelKey)
 				if fallbackErr == nil {
 					result.Passed = true
