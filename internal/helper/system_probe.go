@@ -264,7 +264,8 @@ func recordSystemProbeObservation(observation systemProbeObservation) {
 	success := systemProbeStatusPassed(observation.source, category, observation.statusCode) &&
 		observation.transportErr == nil &&
 		observation.responseBodyErr == nil &&
-		!observation.responseBodyClosed
+		!observation.responseBodyClosed &&
+		bodyComplete
 	semanticEvidence, semanticErr := systemProbeSemanticEvidence(observation.semanticOutcome)
 	semanticFailed := systemProbeStatusPassed(observation.source, category, observation.statusCode) &&
 		semanticEvidence != nil &&

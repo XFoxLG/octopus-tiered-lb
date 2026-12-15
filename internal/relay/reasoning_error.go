@@ -17,6 +17,7 @@ import (
 var reasoningCompatibilityPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\breasoning_effort\b\s+is\s+(?:not enabled|not supported)\s+(?:for|with)\s+this model`),
 	regexp.MustCompile(`(?i)\bthinking level\b.{0,64}\bis not supported for this model\b`),
+	regexp.MustCompile(`(?i)^thinking level is unsupported:\s*THINKING_LEVEL_XHIGH$`),
 	regexp.MustCompile(`(?is)\bunexpected reasoning effort\b.{0,96}\bsupported (?:types|values|levels)\b`),
 	regexp.MustCompile(`(?i)\b(?:unsupported (?:parameter|value)|unrecognized request argument supplied):\s*["']?reasoning_effort\b`),
 	// Pydantic errors are returned as either JSON or Python dict strings by
@@ -25,6 +26,7 @@ var reasoningCompatibilityPatterns = []*regexp.Regexp{
 }
 
 var geminiXHighRejectionPattern = regexp.MustCompile(`(?i)^thinking level (?:EXTRA_HIGH|XHIGH) is not supported for this model\. Please retry with other thinking level\.$`)
+var geminiXHighOfficialRejectionPattern = regexp.MustCompile(`(?i)^thinking level is unsupported:\s*THINKING_LEVEL_XHIGH$`)
 
 // A same-target downgrade is authorized only by a complete HTTP parameter
 // rejection of the level actually emitted by this converted request.
@@ -54,7 +56,12 @@ func (ra *relayAttempt) canRetryGeminiThinkingHigh(result attemptResult) bool {
 		return false
 	}
 	fields, valid := upstreamErrorFields(upstream)
-	return valid && geminiXHighRejectionPattern.MatchString(strings.TrimSpace(fields.message))
+	if !valid {
+		return false
+	}
+	message := strings.TrimSpace(fields.message)
+	return geminiXHighRejectionPattern.MatchString(message) ||
+		geminiXHighOfficialRejectionPattern.MatchString(message)
 }
 
 func isReasoningCompatibilityError(upstreamText string) bool {
