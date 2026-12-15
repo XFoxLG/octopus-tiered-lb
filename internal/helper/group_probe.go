@@ -1020,7 +1020,9 @@ func sendGroupProbeRequestObserved(ctx context.Context, outAdapter transmodel.Ou
 		evidence.GenerationState = string(terminal.Cause)
 		return resp.StatusCode, bodyText, internalResp, fmt.Errorf("upstream generation terminated: %s (%s)", terminal.Cause, terminal.ProviderReason)
 	}
-	if appmodel.IsConversationEndpointType(endpointType) && (!signals.HasEffectiveOutput() || !complete) {
+	isConversationProbe := normalizeGroupProbeEndpointType(endpointType) == appmodel.EndpointTypeAll ||
+		appmodel.IsConversationEndpointType(endpointType)
+	if isConversationProbe && (!signals.HasEffectiveOutput() || !complete) {
 		evidence.GenerationState = "unknown"
 		return resp.StatusCode, bodyText, internalResp, fmt.Errorf("probe did not confirm output and protocol terminal")
 	}

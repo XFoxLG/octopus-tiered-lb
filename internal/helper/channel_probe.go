@@ -281,7 +281,33 @@ func performChannelModelFallback(ctx context.Context, channel *appmodel.Channel,
 		if adapter == nil {
 			continue
 		}
-		statusCode, responseText, internalResp, err := sendGroupProbeRequest(ctx, adapter, adapterType, &cloned, apiKey, appmodel.EndpointTypeAll, modelName)
+		if systemProbeSource(ctx) == "" {
+			statusCode, responseText, internalResp, err := sendGroupProbeRequest(ctx, adapter, adapterType, &cloned, apiKey, appmodel.EndpointTypeAll, modelName)
+			if err == nil {
+				return statusCode, responseText, internalResp, nil
+			}
+			lastErr = err
+			continue
+		}
+		evidence := &appmodel.ChannelProbeEvidence{
+			Source:   systemProbeSource(ctx),
+			KeyID:    selectedKey.ID,
+			KeyScope: fmt.Sprintf("key_id:%d", selectedKey.ID),
+		}
+		semanticOutcome := &systemProbeSemanticOutcome{}
+		probeCtx := withSystemProbeSemanticOutcome(ctx, semanticOutcome)
+		statusCode, responseText, internalResp, err := sendGroupProbeRequestObserved(
+			probeCtx,
+			adapter,
+			adapterType,
+			&cloned,
+			apiKey,
+			appmodel.EndpointTypeAll,
+			modelName,
+			nil,
+			evidence,
+		)
+		completeSystemProbeSemanticOutcome(semanticOutcome, evidence, err)
 		if err == nil {
 			return statusCode, responseText, internalResp, nil
 		}
