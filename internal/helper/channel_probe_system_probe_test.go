@@ -1,0 +1,122 @@
+package helper
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	appmodel "github.com/lingyuins/octopus/internal/model"
+	"github.com/lingyuins/octopus/internal/op/relaylog"
+	"github.com/lingyuins/octopus/internal/transformer/outbound"
+	"github.com/lingyuins/octopus/internal/utils/xurl"
+)
+
+func TestChannelProbeDrainsSuccessfulLargeResponses(t *testing.T) {
+	setupHelperDB(t)
+	relaylog.SetCacheForTest(nil)
+	t.Cleanup(func() { relaylog.SetCacheForTest(nil) })
+	xurl.SetSSRFAllowPrivateForTest(true)
+	t.Cleanup(func() { xurl.SetSSRFAllowPrivateForTest(false) })
+
+	const key = "sk-large-probe-response"
+	body := strings.Repeat("x", 16*1024)
+	for _, statusCode := range []int{http.StatusOK, http.StatusTooManyRequests} {
+		t.Run(http.StatusText(statusCode), func(t *testing.T) {
+			relaylog.SetCacheForTest(nil)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(statusCode)
+				_, _ = io.WriteString(w, body)
+			}))
+			t.Cleanup(server.Close)
+
+			channel := appmodel.Channel{
+				ID:            71,
+				Type:          outbound.OutboundTypeOpenAIChat,
+				BaseUrls:      []appmodel.BaseUrl{{URL: server.URL}},
+				Keys:          []appmodel.ChannelKey{{ID: 701, Enabled: true, ChannelKey: key}},
+				SkipModelTest: true,
+			}
+			summary, err := TestChannel(
+				WithSystemProbeSource(context.Background(), SystemProbeSourceKeyHealth),
+				channel,
+			)
+			if err != nil {
+				t.Fatalf("TestChannel() error = %v", err)
+			}
+			if !summary.Passed || len(summary.Results) != 1 {
+				t.Fatalf("TestChannel() summary = %#v, want one passing result", summary)
+			}
+			if !summary.Results[0].Passed || summary.Results[0].StatusCode != statusCode {
+				t.Fatalf("channel result = %#v, want passing HTTP %d", summary.Results[0], statusCode)
+			}
+			if len(summary.Results[0].ResponseBody) > 4096 {
+				t.Fatalf("response preview has %d bytes, want at most 4096", len(summary.Results[0].ResponseBody))
+			}
+
+			logs := waitForSystemProbeLogs(t, 1)
+			if len(logs) != 1 {
+				t.Fatalf("system probe logs = %d, want exactly 1: %#v", len(logs), logs)
+			}
+			entry := logs[0]
+			if entry.HTTPStatus != statusCode ||
+				entry.GenerationOutcome != appmodel.RelayLogGenerationSuccess ||
+				entry.UpstreamOutcome != appmodel.RelayLogUpstreamSuccess {
+				t.Fatalf("large successful response was misclassified: %#v", entry)
+			}
+			probe := entry.Diagnostics.Probe
+			if probe == nil || probe.ReadState != "complete" || !probe.TerminalObserved {
+				t.Fatalf("large successful response was not read to EOF: %#v", probe)
+			}
+		})
+	}
+
+	t.Run("large failed response keeps the HTTP failure classification", func(t *testing.T) {
+		relaylog.SetCacheForTest(nil)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, body)
+		}))
+		t.Cleanup(server.Close)
+
+		channel := appmodel.Channel{
+			ID:            72,
+			Type:          outbound.OutboundTypeOpenAIChat,
+			BaseUrls:      []appmodel.BaseUrl{{URL: server.URL}},
+			Keys:          []appmodel.ChannelKey{{ID: 702, Enabled: true, ChannelKey: key}},
+			SkipModelTest: true,
+		}
+		summary, err := TestChannel(
+			WithSystemProbeSource(context.Background(), SystemProbeSourceKeyHealth),
+			channel,
+		)
+		if err != nil {
+			t.Fatalf("TestChannel() error = %v", err)
+		}
+		if summary.Passed || len(summary.Results) != 1 {
+			t.Fatalf("TestChannel() summary = %#v, want one failed result", summary)
+		}
+		if summary.Results[0].Passed ||
+			summary.Results[0].StatusCode != http.StatusUnauthorized ||
+			summary.Results[0].Message != "upstream error: 401" ||
+			len(summary.Results[0].ResponseBody) != 4096 {
+			t.Fatalf("failed channel result = %#v, want HTTP 401 with a bounded 4096-byte preview", summary.Results[0])
+		}
+
+		logs := waitForSystemProbeLogs(t, 1)
+		if len(logs) != 1 {
+			t.Fatalf("system probe logs = %d, want exactly 1: %#v", len(logs), logs)
+		}
+		entry := logs[0]
+		if entry.HTTPStatus != http.StatusUnauthorized ||
+			entry.GenerationOutcome != appmodel.RelayLogGenerationFailed ||
+			entry.UpstreamOutcome != appmodel.RelayLogUpstreamFailed {
+			t.Fatalf("large failed response changed failure classification: %#v", entry)
+		}
+		if entry.Diagnostics.Probe == nil || entry.Diagnostics.Probe.ReadState != "closed" {
+			t.Fatalf("failed response preview was not bounded: %#v", entry.Diagnostics.Probe)
+		}
+	})
+}
