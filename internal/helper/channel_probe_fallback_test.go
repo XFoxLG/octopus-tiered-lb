@@ -81,6 +81,40 @@ func TestTestChannel_FallsBackToModelCallOnConnectivityFailure(t *testing.T) {
 	}
 }
 
+func TestTestChannelManualFallbackPreservesAcceptedResponseWithoutProtocolTerminal(t *testing.T) {
+	xurl.SetSSRFAllowPrivateForTest(true)
+	t.Cleanup(func() { xurl.SetSSRFAllowPrivateForTest(false) })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/models":
+			http.Error(w, `{"error":"models unavailable"}`, http.StatusBadRequest)
+		case "/v1/chat/completions":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"model-a","choices":[{"index":0,"message":{"role":"assistant","content":"partial"}}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	summary, err := TestChannel(context.Background(), appmodel.Channel{
+		Type:     outbound.OutboundTypeOpenAIChat,
+		BaseUrls: []appmodel.BaseUrl{{URL: server.URL}},
+		Keys:     []appmodel.ChannelKey{{ChannelKey: "sk-test"}},
+		Model:    "model-a",
+	})
+	if err != nil {
+		t.Fatalf("TestChannel() error = %v", err)
+	}
+	if !summary.Passed || len(summary.Results) != 1 || !summary.Results[0].Passed {
+		t.Fatalf("manual channel test = %#v, want historical adapter-success behavior", summary)
+	}
+	if summary.Results[0].Message != "ok (via model call)" {
+		t.Fatalf("result message = %q, want model fallback success", summary.Results[0].Message)
+	}
+}
+
 // TestTestChannel_NoModelNoFallbackStaysFailed 验证渠道未配置模型时，
 // 连通性探测失败保持失败（不回退，避免误判）。
 func TestTestChannel_NoModelNoFallbackStaysFailed(t *testing.T) {
