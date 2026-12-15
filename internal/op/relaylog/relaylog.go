@@ -125,10 +125,27 @@ func SnapshotCache() []model.RelayLog {
 	return snapshot
 }
 
+func cloneRelayLogFlushBatch(cache []model.RelayLog) []model.RelayLog {
+	batch := make([]model.RelayLog, len(cache))
+	for index := range cache {
+		batch[index] = cache[index]
+		batch[index].Contents = slices.Clone(cache[index].Contents)
+	}
+	return batch
+}
+
+func releaseRelayLogFlushBatchPayloads(batch []model.RelayLog) {
+	for index := range batch {
+		batch[index].RequestContent = ""
+		batch[index].ResponseContent = ""
+		// Contents may share its backing array with relayLogCache. Drop only the
+		// batch's slice reference and let cache truncation release the cached data.
+		batch[index].Contents = nil
+	}
+}
+
 func cloneRelayLog(relayLog model.RelayLog) model.RelayLog {
 	clone := relayLog
-	clone.RequestContent = strings.Clone(relayLog.RequestContent)
-	clone.ResponseContent = strings.Clone(relayLog.ResponseContent)
 	clone.NonChatUsage = cloneNonChatUsageSummary(relayLog.NonChatUsage)
 	clone.Diagnostics = cloneRelayDiagnostics(relayLog.Diagnostics)
 	clone.Attempts = slices.Clone(relayLog.Attempts)
@@ -137,7 +154,6 @@ func cloneRelayLog(relayLog model.RelayLog) model.RelayLog {
 		for index, content := range relayLog.Contents {
 			clone.Contents[index] = content
 			clone.Contents[index].Data = slices.Clone(content.Data)
-			clone.Contents[index].Text = strings.Clone(content.Text)
 		}
 	}
 	return clone
@@ -639,14 +655,10 @@ func relayLogFlushToDB(ctx context.Context) error {
 		relayLogCacheLock.Unlock()
 		return nil
 	}
-	batch := make([]model.RelayLog, len(relayLogCache))
-	copy(batch, relayLogCache)
+	batch := cloneRelayLogFlushBatch(relayLogCache)
 	// 记录 batch 中最后一条日志的 ID，用于安全截断
 	lastFlushedID := batch[len(batch)-1].ID
-	// batch 与缓存条目共享 Contents 底层数组：下面释放 batch 的大字段引用会同时
-	// 清空缓存条目的 Data，届时再统计字节数永远为 0，pending 计数只增不减
-	// （会让队列在累计到软预算后永久误判为超限）。因此在释放之前按 ID 快照，
-	// 供截断时精确扣减。
+	// 记录每条缓存日志的待持久化载荷大小，供成功截断时精确扣减。
 	pendingBytesByCacheID := make(map[int64]int64, len(relayLogCache))
 	for i := range relayLogCache {
 		pendingBytesByCacheID[relayLogCache[i].ID] = relayLogCapturedPayloadBytes(&relayLogCache[i])
@@ -680,12 +692,8 @@ func relayLogFlushToDB(ctx context.Context) error {
 		}
 	}
 
-	// 尽快丢弃 batch 对大字段的引用，帮助 GC。
-	for i := range batch {
-		batch[i].RequestContent = ""
-		batch[i].ResponseContent = ""
-		releaseRelayLogCapturedPayloads(&batch[i])
-	}
+	// Contents 已在缓存锁内复制到 batch，可安全释放其持有的载荷。
+	releaseRelayLogFlushBatchPayloads(batch)
 
 	relayLogCacheLock.Lock()
 	// 安全截断：只移除 ID <= lastFlushedID 的前缀部分
