@@ -42,7 +42,11 @@ func (req *relayRequest) withFirstVisibleDeadline(parent context.Context, second
 	state := req.ensureFirstVisibleDeadlineState()
 	state.mu.Lock()
 	if state.deadline.IsZero() {
-		state.deadline = time.Now().Add(time.Duration(seconds) * time.Second)
+		startedAt := req.requestStartedAt
+		if startedAt.IsZero() {
+			startedAt = time.Now()
+		}
+		state.deadline = startedAt.Add(time.Duration(seconds) * time.Second)
 	}
 	deadline := state.deadline
 	state.mu.Unlock()

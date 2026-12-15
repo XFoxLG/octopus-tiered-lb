@@ -351,27 +351,37 @@ func TestSystemProbeBodyCloseAndReadOutcomes(t *testing.T) {
 		t.Cleanup(server.Close)
 
 		channel := appmodel.Channel{
-			ID:       64,
-			Type:     outbound.OutboundTypeOpenAIChat,
-			BaseUrls: []appmodel.BaseUrl{{URL: server.URL}},
-			Keys:     []appmodel.ChannelKey{{ID: 604, Enabled: true, ChannelKey: "fixture-configured-key"}},
+			ID:                 64,
+			Type:               outbound.OutboundTypeOpenAIChat,
+			BaseUrls:           []appmodel.BaseUrl{{URL: server.URL}},
+			Keys:               []appmodel.ChannelKey{{ID: 604, Enabled: true, ChannelKey: "fixture-configured-key"}},
+			SelectedEndpointID: "selected",
 			ConnectionConfig: &appmodel.ConnectionConfig{
 				Version:   appmodel.ConnectionConfigVersionDirect,
 				Selection: "same_protocol",
-				Endpoints: []appmodel.ChannelEndpoint{{
-					ID:       "fixture",
-					Protocol: "chat",
-					URL:      server.URL,
-					URLMode:  "base",
-					Auth:     "none",
-					Headers: []appmodel.CustomHeader{{
-						HeaderKey:   "X-Fixture-Auth",
-						HeaderValue: "fixture-configured-key",
-					}},
-				}},
+				Endpoints: []appmodel.ChannelEndpoint{
+					{
+						ID:       "selected",
+						Protocol: "responses",
+						URL:      server.URL,
+						URLMode:  "base",
+						Auth:     "none",
+					},
+					{
+						ID:       "catalog",
+						Protocol: "chat",
+						URL:      server.URL,
+						URLMode:  "base",
+						Auth:     "none",
+						Headers: []appmodel.CustomHeader{{
+							HeaderKey:   "X-Fixture-Auth",
+							HeaderValue: "fixture-configured-key",
+						}},
+					},
+				},
 				Catalog: appmodel.ModelCatalog{
 					Format:     "openai",
-					EndpointID: "fixture",
+					EndpointID: "catalog",
 				},
 			},
 		}
@@ -390,6 +400,15 @@ func TestSystemProbeBodyCloseAndReadOutcomes(t *testing.T) {
 		entry := assertSingleLog(t)
 		if got := entry.Diagnostics.Probe.KeyID; got != 604 {
 			t.Fatalf("configured endpoint auth header mapped KeyID = %d, want 604", got)
+		}
+		if got := entry.Diagnostics.Probe.Protocol; got != "chat" {
+			t.Fatalf("catalog probe protocol = %q, want actual catalog endpoint protocol chat", got)
+		}
+		if got := entry.Diagnostics.Attempts[0].Protocol; got != "chat" {
+			t.Fatalf("catalog attempt protocol = %q, want actual catalog endpoint protocol chat", got)
+		}
+		if got := entry.Attempts[0].AdapterType; got != "chat" {
+			t.Fatalf("catalog attempt adapter type = %q, want actual catalog endpoint protocol chat", got)
 		}
 	})
 }

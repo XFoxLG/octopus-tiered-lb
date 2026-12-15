@@ -203,6 +203,10 @@ func apiKeyAllowsGroupCategory(allowedCategories string, groupCategory string) b
 func Handler(endpointType string, inboundType inbound.InboundType, c *gin.Context) {
 	InflightInc()
 	defer InflightDec()
+	requestStartedAt := time.Now()
+	if trace := relayRequestTraceFromContext(c); trace != nil {
+		requestStartedAt = trace.startedAt
+	}
 	// 解析请求
 	internalRequest, inAdapter, err := parseRequest(inboundType, c)
 	if err != nil {
@@ -233,10 +237,7 @@ func Handler(endpointType string, inboundType inbound.InboundType, c *gin.Contex
 	var streamSessionOwned bool
 	var lastErr error
 
-	receivedAt := time.Now()
-	if trace := relayRequestTraceFromContext(c); trace != nil {
-		receivedAt = trace.startedAt
-	}
+	receivedAt := requestStartedAt
 	operationCtx, cancel := newRelayOperationContext(c.Request.Context())
 	defer cancel()
 
@@ -386,6 +387,7 @@ func Handler(endpointType string, inboundType inbound.InboundType, c *gin.Contex
 		c:                    c,
 		clientCtx:            c.Request.Context(),
 		operationCtx:         operationCtx,
+		requestStartedAt:     requestStartedAt,
 		inAdapter:            inAdapter,
 		internalRequest:      internalRequest,
 		metrics:              metrics,
