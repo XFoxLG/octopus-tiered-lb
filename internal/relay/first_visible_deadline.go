@@ -2,6 +2,8 @@ package relay
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -15,9 +17,90 @@ type firstVisibleDeadlineState struct {
 type firstVisibleDispatchGuard struct {
 	ctx      context.Context
 	parent   context.Context
+	request  *relayRequest
 	cancel   context.CancelFunc
 	timer    *time.Timer
 	timedOut atomic.Bool
+}
+
+type firstVisibleResponseBody struct {
+	io.ReadCloser
+	timeoutSeconds int
+	parent         context.Context
+	mu             sync.Mutex
+	timedOut       bool
+	completed      bool
+	stopped        bool
+	closeOnce      sync.Once
+	timer          *time.Timer
+}
+
+func (body *firstVisibleResponseBody) Read(payload []byte) (int, error) {
+	n, err := body.ReadCloser.Read(payload)
+	body.mu.Lock()
+	if err == io.EOF {
+		body.completed = true
+	}
+	timedOut := body.timedOut
+	body.mu.Unlock()
+	if timedOut {
+		return n, fmt.Errorf("%w (%ds)", errFirstVisibleOutputTimeout, body.timeoutSeconds)
+	}
+	return n, err
+}
+
+func (body *firstVisibleResponseBody) Close() error {
+	var closeErr error
+	body.closeOnce.Do(func() {
+		closeErr = body.ReadCloser.Close()
+	})
+	return closeErr
+}
+
+func (body *firstVisibleResponseBody) Stop() {
+	if body == nil {
+		return
+	}
+	body.mu.Lock()
+	body.stopped = true
+	if body.timer != nil {
+		body.timer.Stop()
+	}
+	body.mu.Unlock()
+}
+
+func (g *firstVisibleDispatchGuard) watchResponseBody(body io.ReadCloser, timeoutSeconds int) *firstVisibleResponseBody {
+	watched := &firstVisibleResponseBody{
+		ReadCloser:     body,
+		timeoutSeconds: timeoutSeconds,
+		parent:         g.parent,
+	}
+	if g == nil || timeoutSeconds <= 0 || g.request == nil {
+		return watched
+	}
+	remaining, ok := g.request.remainingFirstVisibleDeadline()
+	if !ok {
+		return watched
+	}
+	if remaining <= 0 {
+		watched.mu.Lock()
+		watched.timedOut = true
+		watched.mu.Unlock()
+		_ = watched.Close()
+		return watched
+	}
+
+	watched.timer = time.AfterFunc(remaining, func() {
+		watched.mu.Lock()
+		if watched.stopped || watched.completed || watched.parent.Err() != nil {
+			watched.mu.Unlock()
+			return
+		}
+		watched.timedOut = true
+		watched.mu.Unlock()
+		_ = watched.Close()
+	})
+	return watched
 }
 
 func (req *relayRequest) ensureFirstVisibleDeadlineState() *firstVisibleDeadlineState {
@@ -36,7 +119,7 @@ func (req *relayRequest) ensureFirstVisibleDeadlineState() *firstVisibleDeadline
 // fallback time. Paths that arm the deadline are all real upstream dispatches.
 func (req *relayRequest) withFirstVisibleDeadline(parent context.Context, seconds int) *firstVisibleDispatchGuard {
 	if req == nil || seconds <= 0 {
-		return &firstVisibleDispatchGuard{ctx: parent, parent: parent, cancel: func() {}}
+		return &firstVisibleDispatchGuard{ctx: parent, parent: parent, request: req, cancel: func() {}}
 	}
 
 	state := req.ensureFirstVisibleDeadlineState()
@@ -52,7 +135,7 @@ func (req *relayRequest) withFirstVisibleDeadline(parent context.Context, second
 	state.mu.Unlock()
 
 	ctx, cancel := context.WithCancel(parent)
-	guard := &firstVisibleDispatchGuard{ctx: ctx, parent: parent, cancel: cancel}
+	guard := &firstVisibleDispatchGuard{ctx: ctx, parent: parent, request: req, cancel: cancel}
 	remaining := time.Until(deadline)
 	if remaining <= 0 {
 		guard.timedOut.Store(true)

@@ -3,6 +3,7 @@ package helper
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -149,6 +150,9 @@ func fetchOpenAIModels(client *http.Client, ctx context.Context, request model.C
 	if parseErr = modelListApplicationError(result.Error); parseErr != nil {
 		return nil, parseErr
 	}
+	if parseErr = validateDecodedModelListField("data", result.Data); parseErr != nil {
+		return nil, parseErr
+	}
 
 	models := make([]string, 0, len(result.Data))
 	for _, m := range result.Data {
@@ -204,6 +208,9 @@ func fetchGeminiModels(client *http.Client, ctx context.Context, request model.C
 				return parseErr
 			}
 			if parseErr = modelListApplicationError(result.Error); parseErr != nil {
+				return parseErr
+			}
+			if parseErr = validateDecodedModelListField("models", result.Models); parseErr != nil {
 				return parseErr
 			}
 
@@ -285,6 +292,9 @@ func fetchAnthropicModels(client *http.Client, ctx context.Context, request mode
 			if parseErr = modelListApplicationError(result.Error); parseErr != nil {
 				return parseErr
 			}
+			if parseErr = validateDecodedModelListField("data", result.Data); parseErr != nil {
+				return parseErr
+			}
 
 			for _, m := range result.Data {
 				allModels = append(allModels, m.ID)
@@ -316,8 +326,18 @@ func decodeAndDrainJSONBody(body io.ReadCloser, target any) error {
 	if err := decoder.Decode(target); err != nil {
 		return err
 	}
-	_, err := io.Copy(io.Discard, io.MultiReader(decoder.Buffered(), body))
-	return err
+	var trailing any
+	parseErr := decoder.Decode(&trailing)
+	if parseErr == nil {
+		parseErr = fmt.Errorf("decode response body: unexpected trailing JSON value")
+	} else if errors.Is(parseErr, io.EOF) {
+		parseErr = nil
+	}
+	_, drainErr := io.Copy(io.Discard, io.MultiReader(decoder.Buffered(), body))
+	if parseErr != nil {
+		return parseErr
+	}
+	return drainErr
 }
 
 func readModelListHTTPError(resp *http.Response) error {
@@ -332,6 +352,24 @@ func modelListApplicationError(raw json.RawMessage) error {
 		return nil
 	}
 	return fmt.Errorf("fetch models failed: upstream error envelope present")
+}
+
+func validateModelListField(field string, raw json.RawMessage) error {
+	if len(raw) == 0 {
+		return fmt.Errorf("fetch models failed: response is missing %s", field)
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil || items == nil {
+		return fmt.Errorf("fetch models failed: response field %s must be an array", field)
+	}
+	return nil
+}
+
+func validateDecodedModelListField[T any](field string, items []T) error {
+	if items == nil {
+		return fmt.Errorf("fetch models failed: response field %s must be an array", field)
+	}
+	return nil
 }
 
 // KeyModelResult 单个 key 拉取模型的结果

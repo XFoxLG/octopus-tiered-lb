@@ -24,11 +24,16 @@ func TestChannelProbeDrainsSuccessfulLargeResponses(t *testing.T) {
 
 	const key = "sk-large-probe-response"
 	body := strings.Repeat("x", 16*1024)
+	successBody := `{"data":[{"id":"` + body + `"}]}`
 	for _, statusCode := range []int{http.StatusOK, http.StatusTooManyRequests} {
 		t.Run(http.StatusText(statusCode), func(t *testing.T) {
 			relaylog.SetCacheForTest(nil)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(statusCode)
+				if statusCode == http.StatusOK {
+					_, _ = io.WriteString(w, successBody)
+					return
+				}
 				_, _ = io.WriteString(w, body)
 			}))
 			t.Cleanup(server.Close)

@@ -907,6 +907,12 @@ func (ra *relayAttempt) sendAndHandleRequest(ctx context.Context, outboundReques
 		}
 		return 0, fmt.Errorf("failed to send request: %w", err)
 	}
+	streaming := ra.internalRequest.Stream != nil && *ra.internalRequest.Stream
+	if dispatchGuard != nil && !streaming {
+		watchedBody := dispatchGuard.watchResponseBody(response.Body, ra.firstTokenTimeOutSec)
+		response.Body = watchedBody
+		defer watchedBody.Stop()
+	}
 	defer response.Body.Close()
 	stopBodyCancel := context.AfterFunc(ctx, func() { _ = response.Body.Close() })
 	defer stopBodyCancel()
@@ -923,7 +929,7 @@ func (ra *relayAttempt) sendAndHandleRequest(ctx context.Context, outboundReques
 	if err != nil {
 		return statusCode, err
 	}
-	if ra.internalRequest.Stream != nil && *ra.internalRequest.Stream {
+	if streaming {
 		if err := ra.handleStreamResponse(ctx, response); err != nil {
 			var upstream *upstreamHTTPError
 			if errors.As(err, &upstream) {

@@ -6,7 +6,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +21,7 @@ import (
 	"github.com/lingyuins/octopus/internal/op/relaylog"
 	"github.com/lingyuins/octopus/internal/op/setting"
 	"github.com/lingyuins/octopus/internal/transformer/inbound"
+	"github.com/lingyuins/octopus/internal/utils/xurl"
 )
 
 func TestHandlerRetryStartsWithFreshProtocolState(testContext *testing.T) {
@@ -291,6 +295,105 @@ func TestHandlerFirstVisibleTimeoutReturnsGatewayTimeoutWithoutRetry(testContext
 	if err := jsonAPI.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
 		testContext.Fatalf("expected one JSON timeout error: %v; body=%s", err, recorder.Body.String())
 	}
+}
+
+func TestHandlerNonStreamingFirstVisibleTimeoutClosesBodyWithoutRetry(testContext *testing.T) {
+	if runIndependentRequestTestInSubprocess(testContext) {
+		return
+	}
+
+	xurl.SetSSRFAllowPrivateForTest(true)
+	testContext.Cleanup(func() { xurl.SetSSRFAllowPrivateForTest(false) })
+
+	var upstreamCalls atomic.Int32
+	headersSent := make(chan struct{})
+	bodyClosed := make(chan struct{})
+	releaseUpstream := make(chan struct{})
+	var closeReleaseOnce sync.Once
+	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		upstreamCalls.Add(1)
+		writer.Header().Set("Content-Type", "application/json")
+		writer.WriteHeader(http.StatusOK)
+		writer.(http.Flusher).Flush()
+		<-releaseUpstream
+	}))
+	testContext.Cleanup(func() {
+		closeReleaseOnce.Do(func() { close(releaseUpstream) })
+		upstream.Close()
+	})
+
+	fixtureTransport := &http.Transport{}
+	testContext.Cleanup(fixtureTransport.CloseIdleConnections)
+	fixtureClient, err := client.GetHTTPClientSystemProxy(false)
+	if err != nil {
+		testContext.Fatal(err)
+	}
+	originalTransport := fixtureClient.Transport
+	fixtureClient.Transport = fixtureTransport
+	testContext.Cleanup(func() { fixtureClient.Transport = originalTransport })
+	upstreamURL, err := url.Parse(upstream.URL)
+	if err != nil {
+		testContext.Fatal(err)
+	}
+	fixtureID := prepareIndependentRequestFixture(testContext, func(request *http.Request) (*http.Response, error) {
+		forwarded := request.Clone(request.Context())
+		targetURL := *upstreamURL
+		targetURL.Path = request.URL.Path
+		targetURL.RawQuery = request.URL.RawQuery
+		forwarded.URL = &targetURL
+		forwarded.Host = targetURL.Host
+		response, err := fixtureTransport.RoundTrip(forwarded)
+		if err != nil {
+			return nil, err
+		}
+		response.Body = newSignalCloseReadCloser(response.Body, bodyClosed)
+		close(headersSent)
+		return response, nil
+	})
+	fixtureGroup, err := group.GroupGet(fixtureID, context.Background())
+	if err != nil {
+		testContext.Fatal(err)
+	}
+	fixtureGroup.FirstTokenTimeOut = 1
+	fixtureGroup.RelayRouteRetries = 3
+	group.GetCache().Set(fixtureID, *fixtureGroup)
+	group.RebuildIndexes()
+	if err := setting.SetString(appmodel.SettingKeyRelayMaxTotalAttempts, "4"); err != nil {
+		testContext.Fatal(err)
+	}
+
+	recorder := serveIndependentFixtureRequest(`{"model":"creative-fixture","messages":[{"role":"user","content":"Continue the story"}]}`)
+	if recorder.Code != http.StatusGatewayTimeout || upstreamCalls.Load() != 1 {
+		testContext.Fatalf("non-stream first-visible timeout must close the body and return one 504: status=%d calls=%d body=%s",
+			recorder.Code, upstreamCalls.Load(), recorder.Body.String())
+	}
+	closeReleaseOnce.Do(func() { close(releaseUpstream) })
+	select {
+	case <-headersSent:
+	default:
+		testContext.Fatal("upstream response headers were not sent before the timeout")
+	}
+	select {
+	case <-bodyClosed:
+	default:
+		testContext.Fatal("upstream response body was not closed after the timeout")
+	}
+}
+
+type signalCloseReadCloser struct {
+	io.ReadCloser
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newSignalCloseReadCloser(body io.ReadCloser, closed chan struct{}) *signalCloseReadCloser {
+	return &signalCloseReadCloser{ReadCloser: body, closed: closed}
+}
+
+func (body *signalCloseReadCloser) Close() error {
+	err := body.ReadCloser.Close()
+	body.once.Do(func() { close(body.closed) })
+	return err
 }
 
 func TestHandlerFirstVisibleTimeoutIncludesPreDispatchTime(testContext *testing.T) {
