@@ -126,6 +126,56 @@ func TestSystemProbeModelSyncRecordsSuccessFailureAndRedactsSecrets(t *testing.T
 	}
 }
 
+func TestSystemProbeModelSyncUsesParsedErrorEnvelopeOutcome(t *testing.T) {
+	setupHelperDB(t)
+	relaylog.SetCacheForTest(nil)
+	t.Cleanup(func() { relaylog.SetCacheForTest(nil) })
+	xurl.SetSSRFAllowPrivateForTest(true)
+	t.Cleanup(func() { xurl.SetSSRFAllowPrivateForTest(false) })
+
+	const secret = "sk-system-probe-error-envelope"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"error":{"message":"quota exhausted","type":"insufficient_quota"}}`)
+	}))
+	t.Cleanup(server.Close)
+
+	result, err := FetchModelsPerKey(
+		WithSystemProbeSource(context.Background(), SystemProbeSourceModelSync),
+		appmodel.Channel{
+			ID:       42,
+			Name:     "sync-error-channel",
+			Type:     outbound.OutboundTypeOpenAIChat,
+			BaseUrls: []appmodel.BaseUrl{{URL: server.URL}},
+			Keys:     []appmodel.ChannelKey{{ID: 102, Enabled: true, ChannelKey: secret}},
+		},
+	)
+	if err != nil {
+		t.Fatalf("FetchModelsPerKey() error = %v", err)
+	}
+	if len(result.Results) != 1 || result.Results[0].Passed {
+		t.Fatalf("per-key result = %#v, want one failed result", result.Results)
+	}
+
+	logs := waitForSystemProbeLogs(t, 1)
+	if len(logs) != 1 {
+		t.Fatalf("system probe logs = %d, want exactly one: %#v", len(logs), logs)
+	}
+	entry := logs[0]
+	if entry.GenerationOutcome != appmodel.RelayLogGenerationFailed ||
+		entry.UpstreamOutcome != appmodel.RelayLogUpstreamFailed ||
+		entry.Attempts[0].Status != appmodel.AttemptFailed {
+		t.Fatalf("system probe outcome disagrees with model parser: %#v", entry)
+	}
+	if entry.RequestAPIKeyName == secret || strings.Contains(entry.Error, secret) {
+		t.Fatalf("system probe log leaked the key: %#v", entry)
+	}
+}
+
 func TestSystemProbeKeyHealthRecordsModelsAndFallbackSeparately(t *testing.T) {
 	setupHelperDB(t)
 	relaylog.SetCacheForTest(nil)

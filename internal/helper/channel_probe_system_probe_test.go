@@ -191,3 +191,58 @@ func TestKeyHealthProbeRejectsUnreadableAcceptedResponses(t *testing.T) {
 		})
 	}
 }
+
+func TestKeyHealthProbeRejectsSuccessfulHTTPErrorEnvelope(t *testing.T) {
+	setupHelperDB(t)
+	relaylog.SetCacheForTest(nil)
+	t.Cleanup(func() { relaylog.SetCacheForTest(nil) })
+	xurl.SetSSRFAllowPrivateForTest(true)
+	t.Cleanup(func() { xurl.SetSSRFAllowPrivateForTest(false) })
+
+	var postCount atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			postCount.Add(1)
+			http.Error(w, "unexpected fallback", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"error":{"message":"quota exhausted","type":"insufficient_quota"}}`)
+	}))
+	t.Cleanup(server.Close)
+
+	summary, err := TestChannel(
+		WithSystemProbeSource(context.Background(), SystemProbeSourceKeyHealth),
+		appmodel.Channel{
+			ID:       74,
+			Type:     outbound.OutboundTypeOpenAIChat,
+			BaseUrls: []appmodel.BaseUrl{{URL: server.URL}},
+			Keys:     []appmodel.ChannelKey{{ID: 704, Enabled: true, ChannelKey: "sk-error-envelope"}},
+			Model:    "model-a",
+		},
+	)
+	if err != nil {
+		t.Fatalf("TestChannel() error = %v", err)
+	}
+	if summary.Passed || len(summary.Results) != 1 || summary.Results[0].Passed {
+		t.Fatalf("TestChannel() summary = %#v, want one failed result", summary)
+	}
+	if !strings.Contains(summary.Results[0].Message, "upstream error") {
+		t.Fatalf("message = %q, want upstream error diagnostic", summary.Results[0].Message)
+	}
+	if postCount.Load() != 0 {
+		t.Fatalf("model fallback POST count = %d, want 0", postCount.Load())
+	}
+
+	logs := waitForSystemProbeLogs(t, 1)
+	if len(logs) != 1 {
+		t.Fatalf("system probe logs = %d, want exactly 1: %#v", len(logs), logs)
+	}
+	entry := logs[0]
+	if entry.HTTPStatus != http.StatusOK ||
+		entry.GenerationOutcome != appmodel.RelayLogGenerationFailed ||
+		entry.UpstreamOutcome != appmodel.RelayLogUpstreamFailed {
+		t.Fatalf("HTTP 200 error envelope was misclassified: %#v", entry)
+	}
+}

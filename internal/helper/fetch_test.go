@@ -3,6 +3,7 @@ package helper
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,23 @@ import (
 	"github.com/lingyuins/octopus/internal/transformer/outbound"
 	"github.com/lingyuins/octopus/internal/utils/xurl"
 )
+
+type eofTrackingReadCloser struct {
+	reader     io.Reader
+	reachedEOF bool
+}
+
+func (body *eofTrackingReadCloser) Read(data []byte) (int, error) {
+	n, err := body.reader.Read(data)
+	if err == io.EOF {
+		body.reachedEOF = true
+	}
+	return n, err
+}
+
+func (body *eofTrackingReadCloser) Close() error {
+	return nil
+}
 
 // modelsUpstream 起一个按 Authorization Bearer token 返回不同模型列表的假上游。
 // token 不在表里 → 401（让对应 key 抓取失败）。
@@ -113,8 +131,11 @@ func TestFetchModelsPerKeyReturnsKeyID(t *testing.T) {
 		if r.Passed {
 			t.Errorf("key 303 passed = true, want false (upstream returns 401)")
 		}
-		if r.Message == "" {
-			t.Error("key 303 message is empty; failed results should carry a reason")
+		if r.Message != "fetch models failed: status 401" {
+			t.Errorf("key 303 message = %q, want status-only failure", r.Message)
+		}
+		if strings.Contains(r.Message, "unknown token") {
+			t.Errorf("key 303 message exposes upstream response body: %q", r.Message)
 		}
 		if len(r.Models) != 0 {
 			t.Errorf("key 303 models = %v, want empty for a failed fetch", r.Models)
@@ -171,5 +192,101 @@ func TestFetchModelsPerKeyShortTimeoutUsesSameSemantics(t *testing.T) {
 	}
 	if len(result.AllModels) != 3 {
 		t.Errorf("AllModels = %v, want the 3-model union", result.AllModels)
+	}
+}
+
+func TestFetchModelsRejectsSuccessfulHTTPErrorEnvelopes(t *testing.T) {
+	xurl.SetSSRFAllowPrivateForTest(true)
+	t.Cleanup(func() { xurl.SetSSRFAllowPrivateForTest(false) })
+
+	for _, tc := range []struct {
+		name        string
+		channelType outbound.OutboundType
+		body        string
+		header      string
+	}{
+		{
+			name:        "openai",
+			channelType: outbound.OutboundTypeOpenAIChat,
+			body:        `{"error":{"message":"quota exhausted","type":"insufficient_quota","code":"quota"}}`,
+			header:      "Authorization",
+		},
+		{
+			name:        "gemini",
+			channelType: outbound.OutboundTypeGemini,
+			body:        `{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"quota exhausted"}}`,
+			header:      "X-Goog-Api-Key",
+		},
+		{
+			name:        "anthropic",
+			channelType: outbound.OutboundTypeAnthropic,
+			body:        `{"type":"error","error":{"type":"rate_limit_error","message":"quota exhausted"}}`,
+			header:      "X-Api-Key",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if got := r.Header.Get(tc.header); got == "" {
+					t.Errorf("missing %s header", tc.header)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(server.Close)
+
+			request := model.Channel{
+				Type:     tc.channelType,
+				BaseUrls: []model.BaseUrl{{URL: server.URL}},
+				Keys:     []model.ChannelKey{{Enabled: true, ChannelKey: "sk-test"}},
+			}
+			_, err := FetchModels(context.Background(), request)
+			if err == nil {
+				t.Fatal("FetchModels() error = nil, want application error")
+			}
+			if err.Error() != "fetch models failed: upstream error envelope present" {
+				t.Fatalf("FetchModels() error = %q, want redacted application-error diagnostic", err)
+			}
+			for _, sensitive := range []string{"quota exhausted", "insufficient_quota", "RESOURCE_EXHAUSTED", "rate_limit_error"} {
+				if strings.Contains(err.Error(), sensitive) {
+					t.Fatalf("FetchModels() error exposes %q: %q", sensitive, err)
+				}
+			}
+
+			perKey, err := FetchModelsPerKey(context.Background(), request)
+			if err != nil {
+				t.Fatalf("FetchModelsPerKey() error = %v", err)
+			}
+			if len(perKey.Results) != 1 || perKey.Results[0].Passed {
+				t.Fatalf("per-key result = %#v, want one failed key result", perKey.Results)
+			}
+			if len(perKey.AllModels) != 0 {
+				t.Fatalf("AllModels = %v, want empty", perKey.AllModels)
+			}
+			for _, sensitive := range []string{"quota exhausted", "insufficient_quota", "RESOURCE_EXHAUSTED", "rate_limit_error"} {
+				if strings.Contains(perKey.Results[0].Message, sensitive) {
+					t.Fatalf("per-key message exposes %q: %q", sensitive, perKey.Results[0].Message)
+				}
+			}
+		})
+	}
+}
+
+func TestReadModelListHTTPErrorRedactsBodyAndDrainsToEOF(t *testing.T) {
+	responseBody := `{"error":{"message":"private upstream detail","code":"credential-like-value"}}`
+	body := &eofTrackingReadCloser{reader: strings.NewReader(responseBody)}
+	err := readModelListHTTPError(&http.Response{
+		StatusCode: http.StatusTooManyRequests,
+		Body:       body,
+	})
+	if err == nil || err.Error() != "fetch models failed: status 429" {
+		t.Fatalf("readModelListHTTPError() = %v, want status-only HTTP 429 error", err)
+	}
+	if strings.Contains(err.Error(), "private upstream detail") ||
+		strings.Contains(err.Error(), "credential-like-value") {
+		t.Fatalf("error exposes response body: %v", err)
+	}
+	if !body.reachedEOF {
+		t.Fatal("response body was not drained to EOF")
 	}
 }

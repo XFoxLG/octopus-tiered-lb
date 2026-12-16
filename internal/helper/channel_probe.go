@@ -1,7 +1,9 @@
 package helper
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -195,12 +197,34 @@ func doChannelProbeRequest(client *http.Client, req *http.Request) (int, string,
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusOK {
+		beginSystemProbeBodyParsing(resp.Body)
+		var parseErr error
+		defer func() { completeSystemProbeBodyParsing(resp.Body, parseErr) }()
+		var preview boundedProbePreview
+		reader := io.TeeReader(resp.Body, &preview)
+		var envelope struct {
+			Error json.RawMessage `json:"error"`
+		}
+		decodeErr := json.NewDecoder(reader).Decode(&envelope)
+		if _, err := io.Copy(io.Discard, reader); err != nil {
+			parseErr = fmt.Errorf("read response body: %w", err)
+			return resp.StatusCode, preview.String(), parseErr
+		}
+		bodyText := strings.TrimSpace(preview.String())
+		if decodeErr == nil && len(envelope.Error) > 0 && string(envelope.Error) != "null" {
+			parseErr = modelListApplicationError(envelope.Error)
+			return resp.StatusCode, bodyText, parseErr
+		}
+		return resp.StatusCode, bodyText, nil
+	}
+
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if err != nil {
 		return resp.StatusCode, "", fmt.Errorf("read response body: %w", err)
 	}
 	bodyText := strings.TrimSpace(string(body))
-	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusTooManyRequests {
+	if resp.StatusCode == http.StatusTooManyRequests {
 		if _, err := io.Copy(io.Discard, resp.Body); err != nil {
 			return resp.StatusCode, bodyText, fmt.Errorf("read response body: %w", err)
 		}
@@ -210,6 +234,28 @@ func doChannelProbeRequest(client *http.Client, req *http.Request) (int, string,
 		bodyText = resp.Status
 	}
 	return resp.StatusCode, bodyText, fmt.Errorf("upstream error: %d", resp.StatusCode)
+}
+
+type boundedProbePreview struct {
+	buffer bytes.Buffer
+}
+
+func (preview *boundedProbePreview) Write(data []byte) (int, error) {
+	const maxPreviewBytes = 4096
+	written := len(data)
+	remaining := maxPreviewBytes - preview.buffer.Len()
+	if remaining > 0 {
+		previewData := data
+		if len(previewData) > remaining {
+			previewData = previewData[:remaining]
+		}
+		_, _ = preview.buffer.Write(previewData)
+	}
+	return written, nil
+}
+
+func (preview *boundedProbePreview) String() string {
+	return preview.buffer.String()
 }
 
 // fallbackModelName 返回渠道配置中可用的一个模型名，用于连通性探测失败后的
