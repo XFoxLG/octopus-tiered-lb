@@ -22,7 +22,7 @@ func FetchModels(ctx context.Context, request model.Channel) ([]string, error) {
 
 	client, err := ChannelHttpClient(&request)
 	if err != nil {
-		return nil, err
+		return nil, sanitizeHTTPClientConfigurationError(err)
 	}
 	client = instrumentSystemProbeClient(client, request, systemProbeSource(ctx))
 	return fetchModelsWithClient(client, ctx, request)
@@ -37,7 +37,7 @@ func FetchModelsShortTimeout(ctx context.Context, request model.Channel) ([]stri
 
 	client, err := ChannelShortTimeoutHttpClient(&request)
 	if err != nil {
-		return nil, err
+		return nil, sanitizeHTTPClientConfigurationError(err)
 	}
 	client = instrumentSystemProbeClient(client, request, systemProbeSource(ctx))
 	return fetchModelsWithClient(client, ctx, request)
@@ -131,7 +131,7 @@ func fetchOpenAIModels(client *http.Client, ctx context.Context, request model.C
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, sanitizeUpstreamRequestError(err)
 	}
 	defer resp.Body.Close()
 	beginSystemProbeBodyParsing(resp.Body)
@@ -191,7 +191,7 @@ func fetchGeminiModels(client *http.Client, ctx context.Context, request model.C
 
 			resp, err := client.Do(req)
 			if err != nil {
-				return err
+				return sanitizeUpstreamRequestError(err)
 			}
 			defer resp.Body.Close()
 			beginSystemProbeBodyParsing(resp.Body)
@@ -273,7 +273,7 @@ func fetchAnthropicModels(client *http.Client, ctx context.Context, request mode
 
 			resp, err := client.Do(req)
 			if err != nil {
-				return err
+				return sanitizeUpstreamRequestError(err)
 			}
 			defer resp.Body.Close()
 			beginSystemProbeBodyParsing(resp.Body)
@@ -403,7 +403,7 @@ func FetchModelsPerKey(ctx context.Context, request model.Channel) (*FetchModels
 
 	client, err := ChannelHttpClient(&request)
 	if err != nil {
-		return nil, err
+		return nil, sanitizeHTTPClientConfigurationError(err)
 	}
 	return fetchModelsPerKeyWithClient(ctx, client, request)
 }
@@ -420,7 +420,7 @@ func FetchModelsPerKeyShortTimeout(ctx context.Context, request model.Channel) (
 
 	client, err := ChannelShortTimeoutHttpClient(&request)
 	if err != nil {
-		return nil, err
+		return nil, sanitizeHTTPClientConfigurationError(err)
 	}
 	return fetchModelsPerKeyWithClient(ctx, client, request)
 }

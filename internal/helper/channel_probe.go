@@ -194,7 +194,7 @@ func performGeminiConnectivityRequest(ctx context.Context, client *http.Client, 
 func doChannelProbeRequest(client *http.Client, req *http.Request, modelsField string) (int, string, error) {
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, "", err
+		return 0, "", sanitizeUpstreamRequestError(err)
 	}
 	defer resp.Body.Close()
 
