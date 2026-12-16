@@ -151,6 +151,10 @@ func redactProbeDetail(body string, secrets ...string) string {
 		if len(trimmed) < 8 {
 			continue
 		}
+		escaped, err := json.Marshal(trimmed)
+		if err == nil {
+			redacted = strings.ReplaceAll(redacted, string(escaped[1:len(escaped)-1]), "[redacted]")
+		}
 		redacted = strings.ReplaceAll(redacted, trimmed, "[redacted]")
 	}
 	redacted = redactBearerTokens(redacted)

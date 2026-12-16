@@ -44,7 +44,14 @@ func TestConnectionCatalogUsesSelectedInterfaceAndKey(t *testing.T) {
 	}
 }
 func TestConnectionCatalogRejectsMalformedAndRepeatingPages(t *testing.T) {
-	for _, body := range []string{`{"error":{"message":"unavailable"}}`, `{"data":null}`, `{"data":[{"id":"m"}],"has_more":true,"last_id":"m"}`} {
+	for _, body := range []string{
+		"",
+		"upstream unavailable",
+		`{"data":[`,
+		`{"error":{"message":"unavailable"}}`,
+		`{"data":null}`,
+		`{"data":[{"id":"m"}],"has_more":true,"last_id":"m"}`,
+	} {
 		t.Run(body, func(t *testing.T) {
 			count := 0
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { count++; fmt.Fprint(w, body) }))

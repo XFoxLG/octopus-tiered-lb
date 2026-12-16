@@ -3,6 +3,7 @@ package helper
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,7 +22,7 @@ func FetchModels(ctx context.Context, request model.Channel) ([]string, error) {
 
 	client, err := ChannelHttpClient(&request)
 	if err != nil {
-		return nil, err
+		return nil, sanitizeHTTPClientConfigurationError(err)
 	}
 	client = instrumentSystemProbeClient(client, request, systemProbeSource(ctx))
 	return fetchModelsWithClient(client, ctx, request)
@@ -36,7 +37,7 @@ func FetchModelsShortTimeout(ctx context.Context, request model.Channel) ([]stri
 
 	client, err := ChannelShortTimeoutHttpClient(&request)
 	if err != nil {
-		return nil, err
+		return nil, sanitizeHTTPClientConfigurationError(err)
 	}
 	client = instrumentSystemProbeClient(client, request, systemProbeSource(ctx))
 	return fetchModelsWithClient(client, ctx, request)
@@ -130,7 +131,7 @@ func fetchOpenAIModels(client *http.Client, ctx context.Context, request model.C
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, sanitizeUpstreamRequestError(err)
 	}
 	defer resp.Body.Close()
 	beginSystemProbeBodyParsing(resp.Body)
@@ -147,6 +148,9 @@ func fetchOpenAIModels(client *http.Client, ctx context.Context, request model.C
 		return nil, parseErr
 	}
 	if parseErr = modelListApplicationError(result.Error); parseErr != nil {
+		return nil, parseErr
+	}
+	if parseErr = validateDecodedModelListField("data", result.Data); parseErr != nil {
 		return nil, parseErr
 	}
 
@@ -187,7 +191,7 @@ func fetchGeminiModels(client *http.Client, ctx context.Context, request model.C
 
 			resp, err := client.Do(req)
 			if err != nil {
-				return err
+				return sanitizeUpstreamRequestError(err)
 			}
 			defer resp.Body.Close()
 			beginSystemProbeBodyParsing(resp.Body)
@@ -204,6 +208,9 @@ func fetchGeminiModels(client *http.Client, ctx context.Context, request model.C
 				return parseErr
 			}
 			if parseErr = modelListApplicationError(result.Error); parseErr != nil {
+				return parseErr
+			}
+			if parseErr = validateDecodedModelListField("models", result.Models); parseErr != nil {
 				return parseErr
 			}
 
@@ -266,7 +273,7 @@ func fetchAnthropicModels(client *http.Client, ctx context.Context, request mode
 
 			resp, err := client.Do(req)
 			if err != nil {
-				return err
+				return sanitizeUpstreamRequestError(err)
 			}
 			defer resp.Body.Close()
 			beginSystemProbeBodyParsing(resp.Body)
@@ -283,6 +290,9 @@ func fetchAnthropicModels(client *http.Client, ctx context.Context, request mode
 				return parseErr
 			}
 			if parseErr = modelListApplicationError(result.Error); parseErr != nil {
+				return parseErr
+			}
+			if parseErr = validateDecodedModelListField("data", result.Data); parseErr != nil {
 				return parseErr
 			}
 
@@ -316,8 +326,18 @@ func decodeAndDrainJSONBody(body io.ReadCloser, target any) error {
 	if err := decoder.Decode(target); err != nil {
 		return err
 	}
-	_, err := io.Copy(io.Discard, io.MultiReader(decoder.Buffered(), body))
-	return err
+	var trailing any
+	parseErr := decoder.Decode(&trailing)
+	if parseErr == nil {
+		parseErr = fmt.Errorf("decode response body: unexpected trailing JSON value")
+	} else if errors.Is(parseErr, io.EOF) {
+		parseErr = nil
+	}
+	_, drainErr := io.Copy(io.Discard, io.MultiReader(decoder.Buffered(), body))
+	if parseErr != nil {
+		return parseErr
+	}
+	return drainErr
 }
 
 func readModelListHTTPError(resp *http.Response) error {
@@ -332,6 +352,24 @@ func modelListApplicationError(raw json.RawMessage) error {
 		return nil
 	}
 	return fmt.Errorf("fetch models failed: upstream error envelope present")
+}
+
+func validateModelListField(field string, raw json.RawMessage) error {
+	if len(raw) == 0 {
+		return fmt.Errorf("fetch models failed: response is missing %s", field)
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil || items == nil {
+		return fmt.Errorf("fetch models failed: response field %s must be an array", field)
+	}
+	return nil
+}
+
+func validateDecodedModelListField[T any](field string, items []T) error {
+	if items == nil {
+		return fmt.Errorf("fetch models failed: response field %s must be an array", field)
+	}
+	return nil
 }
 
 // KeyModelResult 单个 key 拉取模型的结果
@@ -365,7 +403,7 @@ func FetchModelsPerKey(ctx context.Context, request model.Channel) (*FetchModels
 
 	client, err := ChannelHttpClient(&request)
 	if err != nil {
-		return nil, err
+		return nil, sanitizeHTTPClientConfigurationError(err)
 	}
 	return fetchModelsPerKeyWithClient(ctx, client, request)
 }
@@ -382,7 +420,7 @@ func FetchModelsPerKeyShortTimeout(ctx context.Context, request model.Channel) (
 
 	client, err := ChannelShortTimeoutHttpClient(&request)
 	if err != nil {
-		return nil, err
+		return nil, sanitizeHTTPClientConfigurationError(err)
 	}
 	return fetchModelsPerKeyWithClient(ctx, client, request)
 }

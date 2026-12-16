@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -172,7 +173,7 @@ func performOpenAICompatibleConnectivityRequest(ctx context.Context, client *htt
 			req.Header.Set(header.HeaderKey, header.HeaderValue)
 		}
 	}
-	return doChannelProbeRequest(client, req)
+	return doChannelProbeRequest(client, req, "data")
 }
 
 func performGeminiConnectivityRequest(ctx context.Context, client *http.Client, request appmodel.Channel, baseURL, apiKey string) (int, string, error) {
@@ -187,13 +188,13 @@ func performGeminiConnectivityRequest(ctx context.Context, client *http.Client, 
 			req.Header.Set(header.HeaderKey, header.HeaderValue)
 		}
 	}
-	return doChannelProbeRequest(client, req)
+	return doChannelProbeRequest(client, req, "models")
 }
 
-func doChannelProbeRequest(client *http.Client, req *http.Request) (int, string, error) {
+func doChannelProbeRequest(client *http.Client, req *http.Request, modelsField string) (int, string, error) {
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, "", err
+		return 0, "", sanitizeUpstreamRequestError(err)
 	}
 	defer resp.Body.Close()
 
@@ -204,16 +205,41 @@ func doChannelProbeRequest(client *http.Client, req *http.Request) (int, string,
 		var preview boundedProbePreview
 		reader := io.TeeReader(resp.Body, &preview)
 		var envelope struct {
-			Error json.RawMessage `json:"error"`
+			Error  json.RawMessage `json:"error"`
+			Data   json.RawMessage `json:"data"`
+			Models json.RawMessage `json:"models"`
 		}
-		decodeErr := json.NewDecoder(reader).Decode(&envelope)
-		if _, err := io.Copy(io.Discard, reader); err != nil {
+		decoder := json.NewDecoder(reader)
+		decodeErr := decoder.Decode(&envelope)
+		if decodeErr == nil {
+			var trailing any
+			trailingErr := decoder.Decode(&trailing)
+			if trailingErr == nil {
+				decodeErr = fmt.Errorf("unexpected trailing JSON value")
+			} else if !errors.Is(trailingErr, io.EOF) {
+				decodeErr = trailingErr
+			}
+		}
+		if decodeErr != nil {
+			parseErr = fmt.Errorf("decode response body: %w", decodeErr)
+		}
+		if _, err := io.Copy(io.Discard, io.MultiReader(decoder.Buffered(), reader)); err != nil {
 			parseErr = fmt.Errorf("read response body: %w", err)
-			return resp.StatusCode, preview.String(), parseErr
+			return resp.StatusCode, sanitizeChannelProbePreview(req, preview.String()), parseErr
 		}
-		bodyText := strings.TrimSpace(preview.String())
+		bodyText := sanitizeChannelProbePreview(req, preview.String())
+		if parseErr != nil {
+			return resp.StatusCode, bodyText, parseErr
+		}
 		if decodeErr == nil && len(envelope.Error) > 0 && string(envelope.Error) != "null" {
 			parseErr = modelListApplicationError(envelope.Error)
+			return resp.StatusCode, bodyText, parseErr
+		}
+		models := envelope.Data
+		if modelsField == "models" {
+			models = envelope.Models
+		}
+		if parseErr = validateModelListField(modelsField, models); parseErr != nil {
 			return resp.StatusCode, bodyText, parseErr
 		}
 		return resp.StatusCode, bodyText, nil
@@ -223,7 +249,7 @@ func doChannelProbeRequest(client *http.Client, req *http.Request) (int, string,
 	if err != nil {
 		return resp.StatusCode, "", fmt.Errorf("read response body: %w", err)
 	}
-	bodyText := strings.TrimSpace(string(body))
+	bodyText := sanitizeChannelProbePreview(req, string(body))
 	if resp.StatusCode == http.StatusTooManyRequests {
 		if _, err := io.Copy(io.Discard, resp.Body); err != nil {
 			return resp.StatusCode, bodyText, fmt.Errorf("read response body: %w", err)
@@ -234,6 +260,37 @@ func doChannelProbeRequest(client *http.Client, req *http.Request) (int, string,
 		bodyText = resp.Status
 	}
 	return resp.StatusCode, bodyText, fmt.Errorf("upstream error: %d", resp.StatusCode)
+}
+
+func sanitizeChannelProbePreview(req *http.Request, body string) string {
+	secrets := make([]string, 0, len(req.Header))
+	for headerName, values := range req.Header {
+		secrets = append(secrets, values...)
+		if !strings.EqualFold(headerName, "Authorization") {
+			continue
+		}
+		for _, value := range values {
+			if scheme, credential, found := strings.Cut(strings.TrimSpace(value), " "); found &&
+				(strings.EqualFold(scheme, "Bearer") || strings.EqualFold(scheme, "Basic")) {
+				secrets = append(secrets, strings.TrimSpace(credential))
+			}
+		}
+	}
+	if req.URL != nil {
+		for _, values := range req.URL.Query() {
+			secrets = append(secrets, values...)
+		}
+		if userInfo := req.URL.User; userInfo != nil {
+			if username := userInfo.Username(); username != "" {
+				secrets = append(secrets, username)
+			}
+			if userInfoValue, ok := userInfo.Password(); ok && userInfoValue != "" {
+				secrets = append(secrets, userInfoValue)
+			}
+		}
+	}
+	preview := redactProbeDetail(body, secrets...)
+	return truncateProbeText(preview, 4096)
 }
 
 type boundedProbePreview struct {

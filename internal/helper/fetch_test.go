@@ -3,6 +3,7 @@ package helper
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -264,6 +265,130 @@ func TestFetchModelsRejectsSuccessfulHTTPErrorEnvelopes(t *testing.T) {
 				if strings.Contains(perKey.Results[0].Message, sensitive) {
 					t.Fatalf("per-key message exposes %q: %q", sensitive, perKey.Results[0].Message)
 				}
+			}
+		})
+	}
+}
+
+func TestFetchModelsRejectsMalformedSuccessfulResponsesAcrossProtocols(t *testing.T) {
+	xurl.SetSSRFAllowPrivateForTest(true)
+	t.Cleanup(func() { xurl.SetSSRFAllowPrivateForTest(false) })
+
+	for _, body := range []struct {
+		name string
+		text string
+	}{
+		{name: "empty body"},
+		{name: "non-JSON", text: "upstream unavailable"},
+		{name: "truncated JSON", text: `{"data":[`},
+		{name: "missing model list", text: `{}`},
+		{name: "trailing garbage", text: `{"data":[]} trailing`},
+		{name: "multiple JSON values", text: `{"data":[]} {"data":[]}`},
+	} {
+		for _, channelType := range []struct {
+			name string
+			kind outbound.OutboundType
+		}{
+			{name: "openai", kind: outbound.OutboundTypeOpenAIChat},
+			{name: "gemini", kind: outbound.OutboundTypeGemini},
+			{name: "anthropic", kind: outbound.OutboundTypeAnthropic},
+		} {
+			t.Run(body.name+"/"+channelType.name, func(t *testing.T) {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(body.text))
+				}))
+				t.Cleanup(server.Close)
+
+				request := model.Channel{
+					Type:     channelType.kind,
+					BaseUrls: []model.BaseUrl{{URL: server.URL}},
+					Keys:     []model.ChannelKey{{ID: 701, Enabled: true, ChannelKey: "test-key"}},
+				}
+				if _, err := FetchModels(context.Background(), request); err == nil {
+					t.Fatal("FetchModels() error = nil, want malformed response failure")
+				}
+				perKey, err := FetchModelsPerKey(context.Background(), request)
+				if err != nil {
+					t.Fatalf("FetchModelsPerKey() error = %v", err)
+				}
+				if len(perKey.Results) != 1 || perKey.Results[0].Passed || len(perKey.Results[0].Models) != 0 {
+					t.Fatalf("per-key result = %#v, want one failed key with no models", perKey.Results)
+				}
+			})
+		}
+	}
+}
+
+func TestChannelProbeRejectsTrailingJSONContent(t *testing.T) {
+	xurl.SetSSRFAllowPrivateForTest(true)
+	t.Cleanup(func() { xurl.SetSSRFAllowPrivateForTest(false) })
+
+	for _, body := range []string{
+		`{"data":[]} trailing`,
+		`{"data":[]} {"data":[]}`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, body)
+			}))
+			t.Cleanup(server.Close)
+
+			summary, err := TestChannel(context.Background(), model.Channel{
+				Type:          outbound.OutboundTypeOpenAIChat,
+				BaseUrls:      []model.BaseUrl{{URL: server.URL}},
+				Keys:          []model.ChannelKey{{Enabled: true, ChannelKey: "test-key"}},
+				SkipModelTest: true,
+			})
+			if err != nil {
+				t.Fatalf("TestChannel() error = %v", err)
+			}
+			if summary.Passed || len(summary.Results) != 1 || summary.Results[0].Passed {
+				t.Fatalf("TestChannel() summary = %#v, want malformed JSON failure", summary)
+			}
+			if !strings.Contains(summary.Results[0].Message, "decode response body") {
+				t.Fatalf("message = %q, want trailing JSON parse diagnostic", summary.Results[0].Message)
+			}
+		})
+	}
+}
+
+func TestFetchModelsRejectsNullModelListFieldsAcrossProtocols(t *testing.T) {
+	xurl.SetSSRFAllowPrivateForTest(true)
+	t.Cleanup(func() { xurl.SetSSRFAllowPrivateForTest(false) })
+
+	for _, channelType := range []struct {
+		name string
+		kind outbound.OutboundType
+		body string
+	}{
+		{name: "openai", kind: outbound.OutboundTypeOpenAIChat, body: `{"data":null}`},
+		{name: "gemini", kind: outbound.OutboundTypeGemini, body: `{"models":null}`},
+		{name: "anthropic", kind: outbound.OutboundTypeAnthropic, body: `{"data":null}`},
+	} {
+		t.Run(channelType.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(channelType.body))
+			}))
+			t.Cleanup(server.Close)
+
+			request := model.Channel{
+				Type:     channelType.kind,
+				BaseUrls: []model.BaseUrl{{URL: server.URL}},
+				Keys:     []model.ChannelKey{{ID: 702, Enabled: true, ChannelKey: "test-key"}},
+			}
+			if _, err := FetchModels(context.Background(), request); err == nil {
+				t.Fatal("FetchModels() error = nil, want null model list failure")
+			}
+			perKey, err := FetchModelsPerKey(context.Background(), request)
+			if err != nil {
+				t.Fatalf("FetchModelsPerKey() error = %v", err)
+			}
+			if len(perKey.Results) != 1 || perKey.Results[0].Passed {
+				t.Fatalf("per-key result = %#v, want one failed key result", perKey.Results)
 			}
 		})
 	}
