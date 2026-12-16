@@ -94,84 +94,18 @@ func fetchConnectionModels(client *http.Client, ctx context.Context, channel mod
 		if err != nil {
 			return nil, err
 		}
-		body, readErr := io.ReadAll(io.LimitReader(response.Body, (4<<20)+1))
-		response.Body.Close()
-		if readErr != nil {
-			return nil, readErr
+		pageModels, nextCursor, totalPages, parseErr := parseConnectionCatalogResponse(response, cfg.Catalog.Format)
+		if parseErr != nil {
+			return nil, parseErr
 		}
-		if len(body) > 4<<20 {
-			return nil, fmt.Errorf("model catalog response too large")
-		}
-		if response.StatusCode < 200 || response.StatusCode >= 300 {
-			return nil, fmt.Errorf("model catalog HTTP %d", response.StatusCode)
-		}
-		var payload struct {
-			Data []struct {
-				ID string `json:"id"`
-			} `json:"data"`
-			Models []struct {
-				Name string `json:"name"`
-			} `json:"models"`
-			Result []struct {
-				Name string `json:"name"`
-			} `json:"result"`
-			Next       string `json:"nextPageToken"`
-			HasMore    bool   `json:"has_more"`
-			LastID     string `json:"last_id"`
-			Success    *bool  `json:"success"`
-			ResultInfo struct {
-				TotalPages int `json:"total_pages"`
-			} `json:"result_info"`
-		}
-		if err := json.Unmarshal(body, &payload); err != nil {
-			return nil, err
-		}
-		// An error envelope / HTML / unrelated object is not an empty model list.
-		var shape map[string]json.RawMessage
-		_ = json.Unmarshal(body, &shape)
-		field := "data"
-		if cfg.Catalog.Format == "gemini" {
-			field = "models"
-		}
+		result = append(result, pageModels...)
 		if cfg.Catalog.Format == "cloudflare" {
-			field = "result"
-		}
-		if data, ok := shape[field]; !ok || strings.TrimSpace(string(data)) == "null" {
-			return nil, fmt.Errorf("model catalog response missing %s", field)
-		}
-		if data, ok := shape["error"]; ok && strings.TrimSpace(string(data)) != "null" {
-			return nil, fmt.Errorf("model catalog returned an error envelope")
-		}
-		switch cfg.Catalog.Format {
-		case "gemini":
-			for _, m := range payload.Models {
-				result = append(result, strings.TrimPrefix(m.Name, "models/"))
-			}
-			cursor = payload.Next
-		case "cloudflare":
-			if payload.Success != nil && !*payload.Success {
-				return nil, fmt.Errorf("Cloudflare model catalog failed")
-			}
-			for _, m := range payload.Result {
-				result = append(result, m.Name)
-			}
-			if page >= payload.ResultInfo.TotalPages {
+			if page >= totalPages {
 				return result, nil
 			}
 			continue
-		default:
-			for _, m := range payload.Data {
-				result = append(result, m.ID)
-			}
-			if payload.HasMore {
-				cursor = payload.LastID
-				if cursor == "" {
-					return nil, fmt.Errorf("model catalog pagination missing cursor")
-				}
-			} else {
-				cursor = ""
-			}
 		}
+		cursor = nextCursor
 		if cursor == "" {
 			return result, nil
 		}
@@ -181,4 +115,90 @@ func fetchConnectionModels(client *http.Client, ctx context.Context, channel mod
 		seen[cursor] = true
 	}
 	return nil, fmt.Errorf("model catalog exceeded pagination limit")
+}
+
+func parseConnectionCatalogResponse(response *http.Response, format string) (models []string, cursor string, totalPages int, parseErr error) {
+	beginSystemProbeBodyParsing(response.Body)
+	defer func() { completeSystemProbeBodyParsing(response.Body, parseErr) }()
+	defer response.Body.Close()
+
+	body, readErr := io.ReadAll(io.LimitReader(response.Body, (4<<20)+1))
+	if readErr != nil {
+		return nil, "", 0, readErr
+	}
+	if len(body) > 4<<20 {
+		return nil, "", 0, fmt.Errorf("model catalog response too large")
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return nil, "", 0, fmt.Errorf("model catalog HTTP %d", response.StatusCode)
+	}
+
+	var payload struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+		Models []struct {
+			Name string `json:"name"`
+		} `json:"models"`
+		Result []struct {
+			Name string `json:"name"`
+		} `json:"result"`
+		Next       string `json:"nextPageToken"`
+		HasMore    bool   `json:"has_more"`
+		LastID     string `json:"last_id"`
+		Success    *bool  `json:"success"`
+		ResultInfo struct {
+			TotalPages int `json:"total_pages"`
+		} `json:"result_info"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, "", 0, err
+	}
+
+	// An error envelope / HTML / unrelated object is not an empty model list.
+	var shape map[string]json.RawMessage
+	_ = json.Unmarshal(body, &shape)
+	field := "data"
+	if format == "gemini" {
+		field = "models"
+	}
+	if format == "cloudflare" {
+		field = "result"
+	}
+	if data, ok := shape[field]; !ok || strings.TrimSpace(string(data)) == "null" {
+		return nil, "", 0, fmt.Errorf("model catalog response missing %s", field)
+	}
+	if data, ok := shape["error"]; ok && strings.TrimSpace(string(data)) != "null" {
+		return nil, "", 0, fmt.Errorf("model catalog returned an error envelope")
+	}
+
+	switch format {
+	case "gemini":
+		models = make([]string, 0, len(payload.Models))
+		for _, item := range payload.Models {
+			models = append(models, strings.TrimPrefix(item.Name, "models/"))
+		}
+		cursor = payload.Next
+	case "cloudflare":
+		if payload.Success != nil && !*payload.Success {
+			return nil, "", 0, fmt.Errorf("cloudflare model catalog failed")
+		}
+		models = make([]string, 0, len(payload.Result))
+		for _, item := range payload.Result {
+			models = append(models, item.Name)
+		}
+		totalPages = payload.ResultInfo.TotalPages
+	default:
+		models = make([]string, 0, len(payload.Data))
+		for _, item := range payload.Data {
+			models = append(models, item.ID)
+		}
+		if payload.HasMore {
+			cursor = payload.LastID
+			if cursor == "" {
+				return nil, "", 0, fmt.Errorf("model catalog pagination missing cursor")
+			}
+		}
+	}
+	return models, cursor, totalPages, nil
 }

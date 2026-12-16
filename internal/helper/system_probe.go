@@ -117,6 +117,7 @@ type systemProbeObservation struct {
 	responseBodyClosed   bool
 	responseParseErr     error
 	parsePending         bool
+	parseResultExpected  bool
 }
 
 type systemProbeBody struct {
@@ -241,6 +242,7 @@ func beginSystemProbeBodyParsing(body io.ReadCloser) {
 	}
 	probeBody.mu.Lock()
 	probeBody.observation.parsePending = true
+	probeBody.observation.parseResultExpected = true
 	probeBody.mu.Unlock()
 }
 
@@ -292,17 +294,18 @@ func recordSystemProbeObservation(observation systemProbeObservation) {
 		observation.transportErr == nil &&
 		observation.responseBodyErr == nil &&
 		!observation.responseBodyClosed &&
-		observation.responseParseErr == nil &&
 		bodyComplete
+	parseFailed := observation.parseResultExpected && observation.responseParseErr != nil
+	if parseFailed {
+		success = false
+	}
 	semanticEvidence, semanticErr := systemProbeSemanticEvidence(observation.semanticOutcome)
 	semanticFailed := systemProbeStatusPassed(observation.source, category, observation.statusCode) &&
 		semanticEvidence != nil &&
 		(semanticErr != nil || semanticEvidence.GenerationState != "completed")
-	applicationFailed := observation.responseParseErr != nil
 	if semanticEvidence != nil {
 		success = success && !semanticFailed
 	}
-	success = success && !applicationFailed
 	headersLatency := observation.responseHeadersAt.Sub(observation.startedAt)
 	if headersLatency < 0 {
 		headersLatency = 0
@@ -318,7 +321,7 @@ func recordSystemProbeObservation(observation systemProbeObservation) {
 		errorText = "response body closed before EOF"
 	} else if observation.responseBodyErr != nil {
 		errorText = "response body read error"
-	} else if observation.responseParseErr != nil {
+	} else if parseFailed {
 		errorText = "response parse error"
 	} else if semanticFailed {
 		errorText = "model response did not complete normally"
@@ -398,7 +401,7 @@ func recordSystemProbeObservation(observation systemProbeObservation) {
 		UseTime:           int(totalLatencyMS),
 		HTTPStatus:        observation.statusCode,
 		GenerationOutcome: systemProbeGenerationState(success),
-		UpstreamOutcome:   systemProbeUpstreamState(observation.source, category, observation.statusCode, observation.transportErr, observation.responseBodyErr, observation.responseBodyClosed, semanticFailed || applicationFailed),
+		UpstreamOutcome:   systemProbeUpstreamState(observation.source, category, observation.statusCode, observation.transportErr, observation.responseBodyErr, observation.responseBodyClosed, semanticFailed || parseFailed),
 		IsTest:            true,
 		Diagnostics: &appmodel.RelayDiagnostics{
 			Version: appmodel.RelayDiagnosticsVersion,
