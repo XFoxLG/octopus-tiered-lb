@@ -225,7 +225,7 @@ func doChannelProbeRequest(client *http.Client, req *http.Request, modelsField s
 		}
 		if _, err := io.Copy(io.Discard, io.MultiReader(decoder.Buffered(), reader)); err != nil {
 			parseErr = fmt.Errorf("read response body: %w", err)
-			return resp.StatusCode, preview.String(), parseErr
+			return resp.StatusCode, sanitizeChannelProbePreview(req, preview.String()), parseErr
 		}
 		bodyText := sanitizeChannelProbePreview(req, preview.String())
 		if parseErr != nil {
@@ -264,8 +264,17 @@ func doChannelProbeRequest(client *http.Client, req *http.Request, modelsField s
 
 func sanitizeChannelProbePreview(req *http.Request, body string) string {
 	secrets := make([]string, 0, len(req.Header))
-	for _, values := range req.Header {
+	for headerName, values := range req.Header {
 		secrets = append(secrets, values...)
+		if !strings.EqualFold(headerName, "Authorization") {
+			continue
+		}
+		for _, value := range values {
+			if scheme, credential, found := strings.Cut(strings.TrimSpace(value), " "); found &&
+				(strings.EqualFold(scheme, "Bearer") || strings.EqualFold(scheme, "Basic")) {
+				secrets = append(secrets, strings.TrimSpace(credential))
+			}
+		}
 	}
 	if req.URL != nil {
 		for _, values := range req.URL.Query() {

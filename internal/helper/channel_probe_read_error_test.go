@@ -254,9 +254,9 @@ func TestSuccessfulMalformedModelsResponsesFailFetchKeyHealthAndSystemProbes(t *
 func TestChannelProbePreviewRedactsRequestCredentials(t *testing.T) {
 	for _, secret := range []string{
 		"custom-key-sensitive-value-123456",
-		`irzljr-jih"rrnjrdfbk\cectf-228563`,
+		`test-secret-with-"quote"-and-\slash`,
 	} {
-		t.Run(secret, func(t *testing.T) {
+		t.Run("credential", func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				encodedSecret, _ := json.Marshal(r.Header.Get("X-Probe-Key"))
@@ -285,5 +285,36 @@ func TestChannelProbePreviewRedactsRequestCredentials(t *testing.T) {
 				t.Fatalf("response preview has %d bytes, want at most 4096", len(preview))
 			}
 		})
+	}
+}
+
+func TestChannelProbeRedactsCredentialsWhenAcceptedBodyReadFails(t *testing.T) {
+	const secret = `test-secret-with-"quote"-and-\slash`
+	encodedSecret, err := json.Marshal(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	responseBody := `{"error":` + string(encodedSecret) + `}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Length", strconv.Itoa(len(responseBody)+32))
+		_, _ = io.WriteString(w, responseBody)
+	}))
+	t.Cleanup(server.Close)
+
+	request, err := http.NewRequest(http.MethodGet, server.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+secret)
+	_, preview, err := doChannelProbeRequest(server.Client(), request, "data")
+	if err == nil || !strings.Contains(err.Error(), "read response body") {
+		t.Fatalf("doChannelProbeRequest() error = %v, want body-read failure", err)
+	}
+	if strings.Contains(preview, secret) || strings.Contains(preview, string(encodedSecret[1:len(encodedSecret)-1])) {
+		t.Fatal("truncated response preview exposes request credential")
+	}
+	if !strings.Contains(preview, "[redacted]") {
+		t.Fatal("truncated response preview has no redaction marker")
 	}
 }
