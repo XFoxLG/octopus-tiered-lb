@@ -321,7 +321,7 @@ func decodeAndDrainJSONBody(body io.ReadCloser, target any) error {
 }
 
 func readModelListHTTPError(resp *http.Response) error {
-	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+	if _, err := io.Copy(io.Discard, io.LimitReader(resp.Body, 1024)); err != nil {
 		return fmt.Errorf("fetch models failed: status %d: response body read failed", resp.StatusCode)
 	}
 	return fmt.Errorf("fetch models failed: status %d", resp.StatusCode)

@@ -3,7 +3,6 @@ package helper
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,20 +13,18 @@ import (
 	"github.com/lingyuins/octopus/internal/utils/xurl"
 )
 
-type eofTrackingReadCloser struct {
-	reader     io.Reader
-	reachedEOF bool
+type countedReadCloser struct {
+	reader *strings.Reader
+	read   int64
 }
 
-func (body *eofTrackingReadCloser) Read(data []byte) (int, error) {
+func (body *countedReadCloser) Read(data []byte) (int, error) {
 	n, err := body.reader.Read(data)
-	if err == io.EOF {
-		body.reachedEOF = true
-	}
+	body.read += int64(n)
 	return n, err
 }
 
-func (body *eofTrackingReadCloser) Close() error {
+func (body *countedReadCloser) Close() error {
 	return nil
 }
 
@@ -272,9 +269,9 @@ func TestFetchModelsRejectsSuccessfulHTTPErrorEnvelopes(t *testing.T) {
 	}
 }
 
-func TestReadModelListHTTPErrorRedactsBodyAndDrainsToEOF(t *testing.T) {
-	responseBody := `{"error":{"message":"private upstream detail","code":"credential-like-value"}}`
-	body := &eofTrackingReadCloser{reader: strings.NewReader(responseBody)}
+func TestReadModelListHTTPErrorRedactsAndBoundsBodyRead(t *testing.T) {
+	responseBody := strings.Repeat("private upstream detail credential-like-value ", 100)
+	body := &countedReadCloser{reader: strings.NewReader(responseBody)}
 	err := readModelListHTTPError(&http.Response{
 		StatusCode: http.StatusTooManyRequests,
 		Body:       body,
@@ -286,7 +283,7 @@ func TestReadModelListHTTPErrorRedactsBodyAndDrainsToEOF(t *testing.T) {
 		strings.Contains(err.Error(), "credential-like-value") {
 		t.Fatalf("error exposes response body: %v", err)
 	}
-	if !body.reachedEOF {
-		t.Fatal("response body was not drained to EOF")
+	if body.read != 1024 {
+		t.Fatalf("response bytes read = %d, want 1024-byte bound", body.read)
 	}
 }
