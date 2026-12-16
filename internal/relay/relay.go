@@ -134,6 +134,25 @@ func outboundAttemptTypesForChannel(channelType outbound.OutboundType, request *
 	return outbound.ResolveAttemptTypesForChannelDeclared(channelType, request, groupOutboundFormat, channelOverride, channelProtocols)
 }
 
+func (ra *relayAttempt) diagnosticProtocol() string {
+	if ra == nil {
+		return ""
+	}
+	if ra.channel != nil {
+		if plan, err := ra.channel.ConnectionPlanFor(ra.adapterType); err == nil &&
+			plan.Endpoint != nil && plan.Endpoint.Protocol != "" {
+			return plan.Endpoint.Protocol
+		}
+	}
+	if protocol := ra.adapterEndpointProtocol(); protocol != "" {
+		return protocol
+	}
+	if ra.adapterType == outbound.OutboundTypeOpenAIEmbedding {
+		return "embeddings"
+	}
+	return ra.adapterType.String()
+}
+
 func shouldTryAdapterFallback(result attemptResult, adapterIndex, attemptCount int) bool {
 	if result.Success || result.Written || adapterIndex >= attemptCount-1 {
 		return false
@@ -184,6 +203,10 @@ func apiKeyAllowsGroupCategory(allowedCategories string, groupCategory string) b
 func Handler(endpointType string, inboundType inbound.InboundType, c *gin.Context) {
 	InflightInc()
 	defer InflightDec()
+	requestStartedAt := time.Now()
+	if trace := relayRequestTraceFromContext(c); trace != nil {
+		requestStartedAt = trace.startedAt
+	}
 	// 解析请求
 	internalRequest, inAdapter, err := parseRequest(inboundType, c)
 	if err != nil {
@@ -214,10 +237,7 @@ func Handler(endpointType string, inboundType inbound.InboundType, c *gin.Contex
 	var streamSessionOwned bool
 	var lastErr error
 
-	receivedAt := time.Now()
-	if trace := relayRequestTraceFromContext(c); trace != nil {
-		receivedAt = trace.startedAt
-	}
+	receivedAt := requestStartedAt
 	operationCtx, cancel := newRelayOperationContext(c.Request.Context())
 	defer cancel()
 
@@ -367,6 +387,7 @@ func Handler(endpointType string, inboundType inbound.InboundType, c *gin.Contex
 		c:                    c,
 		clientCtx:            c.Request.Context(),
 		operationCtx:         operationCtx,
+		requestStartedAt:     requestStartedAt,
 		inAdapter:            inAdapter,
 		internalRequest:      internalRequest,
 		metrics:              metrics,
@@ -764,7 +785,7 @@ func (ra *relayAttempt) forward() (statusCode int, resultErr error) {
 	}()
 	requestForOutbound := ra.internalRequest
 	if trace := relayRequestTraceFromContext(ra.c); trace != nil {
-		trace.startDiagnosticAttempt(ra.logAttemptNumber, ra.channel.ID, ra.adapterType.String(), ctx)
+		trace.startDiagnosticAttempt(ra.logAttemptNumber, ra.channel.ID, ra.diagnosticProtocol(), ctx)
 	}
 	defer func() {
 		if trace := relayRequestTraceFromContext(ra.c); trace != nil {
@@ -819,7 +840,7 @@ func (ra *relayAttempt) forward() (statusCode int, resultErr error) {
 			if plan.Endpoint != nil {
 				endpointID = plan.Endpoint.ID
 			}
-			trace.recordAttemptNetwork(ra.logAttemptNumber, ra.channel.ID, ra.adapterType.String(), ra.networkObserver.Snapshot(), endpointID, ra.internalRequest.Model, ra.usedKey.ID, ra.diagnosticHedgeLane)
+			trace.recordAttemptNetwork(ra.logAttemptNumber, ra.channel.ID, ra.diagnosticProtocol(), ra.networkObserver.Snapshot(), endpointID, ra.internalRequest.Model, ra.usedKey.ID, ra.diagnosticHedgeLane)
 		}
 	}()
 	outboundRequest, err := ra.channel.BuildConnectionRequest(ctx, plan, ra.outAdapter, requestForOutbound, ra.usedKey.ChannelKey)
@@ -844,7 +865,7 @@ func (ra *relayAttempt) forward() (statusCode int, resultErr error) {
 		ra.channel.ApplyConnectionHeaders(outboundRequest, plan, ra.usedKey.ChannelKey)
 	}
 	if trace := relayRequestTraceFromContext(ra.c); trace != nil {
-		trace.wrapUpstreamRequest(ra.logAttemptNumber, ra.adapterType.String(), outboundRequest)
+		trace.wrapUpstreamRequest(ra.logAttemptNumber, ra.diagnosticProtocol(), outboundRequest)
 	}
 
 	ra.configureBackgroundReplay(plan, outboundRequest)
@@ -892,7 +913,7 @@ func (ra *relayAttempt) sendAndHandleRequest(ctx context.Context, outboundReques
 	if trace := relayRequestTraceFromContext(ra.c); trace != nil {
 		trace.wrapUpstreamResponse(
 			ra.logAttemptNumber,
-			ra.adapterType.String(),
+			ra.diagnosticProtocol(),
 			response,
 			ra.channel.RelayLogRawSSEUntil > time.Now().Unix(),
 		)
@@ -3162,6 +3183,8 @@ exhausted:
 			writeCandidatesCooling(req.c, cooling)
 		} else if errors.Is(req.operationCtx.Err(), context.DeadlineExceeded) {
 			writeClientTerminalError(req.c, nil, outbound.OutboundTypeOpenAIChat, http.StatusGatewayTimeout, errors.New("relay operation timed out"))
+		} else if errors.Is(lastErr, errFirstVisibleOutputTimeout) {
+			writeClientTerminalError(req.c, nil, outbound.OutboundTypeOpenAIChat, http.StatusGatewayTimeout, errors.New("first visible output timed out"))
 		} else if modelUnavailableFailures > 0 && onlyModelUnavailableFailures {
 			writeClientTerminalError(req.c, nil, outbound.OutboundTypeOpenAIChat, http.StatusServiceUnavailable, &modelTargetsUnavailableClientError{})
 		} else {

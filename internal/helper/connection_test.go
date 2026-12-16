@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	m "github.com/lingyuins/octopus/internal/model"
+	"github.com/lingyuins/octopus/internal/op/relaylog"
 	"github.com/lingyuins/octopus/internal/transformer/outbound"
 	"github.com/lingyuins/octopus/internal/utils/xurl"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func configuredTestChannel(base string) m.Channel {
@@ -55,6 +57,63 @@ func TestConnectionCatalogRejectsMalformedAndRepeatingPages(t *testing.T) {
 				t.Fatal("unbounded pagination")
 			}
 		})
+	}
+}
+
+func TestSystemProbeConnectionCatalogUsesParseOutcome(t *testing.T) {
+	setupHelperDB(t)
+	relaylog.SetCacheForTest(nil)
+	t.Cleanup(func() { relaylog.SetCacheForTest(nil) })
+	xurl.SetSSRFAllowPrivateForTest(true)
+	t.Cleanup(func() { xurl.SetSSRFAllowPrivateForTest(false) })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"error":{"message":"private upstream error","type":"rate_limit_error"}}`)
+	}))
+	t.Cleanup(server.Close)
+
+	channel := configuredTestChannel(server.URL)
+	channel.ID = 804
+	channel.Name = "connection-catalog-error"
+	channel.Keys = []m.ChannelKey{{ID: 904, Enabled: true, ChannelKey: "sk-configured-probe"}}
+	result, err := FetchModelsPerKey(
+		WithSystemProbeSource(context.Background(), SystemProbeSourceModelSync),
+		channel,
+	)
+	if err != nil {
+		t.Fatalf("FetchModelsPerKey() error = %v", err)
+	}
+	if len(result.Results) != 1 || result.Results[0].Passed {
+		t.Fatalf("per-key result = %#v, want one failed key result", result.Results)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	var logs []m.RelayLog
+	for time.Now().Before(deadline) {
+		logs = relaylog.SnapshotCache()
+		if len(logs) >= 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(logs) != 1 {
+		t.Fatalf("system probe logs = %d, want one entry: %#v", len(logs), logs)
+	}
+	entry := logs[0]
+	if entry.GenerationOutcome != m.RelayLogGenerationFailed ||
+		entry.UpstreamOutcome != m.RelayLogUpstreamFailed ||
+		entry.Attempts[0].Status != m.AttemptFailed {
+		t.Fatalf("connection catalog parser failure was logged as success: %#v", entry)
+	}
+	if strings.Contains(entry.Error, "private upstream error") ||
+		strings.Contains(entry.Error, "rate_limit_error") ||
+		strings.Contains(entry.Error, "sk-configured-probe") {
+		t.Fatalf("system probe error leaked response or key: %#v", entry)
 	}
 }
 

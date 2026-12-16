@@ -642,7 +642,7 @@ func (c *Channel) BuildConnectionRequest(ctx context.Context, p ConnectionPlan, 
 	}
 	c.ApplyConnectionHeaders(req, p, key)
 	if p.Endpoint != nil {
-		req = req.WithContext(context.WithValue(req.Context(), endpointContextKey{}, p.Endpoint.ID))
+		req = req.WithContext(WithEndpointID(req.Context(), p.Endpoint.ID))
 	}
 	return req, nil
 }
@@ -693,6 +693,13 @@ func (c *Channel) ApplyConnectionHeaders(req *http.Request, p ConnectionPlan, ke
 }
 
 type endpointContextKey struct{}
+
+func WithEndpointID(ctx context.Context, endpointID string) context.Context {
+	if endpointID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, endpointContextKey{}, endpointID)
+}
 
 // Validation follows declared interfaces; the retired brand field is not a
 // gate for a new Chat interface added to a formerly native channel.

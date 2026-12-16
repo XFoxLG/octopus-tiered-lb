@@ -439,6 +439,7 @@ func sendProbeRequest(
 		outcome.Summary = fmt.Sprintf("failed to build http client: %v", err)
 		return outcome
 	}
+	httpClient = instrumentSystemProbeClient(httpClient, *channel, systemProbeSource(ctx))
 
 	stream := request != nil && request.Stream != nil && *request.Stream
 	response, taskState, network, err := doProbeTransport(probeCtx, httpClient, httpRequest, plan, stream, outcome.Evidence)

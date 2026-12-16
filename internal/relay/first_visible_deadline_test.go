@@ -29,6 +29,27 @@ func TestFirstVisibleDeadlineIsRequestWide(t *testing.T) {
 	})
 }
 
+func TestFirstVisibleDeadlineUsesRequestStartWhenArmedLater(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		startedAt := time.Now()
+		req := &relayRequest{requestStartedAt: startedAt}
+		time.Sleep(500 * time.Millisecond)
+		synctest.Wait()
+
+		guard := req.withFirstVisibleDeadline(context.Background(), 2)
+		defer guard.Close()
+
+		deadline := req.firstVisibleDeadline.deadline
+		want := startedAt.Add(2 * time.Second)
+		if delta := deadline.Sub(want); delta < -time.Millisecond || delta > time.Millisecond {
+			t.Fatalf("deadline = %s, want request start + timeout = %s", deadline, want)
+		}
+		if remaining, ok := req.remainingFirstVisibleDeadline(); !ok || remaining < 1490*time.Millisecond || remaining > 1500*time.Millisecond {
+			t.Fatalf("remaining deadline = %s, ok=%v", remaining, ok)
+		}
+	})
+}
+
 func TestFirstVisibleDeadlineDoesNotOverrideEarlierBudget(t *testing.T) {
 	req := &relayRequest{}
 	budgetCtx, cancelBudget := context.WithTimeout(context.Background(), 10*time.Millisecond)

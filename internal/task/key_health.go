@@ -87,19 +87,13 @@ func CheckKeyHealth() {
 		if !ch.Enabled || ch.SkipModelTest {
 			continue
 		}
-		// 只检查有可用 key 的渠道
-		hasUsableKey := false
-		for _, k := range ch.Keys {
-			if k.Enabled && strings.TrimSpace(k.ChannelKey) != "" {
-				hasUsableKey = true
-				break
-			}
-		}
-		if !hasUsableKey {
+		probeChannel, ok := keyHealthProbeChannel(ch)
+		if !ok {
 			continue
 		}
 
-		summary, testErr := helper.TestChannel(ctx, *ch)
+		probeCtx := helper.WithSystemProbeSource(ctx, helper.SystemProbeSourceKeyHealth)
+		summary, testErr := helper.TestChannel(probeCtx, probeChannel)
 		now := time.Now()
 
 		if testErr != nil {
@@ -120,6 +114,28 @@ func CheckKeyHealth() {
 			handleKeyHealthFailure(ctx, ch, failThreshold, notifyEnabled, cooldownSec, now, detail)
 		}
 	}
+}
+
+// keyHealthProbeChannel returns a copy containing only enabled, non-empty keys
+// for the background key health probe.
+func keyHealthProbeChannel(ch *model.Channel) (model.Channel, bool) {
+	if ch == nil {
+		return model.Channel{}, false
+	}
+
+	keys := make([]model.ChannelKey, 0, len(ch.Keys))
+	for _, key := range ch.Keys {
+		if key.Enabled && strings.TrimSpace(key.ChannelKey) != "" {
+			keys = append(keys, key)
+		}
+	}
+	if len(keys) == 0 {
+		return model.Channel{}, false
+	}
+
+	probeChannel := *ch
+	probeChannel.Keys = keys
+	return probeChannel, true
 }
 
 // updateChannelKeyHealth 更新渠道的 KeyHealth 状态字段并写回缓存+DB。

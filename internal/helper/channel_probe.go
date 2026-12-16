@@ -1,7 +1,9 @@
 package helper
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -66,6 +68,7 @@ func TestChannel(ctx context.Context, request appmodel.Channel) (*ChannelTestSum
 	if err != nil {
 		return nil, err
 	}
+	client = instrumentSystemProbeClient(client, request, systemProbeSource(ctx))
 
 	baseURLs := make([]probeBaseURL, 0, len(request.BaseUrls))
 	for _, item := range request.BaseUrls {
@@ -106,7 +109,13 @@ func TestChannel(ctx context.Context, request appmodel.Channel) (*ChannelTestSum
 			result.LatencyMS = time.Since(startedAt).Milliseconds()
 			result.StatusCode = statusCode
 			result.ResponseBody = bodyText
-			result.Passed = statusCode == http.StatusOK || statusCode == http.StatusTooManyRequests
+			// An accepted HTTP status is only a connectivity success when the
+			// response body was read to its terminal state. A truncated or
+			// otherwise failed body read must not mark the channel healthy:
+			// background key-health state and the system-probe log must share
+			// the same outcome.
+			statusAccepted := statusCode == http.StatusOK || statusCode == http.StatusTooManyRequests
+			result.Passed = testErr == nil && statusAccepted
 			if testErr != nil {
 				result.Message = testErr.Error()
 			} else if result.Passed {
@@ -118,7 +127,11 @@ func TestChannel(ctx context.Context, request appmodel.Channel) (*ChannelTestSum
 			// 即使 key/网络正常也返回非 200，导致健康渠道误报失败（issue 反馈）。
 			// 真实调用成功则视为渠道可用。SkipModelTest 渠道（低字节请求会扣费/
 			// 封禁，issue #98）不发真实调用，手动测试入口同样要遵守该约定。
-			if !result.Passed && !request.SkipModelTest && fallbackModelName(&request) != "" {
+			// An accepted status with a body read error is an incomplete probe,
+			// not evidence that /models is unsupported. Avoid an extra real model
+			// request on this path because it can consume upstream quota.
+			if !result.Passed && !(statusAccepted && testErr != nil) &&
+				!request.SkipModelTest && fallbackModelName(&request) != "" {
 				fallbackStatus, fallbackBody, _, fallbackErr := performChannelModelFallback(ctx, &request, base, key.ChannelKey)
 				if fallbackErr == nil {
 					result.Passed = true
@@ -184,18 +197,65 @@ func doChannelProbeRequest(client *http.Client, req *http.Request) (int, string,
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusOK {
+		beginSystemProbeBodyParsing(resp.Body)
+		var parseErr error
+		defer func() { completeSystemProbeBodyParsing(resp.Body, parseErr) }()
+		var preview boundedProbePreview
+		reader := io.TeeReader(resp.Body, &preview)
+		var envelope struct {
+			Error json.RawMessage `json:"error"`
+		}
+		decodeErr := json.NewDecoder(reader).Decode(&envelope)
+		if _, err := io.Copy(io.Discard, reader); err != nil {
+			parseErr = fmt.Errorf("read response body: %w", err)
+			return resp.StatusCode, preview.String(), parseErr
+		}
+		bodyText := strings.TrimSpace(preview.String())
+		if decodeErr == nil && len(envelope.Error) > 0 && string(envelope.Error) != "null" {
+			parseErr = modelListApplicationError(envelope.Error)
+			return resp.StatusCode, bodyText, parseErr
+		}
+		return resp.StatusCode, bodyText, nil
+	}
+
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if err != nil {
 		return resp.StatusCode, "", fmt.Errorf("read response body: %w", err)
 	}
 	bodyText := strings.TrimSpace(string(body))
-	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusTooManyRequests {
+	if resp.StatusCode == http.StatusTooManyRequests {
+		if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+			return resp.StatusCode, bodyText, fmt.Errorf("read response body: %w", err)
+		}
 		return resp.StatusCode, bodyText, nil
 	}
 	if bodyText == "" {
 		bodyText = resp.Status
 	}
 	return resp.StatusCode, bodyText, fmt.Errorf("upstream error: %d", resp.StatusCode)
+}
+
+type boundedProbePreview struct {
+	buffer bytes.Buffer
+}
+
+func (preview *boundedProbePreview) Write(data []byte) (int, error) {
+	const maxPreviewBytes = 4096
+	written := len(data)
+	remaining := maxPreviewBytes - preview.buffer.Len()
+	if remaining > 0 {
+		previewData := data
+		if len(previewData) > remaining {
+			previewData = previewData[:remaining]
+		}
+		_, _ = preview.buffer.Write(previewData)
+	}
+	return written, nil
+}
+
+func (preview *boundedProbePreview) String() string {
+	return preview.buffer.String()
 }
 
 // fallbackModelName 返回渠道配置中可用的一个模型名，用于连通性探测失败后的
@@ -248,7 +308,14 @@ func performChannelModelFallback(ctx context.Context, channel *appmodel.Channel,
 	// 临时把 baseURL 替换为当前探测的 baseURL，保证回退请求打到同一地址。
 	cloned := *channel
 	cloned.BaseUrls = []appmodel.BaseUrl{{URL: base.url, SuffixMode: base.suffixMode}}
-	cloned.Keys = []appmodel.ChannelKey{{ChannelKey: apiKey}}
+	selectedKey := appmodel.ChannelKey{ChannelKey: apiKey}
+	for _, key := range channel.Keys {
+		if strings.TrimSpace(key.ChannelKey) == strings.TrimSpace(apiKey) {
+			selectedKey = key
+			break
+		}
+	}
+	cloned.Keys = []appmodel.ChannelKey{selectedKey}
 
 	// 与 group probe 一致，对 OpenAI 类型渠道走 adapter 回退（issue #187）：
 	// 先尝试 Chat Completions，失败再回退 Responses API。
@@ -260,7 +327,33 @@ func performChannelModelFallback(ctx context.Context, channel *appmodel.Channel,
 		if adapter == nil {
 			continue
 		}
-		statusCode, responseText, internalResp, err := sendGroupProbeRequest(ctx, adapter, adapterType, &cloned, apiKey, appmodel.EndpointTypeAll, modelName)
+		if systemProbeSource(ctx) == "" {
+			statusCode, responseText, internalResp, err := sendGroupProbeRequest(ctx, adapter, adapterType, &cloned, apiKey, appmodel.EndpointTypeAll, modelName)
+			if err == nil {
+				return statusCode, responseText, internalResp, nil
+			}
+			lastErr = err
+			continue
+		}
+		evidence := &appmodel.ChannelProbeEvidence{
+			Source:   systemProbeSource(ctx),
+			KeyID:    selectedKey.ID,
+			KeyScope: fmt.Sprintf("key_id:%d", selectedKey.ID),
+		}
+		semanticOutcome := &systemProbeSemanticOutcome{}
+		probeCtx := withSystemProbeSemanticOutcome(ctx, semanticOutcome)
+		statusCode, responseText, internalResp, err := sendGroupProbeRequestObserved(
+			probeCtx,
+			adapter,
+			adapterType,
+			&cloned,
+			apiKey,
+			appmodel.EndpointTypeAll,
+			modelName,
+			nil,
+			evidence,
+		)
+		completeSystemProbeSemanticOutcome(semanticOutcome, evidence, err)
 		if err == nil {
 			return statusCode, responseText, internalResp, nil
 		}

@@ -80,7 +80,7 @@ func prepareIndependentRequestFixture(t *testing.T, respond independentRequestTr
 
 	fixtureID := 890000 + int(independentRequestFixtureID.Add(1))
 	fixtureChannel := dbmodel.Channel{
-		ID: fixtureID,
+		ID:                     fixtureID,
 		Name:                   "independent-request-fixture",
 		Type:                   outbound.OutboundTypeOpenAIChat,
 		OutboundFormatOverride: "chat_only",
@@ -136,6 +136,21 @@ func serveIndependentFixtureRequest(requestBody string) *httptest.ResponseRecord
 	requestContext.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(requestBody))
 	requestContext.Request.Header.Set("Content-Type", "application/json")
 	requestContext.Set("api_key_id", 890000)
+	Handler(dbmodel.EndpointTypeChat, inbound.InboundTypeOpenAIChat, requestContext)
+	return recorder
+}
+
+func serveIndependentFixtureRequestWithTrace(requestBody string, traceStartedAt time.Time, beforeHandler func()) *httptest.ResponseRecorder {
+	recorder := httptest.NewRecorder()
+	requestContext, _ := gin.CreateTestContext(recorder)
+	requestContext.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(requestBody))
+	requestContext.Request.Header.Set("Content-Type", "application/json")
+	requestContext.Set("api_key_id", 890000)
+	trace := &relayRequestTrace{startedAt: traceStartedAt, attempts: make(map[int]*relayAttemptBoundaryCapture)}
+	requestContext.Set(relayRequestTraceContextKey, trace)
+	if beforeHandler != nil {
+		beforeHandler()
+	}
 	Handler(dbmodel.EndpointTypeChat, inbound.InboundTypeOpenAIChat, requestContext)
 	return recorder
 }

@@ -23,6 +23,7 @@ func FetchModels(ctx context.Context, request model.Channel) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	client = instrumentSystemProbeClient(client, request, systemProbeSource(ctx))
 	return fetchModelsWithClient(client, ctx, request)
 }
 
@@ -37,6 +38,7 @@ func FetchModelsShortTimeout(ctx context.Context, request model.Channel) ([]stri
 	if err != nil {
 		return nil, err
 	}
+	client = instrumentSystemProbeClient(client, request, systemProbeSource(ctx))
 	return fetchModelsWithClient(client, ctx, request)
 }
 
@@ -131,19 +133,21 @@ func fetchOpenAIModels(client *http.Client, ctx context.Context, request model.C
 		return nil, err
 	}
 	defer resp.Body.Close()
+	beginSystemProbeBodyParsing(resp.Body)
+	var parseErr error
+	defer func() { completeSystemProbeBodyParsing(resp.Body, parseErr) }()
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		message := strings.TrimSpace(string(body))
-		if message == "" {
-			message = resp.Status
-		}
-		return nil, fmt.Errorf("fetch models failed: status %d: %s", resp.StatusCode, message)
+		parseErr = readModelListHTTPError(resp)
+		return nil, parseErr
 	}
 
 	var result model.OpenAIModelList
 
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, err
+	if parseErr = decodeAndDrainJSONBody(resp.Body, &result); parseErr != nil {
+		return nil, parseErr
+	}
+	if parseErr = modelListApplicationError(result.Error); parseErr != nil {
+		return nil, parseErr
 	}
 
 	models := make([]string, 0, len(result.Data))
@@ -186,11 +190,21 @@ func fetchGeminiModels(client *http.Client, ctx context.Context, request model.C
 				return err
 			}
 			defer resp.Body.Close()
+			beginSystemProbeBodyParsing(resp.Body)
+			var parseErr error
+			defer func() { completeSystemProbeBodyParsing(resp.Body, parseErr) }()
 
 			var result model.GeminiModelList
 
-			if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-				return err
+			if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+				parseErr = readModelListHTTPError(resp)
+				return parseErr
+			}
+			if parseErr = decodeAndDrainJSONBody(resp.Body, &result); parseErr != nil {
+				return parseErr
+			}
+			if parseErr = modelListApplicationError(result.Error); parseErr != nil {
+				return parseErr
 			}
 
 			for _, m := range result.Models {
@@ -255,11 +269,21 @@ func fetchAnthropicModels(client *http.Client, ctx context.Context, request mode
 				return err
 			}
 			defer resp.Body.Close()
+			beginSystemProbeBodyParsing(resp.Body)
+			var parseErr error
+			defer func() { completeSystemProbeBodyParsing(resp.Body, parseErr) }()
 
 			var result model.AnthropicModelList
 
-			if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-				return err
+			if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+				parseErr = readModelListHTTPError(resp)
+				return parseErr
+			}
+			if parseErr = decodeAndDrainJSONBody(resp.Body, &result); parseErr != nil {
+				return parseErr
+			}
+			if parseErr = modelListApplicationError(result.Error); parseErr != nil {
+				return parseErr
 			}
 
 			for _, m := range result.Data {
@@ -285,6 +309,29 @@ func fetchAnthropicModels(client *http.Client, ctx context.Context, request mode
 		return fetchOpenAIModels(client, ctx, request)
 	}
 	return allModels, nil
+}
+
+func decodeAndDrainJSONBody(body io.ReadCloser, target any) error {
+	decoder := json.NewDecoder(body)
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	_, err := io.Copy(io.Discard, io.MultiReader(decoder.Buffered(), body))
+	return err
+}
+
+func readModelListHTTPError(resp *http.Response) error {
+	if _, err := io.Copy(io.Discard, io.LimitReader(resp.Body, 1024)); err != nil {
+		return fmt.Errorf("fetch models failed: status %d: response body read failed", resp.StatusCode)
+	}
+	return fmt.Errorf("fetch models failed: status %d", resp.StatusCode)
+}
+
+func modelListApplicationError(raw json.RawMessage) error {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	return fmt.Errorf("fetch models failed: upstream error envelope present")
 }
 
 // KeyModelResult 单个 key 拉取模型的结果
@@ -360,8 +407,9 @@ func fetchModelsPerKeyWithClient(ctx context.Context, client *http.Client, reque
 		// 构造一个只包含当前 key 的临时 channel 副本
 		ch := request
 		ch.Keys = []model.ChannelKey{key}
+		probeClient := instrumentSystemProbeClient(client, ch, systemProbeSource(ctx))
 
-		fetchModel, err := fetchModelsWithClient(client, ctx, ch)
+		fetchModel, err := fetchModelsWithClient(probeClient, ctx, ch)
 		result := KeyModelResult{
 			KeyID:     key.ID,
 			KeyRemark: key.Remark,
