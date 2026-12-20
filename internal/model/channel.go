@@ -296,6 +296,9 @@ type Channel struct {
 	ConnectionConfig        *ConnectionConfig `json:"connection_config,omitempty" gorm:"serializer:json;type:text"`
 	SelectedEndpointID      string            `json:"-" gorm:"-"`
 	SelectedConnectionPlan  *ConnectionPlan   `json:"-" gorm:"-"`
+
+	// Explicit opt-in is required for automatic Anthropic prompt caching.
+	AnthropicAutoCachingEnabled bool `json:"anthropic_auto_caching_enabled" gorm:"column:anthropic_auto_caching_enabled;not null;default:false"`
 }
 
 type BaseUrl struct {
@@ -413,6 +416,8 @@ type ChannelUpdateRequest struct {
 	KeysToAdd    []ChannelKeyAddRequest    `json:"keys_to_add,omitempty"`
 	KeysToUpdate []ChannelKeyUpdateRequest `json:"keys_to_update,omitempty"`
 	KeysToDelete []int                     `json:"keys_to_delete,omitempty"`
+
+	AnthropicAutoCachingEnabled *bool `json:"anthropic_auto_caching_enabled,omitempty"`
 }
 
 type ChannelKeyAddRequest struct {

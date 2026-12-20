@@ -17,20 +17,21 @@ const DefaultRequestFilterErrorMessage = "The request contains blocked keywords 
 
 const (
 	SettingKeyProxyURL                           SettingKey = "proxy_url"
-	SettingKeyStatsSaveInterval                  SettingKey = "stats_save_interval"                      // 将统计信息写入数据库的周期(分钟)
-	SettingKeyModelInfoUpdateInterval            SettingKey = "model_info_update_interval"               // 模型信息更新间隔(小时)
-	SettingKeySyncLLMInterval                    SettingKey = "sync_llm_interval"                        // LLM 同步间隔(小时)
-	SettingKeyRelayLogKeepPeriod                 SettingKey = "relay_log_keep_period"                    // 日志保存时间范围(天)
-	SettingKeyRelayLogKeepCount                  SettingKey = "relay_log_keep_count"                     // 日志保留条数(0=不按条数)
-	SettingKeyRelayLogKeepEnabled                SettingKey = "relay_log_keep_enabled"                   // 是否保留历史日志
-	SettingKeyRelayLogContentEnabled             SettingKey = "relay_log_content_enabled"                // 是否记录请求/响应内容大字段（关闭可大幅降低写入量与磁盘 IO）
-	SettingKeyRelayLogContentKeepSizeMB          SettingKey = "relay_log_content_keep_size_mb"           // 四边界正文/附件占用上限（MiB），0=不按空间清理
-	SettingKeyRelayLogContentKeepPeriod          SettingKey = "relay_log_content_keep_period"            // 四边界正文/附件保留天数，0=不按时间清理
-	SettingKeyRelayLogQueueDropPolicy            SettingKey = "relay_log_queue_drop_policy"              // 日志队列满时的丢弃策略：disabled(阻塞触发刷盘) | oldest(丢弃最旧) | newest(丢弃最新)
-	SettingKeyStreamSessionReplayEnabled         SettingKey = "stream_session_replay_enabled"            // 是否保留完成会话的缓冲区以支持断线重连重放（关闭可降低内存占用）
-	SettingKeyCORSAllowOrigins                   SettingKey = "cors_allow_origins"                       // 跨域白名单(逗号分隔, 如 "example.com,example2.com"). 为空不允许跨域, "*"允许所有
-	SettingKeyRelayRetryCount                    SettingKey = "relay_retry_count"                        // 单个候选渠道内 Key 级最大重试次数
-	SettingKeyRelayRouteRetries                  SettingKey = "relay_route_retries"                      // 路由级最大重试次数（全部渠道遍历一轮算一次）
+	SettingKeyStatsSaveInterval                  SettingKey = "stats_save_interval"            // 将统计信息写入数据库的周期(分钟)
+	SettingKeyModelInfoUpdateInterval            SettingKey = "model_info_update_interval"     // 模型信息更新间隔(小时)
+	SettingKeySyncLLMInterval                    SettingKey = "sync_llm_interval"              // LLM 同步间隔(小时)
+	SettingKeyRelayLogKeepPeriod                 SettingKey = "relay_log_keep_period"          // 日志保存时间范围(天)
+	SettingKeyRelayLogKeepCount                  SettingKey = "relay_log_keep_count"           // 日志保留条数(0=不按条数)
+	SettingKeyRelayLogKeepEnabled                SettingKey = "relay_log_keep_enabled"         // 是否保留历史日志
+	SettingKeyRelayLogContentEnabled             SettingKey = "relay_log_content_enabled"      // 是否记录请求/响应内容大字段（关闭可大幅降低写入量与磁盘 IO）
+	SettingKeyRelayLogContentKeepSizeMB          SettingKey = "relay_log_content_keep_size_mb" // 四边界正文/附件占用上限（MiB），0=不按空间清理
+	SettingKeyRelayLogContentKeepPeriod          SettingKey = "relay_log_content_keep_period"  // 四边界正文/附件保留天数，0=不按时间清理
+	SettingKeyRelayLogQueueDropPolicy            SettingKey = "relay_log_queue_drop_policy"    // 日志队列满时的丢弃策略：disabled(阻塞触发刷盘) | oldest(丢弃最旧) | newest(丢弃最新)
+	SettingKeyStreamSessionReplayEnabled         SettingKey = "stream_session_replay_enabled"  // 是否保留完成会话的缓冲区以支持断线重连重放（关闭可降低内存占用）
+	SettingKeyCORSAllowOrigins                   SettingKey = "cors_allow_origins"             // 跨域白名单(逗号分隔, 如 "example.com,example2.com"). 为空不允许跨域, "*"允许所有
+	SettingKeyRelayRetryCount                    SettingKey = "relay_retry_count"              // 单个候选渠道内 Key 级最大重试次数
+	SettingKeyRelayRouteRetries                  SettingKey = "relay_route_retries"            // 路由级最大重试次数（全部渠道遍历一轮算一次）
+	SettingKeyRelayFirstVisibleRecoveryTimeout   SettingKey = "relay_first_visible_recovery_timeout_seconds"
 	SettingKeyCircuitBreakerThreshold            SettingKey = "circuit_breaker_threshold"                // 熔断触发阈值（连续失败次数）
 	SettingKeyCircuitBreakerCooldown             SettingKey = "circuit_breaker_cooldown"                 // 熔断基础冷却时间（秒）
 	SettingKeyCircuitBreakerMaxCooldown          SettingKey = "circuit_breaker_max_cooldown"             // 熔断最大冷却时间（秒），指数退避上限
@@ -168,21 +169,23 @@ type Setting struct {
 
 func DefaultSettings() []Setting {
 	return []Setting{
+		{Key: SettingKeyAnthropicAutoCachingEnabled, Value: "true"},
 		{Key: SettingKeyProxyURL, Value: ""},
-		{Key: SettingKeyStatsSaveInterval, Value: "10"},                   // 默认10分钟保存一次统计信息
-		{Key: SettingKeyCORSAllowOrigins, Value: ""},                      // CORS 默认不允许跨域，设置为 "*" 才允许所有来源
-		{Key: SettingKeyModelInfoUpdateInterval, Value: "24"},             // 默认24小时更新一次模型信息
-		{Key: SettingKeySyncLLMInterval, Value: "24"},                     // 默认24小时同步一次LLM
-		{Key: SettingKeyRelayLogKeepPeriod, Value: "7"},                   // 默认日志保存7天
-		{Key: SettingKeyRelayLogKeepCount, Value: "0"},                    // 默认不按条数保留(0=禁用)
-		{Key: SettingKeyRelayLogContentEnabled, Value: "true"},            // 默认记录请求/响应内容，保持兼容；高负载可关闭以降低 IO
-		{Key: SettingKeyRelayLogContentKeepSizeMB, Value: "256"},          // Aiven Free 1GiB 磁盘下为正文预留有界空间
-		{Key: SettingKeyRelayLogContentKeepPeriod, Value: "7"},            // 正文默认随元数据保留7天，但可单独缩短
-		{Key: SettingKeyRelayLogQueueDropPolicy, Value: "oldest"},         // 默认丢弃最旧日志，防止队列溢出 OOM（高 QPS 下推荐）
-		{Key: SettingKeyStreamSessionReplayEnabled, Value: "true"},        // 默认启用重连重放，保持兼容；内存受限可关闭
-		{Key: SettingKeyRelayLogKeepEnabled, Value: "true"},               // 默认保留历史日志
-		{Key: SettingKeyRelayRetryCount, Value: "3"},                      // 默认单个渠道内 Key 级重试3次
-		{Key: SettingKeyRelayRouteRetries, Value: "2"},                    // 默认路由级重试2次（全部渠道遍历两轮）
+		{Key: SettingKeyStatsSaveInterval, Value: "10"},            // 默认10分钟保存一次统计信息
+		{Key: SettingKeyCORSAllowOrigins, Value: ""},               // CORS 默认不允许跨域，设置为 "*" 才允许所有来源
+		{Key: SettingKeyModelInfoUpdateInterval, Value: "24"},      // 默认24小时更新一次模型信息
+		{Key: SettingKeySyncLLMInterval, Value: "24"},              // 默认24小时同步一次LLM
+		{Key: SettingKeyRelayLogKeepPeriod, Value: "7"},            // 默认日志保存7天
+		{Key: SettingKeyRelayLogKeepCount, Value: "0"},             // 默认不按条数保留(0=禁用)
+		{Key: SettingKeyRelayLogContentEnabled, Value: "true"},     // 默认记录请求/响应内容，保持兼容；高负载可关闭以降低 IO
+		{Key: SettingKeyRelayLogContentKeepSizeMB, Value: "256"},   // Aiven Free 1GiB 磁盘下为正文预留有界空间
+		{Key: SettingKeyRelayLogContentKeepPeriod, Value: "7"},     // 正文默认随元数据保留7天，但可单独缩短
+		{Key: SettingKeyRelayLogQueueDropPolicy, Value: "oldest"},  // 默认丢弃最旧日志，防止队列溢出 OOM（高 QPS 下推荐）
+		{Key: SettingKeyStreamSessionReplayEnabled, Value: "true"}, // 默认启用重连重放，保持兼容；内存受限可关闭
+		{Key: SettingKeyRelayLogKeepEnabled, Value: "true"},        // 默认保留历史日志
+		{Key: SettingKeyRelayRetryCount, Value: "3"},               // 默认单个渠道内 Key 级重试3次
+		{Key: SettingKeyRelayRouteRetries, Value: "2"},             // 默认路由级重试2次（全部渠道遍历两轮）
+		{Key: SettingKeyRelayFirstVisibleRecoveryTimeout, Value: "180"},
 		{Key: SettingKeyCircuitBreakerThreshold, Value: "5"},              // 默认连续失败5次触发熔断
 		{Key: SettingKeyCircuitBreakerCooldown, Value: "60"},              // 默认基础冷却60秒；与 circuit.GetCooldown 的运行期回退保持一致
 		{Key: SettingKeyCircuitBreakerMaxCooldown, Value: "600"},          // 默认最大冷却600秒（10分钟）
@@ -307,6 +310,7 @@ func (s *Setting) Validate() error {
 		return nil
 	case SettingKeyModelInfoUpdateInterval, SettingKeySyncLLMInterval, SettingKeyStatsSaveInterval, SettingKeyRelayLogKeepPeriod, SettingKeyRelayLogKeepCount, SettingKeyRelayLogContentKeepSizeMB, SettingKeyRelayLogContentKeepPeriod,
 		SettingKeyRelayRetryCount, SettingKeyRelayRouteRetries, SettingKeyCircuitBreakerThreshold, SettingKeyCircuitBreakerCooldown,
+		SettingKeyRelayFirstVisibleRecoveryTimeout,
 		SettingKeyCircuitBreakerMaxCooldown, SettingKeyCircuitBreakerHalfOpenProbeTimeout, SettingKeyRatelimitCooldown,
 		SettingKeyAuthErrorCooldown, SettingKeyServerErrorCooldown, SettingKeyRateLimitChannelThreshold,
 		SettingKeyRateLimitChannelWindow, SettingKeyRateLimitChannelCooldown, SettingKeyRelayMaxTotalAttempts,
@@ -339,6 +343,9 @@ func (s *Setting) Validate() error {
 		}
 		if s.Key == SettingKeyRelayRouteRetries && v < 1 {
 			return fmt.Errorf("relay route retries must be greater than or equal to 1")
+		}
+		if s.Key == SettingKeyRelayFirstVisibleRecoveryTimeout && (v < 0 || v > 86400) {
+			return fmt.Errorf("relay first-visible recovery timeout must be between 0 and 86400 seconds")
 		}
 		if (s.Key == SettingKeyRatelimitCooldown || s.Key == SettingKeyAuthErrorCooldown ||
 			s.Key == SettingKeyServerErrorCooldown || s.Key == SettingKeyRelayMaxTotalAttempts ||
@@ -431,7 +438,7 @@ func (s *Setting) Validate() error {
 				return fmt.Errorf("setting value is too large")
 			}
 		}
-	case SettingKeyRelayLogKeepEnabled, SettingKeyRelayLogContentEnabled, SettingKeyStreamSessionReplayEnabled, SettingKeyModelNormalizeMarketDedupeDefault, SettingKeyRetryEmptyOutput, SettingKeyRetryTruncationEnabled, SettingKeyRobinActualContentExtractEnabled, SettingKeyRateLimitHoldEnabled, SettingKeyKeyHealthCheckEnabled, SettingKeyKeyHealthCheckNotifyEnabled, SettingKeyKeyHealthCheckRecoveryNotify, SettingKeyAutoSoftSignalsEnabled, SettingKeyRelayContextPrecheckEnabled, SettingKeyChannelModelLimitLearnEnabled:
+	case SettingKeyAnthropicAutoCachingEnabled, SettingKeyRelayLogKeepEnabled, SettingKeyRelayLogContentEnabled, SettingKeyStreamSessionReplayEnabled, SettingKeyModelNormalizeMarketDedupeDefault, SettingKeyRetryEmptyOutput, SettingKeyRetryTruncationEnabled, SettingKeyRobinActualContentExtractEnabled, SettingKeyRateLimitHoldEnabled, SettingKeyKeyHealthCheckEnabled, SettingKeyKeyHealthCheckNotifyEnabled, SettingKeyKeyHealthCheckRecoveryNotify, SettingKeyAutoSoftSignalsEnabled, SettingKeyRelayContextPrecheckEnabled, SettingKeyChannelModelLimitLearnEnabled:
 		if s.Value != "true" && s.Value != "false" {
 			return fmt.Errorf("setting value must be true or false")
 		}

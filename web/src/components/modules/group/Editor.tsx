@@ -35,6 +35,7 @@ export type GroupEditorValues = {
     attempt_time_out: number;
     stream_idle_timeout: number;
     request_timeout_seconds?: number;
+    first_visible_recovery_timeout_seconds?: number | null;
     relay_retry_count?: number;
     relay_route_retries?: number;
     stream_keepalive_enabled?: boolean;
@@ -325,6 +326,7 @@ export function GroupEditor({
     const [attemptTimeOut, setAttemptTimeOut] = useState<number>(initial?.attempt_time_out ?? 0);
     const [streamIdleTimeout, setStreamIdleTimeout] = useState<number>(initial?.stream_idle_timeout ?? 0);
     const [requestTimeout, setRequestTimeout] = useState(initial?.request_timeout_seconds ?? 0);
+    const [firstVisibleRecoveryTimeout, setFirstVisibleRecoveryTimeout] = useState<number | null>(initial?.first_visible_recovery_timeout_seconds ?? null);
     const [relayRetryCount, setRelayRetryCount] = useState<number>(initial?.relay_retry_count ?? -1);
     const [relayRouteRetries, setRelayRouteRetries] = useState<number>(initial?.relay_route_retries ?? -1);
     const [streamKeepalive, setStreamKeepalive] = useState(initial?.stream_keepalive_enabled ?? false);
@@ -419,7 +421,8 @@ export function GroupEditor({
     const embeddingProtocolConflict = hasEmbeddingProtocolConflict(endpointType, forwardMode, outboundFormat);
     const supportsOutboundFormat = endpointType === 'chat';
     const hedgeDelayValid = !fieldCapabilities.chat || (hedgeDelayMs >= 0 && hedgeDelayMs <= 30000);
-    const isValid = groupKey.length > 0 && selectedMembers.length > 0 && !regexError && hedgeDelayValid;
+    const recoveryTimeoutValid = firstVisibleRecoveryTimeout === null || (Number.isSafeInteger(firstVisibleRecoveryTimeout) && firstVisibleRecoveryTimeout >= 0 && firstVisibleRecoveryTimeout <= 86400);
+    const isValid = groupKey.length > 0 && selectedMembers.length > 0 && !regexError && hedgeDelayValid && recoveryTimeoutValid;
 
     const draftValues = useMemo<GroupEditorValues>(() => ({
         name: groupName,
@@ -433,6 +436,7 @@ export function GroupEditor({
         attempt_time_out: attemptTimeOut,
         stream_idle_timeout: streamIdleTimeout,
         request_timeout_seconds: requestTimeout,
+        first_visible_recovery_timeout_seconds: firstVisibleRecoveryTimeout,
         relay_retry_count: relayRetryCount,
         relay_route_retries: relayRouteRetries,
         stream_keepalive_enabled: streamKeepalive,
@@ -450,7 +454,7 @@ export function GroupEditor({
         members: dedupeSelectedMembers(selectedMembers),
     }), [
         assistantPrefill, attemptTimeOut, category, condition, customHeaders,
-        defaultReasoningEffort, endpointProvider, endpointType, firstTokenTimeOut,
+        defaultReasoningEffort, endpointProvider, endpointType, firstTokenTimeOut, firstVisibleRecoveryTimeout,
         forwardMode, groupName, hedgeDelayMs, hedgeEnabled, mode, outboundFormat,
         paramOverride, reasoningBufferStrategy, reasoningForceOverride,
         regexKey, relayRetryCount, relayRouteRetries, requestTimeout, selectedMembers, sessionKeepTime,
@@ -713,6 +717,7 @@ export function GroupEditor({
                                         type="number"
                                         inputMode="numeric"
                                         min={0}
+                                        max={2147483647}
                                         step={1}
                                         value={String(firstTokenTimeOut)}
                                         onChange={(e) => {
@@ -791,6 +796,31 @@ export function GroupEditor({
                                     <FieldLabel htmlFor="group-request-timeout">{t('form.requestTimeout.label')}<Hint text={t('form.requestTimeout.hint')} /></FieldLabel>
                                     <Input id="group-request-timeout" type="number" min={0} max={86400} step={1} value={requestTimeout}
                                         onChange={(event) => setRequestTimeout(Math.min(86400, Math.max(0, Number.parseInt(event.target.value, 10) || 0)))} />
+                                </Field>
+                                <Field>
+                                    <FieldLabel htmlFor="group-first-visible-recovery-timeout">
+                                        {t('form.firstVisibleRecoveryTimeout.label')}
+                                        <Hint text={t('form.firstVisibleRecoveryTimeout.hint')} />
+                                    </FieldLabel>
+                                    <Input
+                                        id="group-first-visible-recovery-timeout"
+                                        type="number"
+                                        inputMode="numeric"
+                                        min={0}
+                                        max={86400}
+                                        step={1}
+                                        value={firstVisibleRecoveryTimeout ?? ''}
+                                        placeholder={t('form.firstVisibleRecoveryTimeout.placeholder')}
+                                        onChange={(event) => {
+                                            const value = event.target.value;
+                                            if (value.trim() === '') {
+                                                setFirstVisibleRecoveryTimeout(null);
+                                                return;
+                                            }
+                                            setFirstVisibleRecoveryTimeout(Number(value));
+                                        }}
+                                        className="h-10 rounded-lg text-sm md:h-11"
+                                    />
                                 </Field>
                                 <Field>
                                     <FieldLabel htmlFor="group-relay-retry-count">{t('form.relayRetryCount.label')}<Hint text={t('form.relayRetryCount.hint')} /></FieldLabel>

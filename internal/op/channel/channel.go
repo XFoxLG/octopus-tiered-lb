@@ -541,6 +541,10 @@ func Update(req *model.ChannelUpdateRequest, ctx context.Context) (*model.Channe
 		selectFields = append(selectFields, "auto_sync")
 		updates.AutoSync = *req.AutoSync
 	}
+	if req.AnthropicAutoCachingEnabled != nil {
+		selectFields = append(selectFields, "anthropic_auto_caching_enabled")
+		updates.AnthropicAutoCachingEnabled = *req.AnthropicAutoCachingEnabled
+	}
 	if req.AutoSyncKeyModels != nil {
 		selectFields = append(selectFields, "auto_sync_key_models")
 		updates.AutoSyncKeyModels = *req.AutoSyncKeyModels

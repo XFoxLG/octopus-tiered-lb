@@ -82,11 +82,17 @@ export function SettingRetry() {
                         </div>
                         <Input
                             type="number"
+                            aria-label={t(field.labelKey)}
                             min={field.min}
                             max={field.max}
+                            step={field.key === 'relay_first_visible_recovery_timeout_seconds' ? 1 : undefined}
+                            required={field.key === 'relay_first_visible_recovery_timeout_seconds'}
                             value={values[field.key] ?? ''}
                             onChange={(e) => setValues((prev) => ({ ...prev, [field.key]: e.target.value }))}
-                            onBlur={() => handleSave(field.key)}
+                            onBlur={(event) => {
+                                if (field.key === 'relay_first_visible_recovery_timeout_seconds' && !event.currentTarget.reportValidity()) return;
+                                handleSave(field.key);
+                            }}
                             placeholder={t(field.placeholderKey)}
                             className="w-full rounded-xl md:w-48"
                         />

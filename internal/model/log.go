@@ -63,10 +63,11 @@ type RelayLog struct {
 	ImageCount       int    `json:"image_count,omitempty" gorm:"column:image_count;not null;default:0"`             // 客户端请求内的图片数量（0=无图，v2.8.14 含图标注）
 	SemanticCacheHit bool   `json:"semantic_cache_hit" gorm:"column:semantic_cache_hit"`                            // 语义缓存命中（写入时落库，避免列表查询重解析大字段）
 	CacheReadTokens  int    `json:"cache_read_tokens" gorm:"column:cache_read_tokens"`                              // 提供方提示缓存命中 Token（写入时落库）
-	ReasoningEffort  string `json:"reasoning_effort" gorm:"column:reasoning_effort"`                                // 出站最终思考强度（effective）
-	ReasoningTokens  int    `json:"reasoning_tokens" gorm:"column:reasoning_tokens"`                                // 上游返回的思考 Token（usage，确定性）
-	ReasoningChars   int    `json:"reasoning_chars" gorm:"column:reasoning_chars"`                                  // 思考文本字符数（无官方 token 时的估算回退，UTF-8 rune 数）
-	UsageState       string `json:"usage_state,omitempty" gorm:"column:usage_state;size:24"`                        // 用量可信度标注（reported/成因），见 log_content.go RelayLogUsage*
+	CacheWriteTokens int    `json:"cache_write_tokens" gorm:"column:cache_write_tokens;not null;default:0"`
+	ReasoningEffort  string `json:"reasoning_effort" gorm:"column:reasoning_effort"`         // 出站最终思考强度（effective）
+	ReasoningTokens  int    `json:"reasoning_tokens" gorm:"column:reasoning_tokens"`         // 上游返回的思考 Token（usage，确定性）
+	ReasoningChars   int    `json:"reasoning_chars" gorm:"column:reasoning_chars"`           // 思考文本字符数（无官方 token 时的估算回退，UTF-8 rune 数）
+	UsageState       string `json:"usage_state,omitempty" gorm:"column:usage_state;size:24"` // 用量可信度标注（reported/成因），见 log_content.go RelayLogUsage*
 
 	// Unix milliseconds; zero means this milestone was not observed.
 	UpstreamFirstVisibleAt int64 `json:"upstream_first_visible_at,omitempty" gorm:"column:upstream_first_visible_at;not null;default:0"`
@@ -130,6 +131,7 @@ type RelayLogListItem struct {
 	ImageCount                int              `json:"image_count,omitempty" gorm:"column:image_count"`
 	SemanticCacheHit          bool             `json:"semantic_cache_hit" gorm:"column:semantic_cache_hit"`
 	CacheReadTokens           int              `json:"cache_read_tokens" gorm:"column:cache_read_tokens"`
+	CacheWriteTokens          int              `json:"cache_write_tokens" gorm:"column:cache_write_tokens"`
 	ReasoningEffort           string           `json:"reasoning_effort" gorm:"column:reasoning_effort"`
 	ReasoningTokens           int              `json:"reasoning_tokens" gorm:"column:reasoning_tokens"`
 	ReasoningChars            int              `json:"reasoning_chars" gorm:"column:reasoning_chars"`
@@ -215,6 +217,7 @@ func (r *RelayLog) ToListItem() RelayLogListItem {
 		ImageCount:                r.ImageCount,
 		SemanticCacheHit:          r.SemanticCacheHit,
 		CacheReadTokens:           r.CacheReadTokens,
+		CacheWriteTokens:          r.CacheWriteTokens,
 		ReasoningEffort:           r.ReasoningEffort,
 		ReasoningTokens:           r.ReasoningTokens,
 		ReasoningChars:            r.ReasoningChars,

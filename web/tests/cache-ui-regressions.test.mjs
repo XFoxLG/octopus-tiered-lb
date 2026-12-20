@@ -97,6 +97,7 @@ function createCacheFixture({ config = savedConfig(), locale = 'en', queryState 
         '@/components/ui/input': { Input: 'input' },
         '@/components/ui/button': { Button: 'button' },
         './cache-config': configHelpers,
+        './AnthropicPromptCache': { AnthropicPromptCache: () => null },
         '@/api/endpoints/setting': {
             useGetCacheConfig: () => query,
             usePreviewCacheConfig: () => mutations.preview,
@@ -411,4 +412,33 @@ test('API hooks keep parsing, PING, persistence and refresh on their distinct co
         { method: 'POST', path: '/api/v1/setting/cache/test', body: { type: 'redis' } },
         { method: 'POST', path: '/api/v1/setting/cache/save', body: { type: '' } },
     ]);
+});
+
+test('Anthropic global cache opt-in renders localized state and saves only its setting', () => {
+    for (const locale of ['en', 'zh_hans', 'zh_hant']) {
+        for (const enabled of [true, false]) {
+            const requests = [];
+            const messages = JSON.parse(readSource(`../public/locale/${locale}.json`));
+            const translate = createTranslator({ locale: locale.replace('_', '-'), messages, namespace: 'setting', onError: (error) => { throw error; } });
+            const { AnthropicPromptCache } = evaluateSource(readSource('../src/components/modules/setting/AnthropicPromptCache.tsx'), {
+                react: { useId: () => 'anthropic-cache-fixture' },
+                'next-intl': { useTranslations: () => translate },
+                '@/components/ui/switch': { Switch: 'button' },
+                '@/components/common/Toast': { toast: { success() {} } },
+                '@/api/endpoints/setting': {
+                    SettingKey: { AnthropicAutoCachingEnabled: 'anthropic_auto_caching_enabled' },
+                    useSettingList: () => ({ data: [{ key: 'anthropic_auto_caching_enabled', value: String(enabled) }], isLoading: false }),
+                    useSetSetting: () => ({ isPending: false, mutate: (request) => requests.push(plainValue(request)) }),
+                },
+            });
+            const rendered = AnthropicPromptCache();
+            const control = collectElements(rendered, (element) => element.props.id === 'anthropic-cache-fixture')[0];
+            assert.equal(control.props.checked, enabled);
+            assert.equal(control.props.disabled, false);
+            assert.ok(collectElements(rendered, (element) => element.type === 'label' && element.props.htmlFor === control.props.id).length);
+            assert.doesNotMatch(renderToStaticMarkup(rendered), /setting\.redis\.|undefined/);
+            control.props.onCheckedChange(!enabled);
+            assert.deepEqual(requests, [{ key: 'anthropic_auto_caching_enabled', value: String(!enabled) }]);
+        }
+    }
 });

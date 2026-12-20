@@ -1232,7 +1232,7 @@ func RelayLogList(ctx context.Context, filter LogFilter, page, pageSize int) ([]
 					"embedding_input_items", "embedding_input_observed", "embedding_vectors", "embedding_vectors_observed",
 					"rerank_documents", "rerank_documents_observed", "rerank_results", "rerank_results_observed",
 					"image_count", "upstream_model",
-					"semantic_cache_hit", "cache_read_tokens",
+					"semantic_cache_hit", "cache_read_tokens", "cache_write_tokens",
 					"reasoning_effort", "reasoning_tokens", "reasoning_chars", "usage_state",
 					"ftut", "use_time",
 					"cost", "billing_window", "http_status", "generation_outcome", "upstream_outcome",
@@ -1570,6 +1570,9 @@ func relayLogGetByID(ctx context.Context, id int64, preview bool) (*model.RelayL
 					cached.SemanticCacheHit = usage.SemanticCacheHit
 					if !usage.SemanticCacheHit {
 						cached.CacheReadTokens = int(usage.CachedTokens)
+						if cached.CacheWriteTokens == 0 {
+							cached.CacheWriteTokens = int(max(0, usage.CacheCreationInputTokens))
+						}
 					}
 				}
 				return &cached, nil
@@ -1617,6 +1620,9 @@ func relayLogGetByID(ctx context.Context, id int64, preview bool) (*model.RelayL
 		relayLog.SemanticCacheHit = usage.SemanticCacheHit
 		if !usage.SemanticCacheHit {
 			relayLog.CacheReadTokens = int(usage.CachedTokens)
+			if relayLog.CacheWriteTokens == 0 {
+				relayLog.CacheWriteTokens = int(max(0, usage.CacheCreationInputTokens))
+			}
 		}
 	}
 	if err := hydrateRelayLogContents(ctx, conn, &relayLog); err != nil {

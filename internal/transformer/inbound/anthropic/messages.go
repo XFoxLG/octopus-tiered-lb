@@ -61,6 +61,7 @@ func (i *MessagesInbound) TransformRequest(ctx context.Context, body []byte) (*m
 		RawAPIFormat:        model.APIFormatAnthropicMessage,
 		TransformerMetadata: map[string]string{},
 	}
+	chatReq.AnthropicCacheControl = convertToLLMCacheControl(anthropicReq.CacheControl)
 	if anthropicReq.Metadata != nil {
 		chatReq.Metadata["user_id"] = anthropicReq.Metadata.UserID
 	}
@@ -192,8 +193,9 @@ func (i *MessagesInbound) TransformRequest(ctx context.Context, body []byte) (*m
 								switch contentBlock.Type {
 								case "text":
 									toolContentParts = append(toolContentParts, model.MessageContentPart{
-										Type: "text",
-										Text: contentBlock.Text,
+										Type:         "text",
+										Text:         contentBlock.Text,
+										CacheControl: convertToLLMCacheControl(contentBlock.CacheControl),
 									})
 									if contentBlock.Text != nil {
 										i.inputToken += int64(tokenizer.CountTokens(*contentBlock.Text, chatReq.Model))
@@ -204,7 +206,8 @@ func (i *MessagesInbound) TransformRequest(ctx context.Context, body []byte) (*m
 									// 静默丢弃导致 tool content 为空。
 									if contentBlock.Source != nil {
 										part := model.MessageContentPart{
-											Type: "image_url",
+											Type:         "image_url",
+											CacheControl: convertToLLMCacheControl(contentBlock.CacheControl),
 										}
 										if contentBlock.Source.Type == "base64" {
 											part.ImageURL = &model.ImageURL{
@@ -221,8 +224,9 @@ func (i *MessagesInbound) TransformRequest(ctx context.Context, body []byte) (*m
 									// Preserve unknown content types as-is for forward compatibility
 									if contentBlock.Text != nil {
 										toolContentParts = append(toolContentParts, model.MessageContentPart{
-											Type: contentBlock.Type,
-											Text: contentBlock.Text,
+											Type:         contentBlock.Type,
+											Text:         contentBlock.Text,
+											CacheControl: convertToLLMCacheControl(contentBlock.CacheControl),
 										})
 									}
 								}

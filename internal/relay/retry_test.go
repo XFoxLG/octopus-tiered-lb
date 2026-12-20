@@ -111,11 +111,28 @@ func TestClassifyRelayError_FirstVisibleTimeoutExhaustsRequest(t *testing.T) {
 	if !got.IsError {
 		t.Fatal("first-visible timeout must remain an error")
 	}
-	if got.SkipFailureAccounting {
-		t.Fatal("upstream first-visible timeout should remain visible to channel failure accounting")
+	if !got.SkipFailureAccounting {
+		t.Fatal("recovery deadline must skip channel failure accounting")
 	}
 	if shouldTryAdapterFallback(attemptResult{Err: errFirstVisibleOutputTimeout, Decision: got}, 0, 2) {
 		t.Fatal("request-wide first-visible timeout must not try another protocol adapter")
+	}
+}
+
+func TestClassifyRelayError_CandidateTimeoutRotatesWithoutProtocolFallback(t *testing.T) {
+	for _, written := range []bool{false, true} {
+		err := fmt.Errorf("%w: %w", errFirstVisibleCandidateTimeout, errFirstVisibleOutputTimeout)
+		decision := ClassifyRelayError(http.StatusOK, err, written)
+		wantScope := ScopeNextChannel
+		if written {
+			wantScope = ScopeAbortAll
+		}
+		if decision.Scope != wantScope || !decision.SkipFailureAccounting || shouldRecordChannelFailure(decision) {
+			t.Fatalf("candidate timeout decision = %+v", decision)
+		}
+		if shouldTryAdapterFallback(attemptResult{Err: err, Written: written, Decision: decision}, 0, 2) {
+			t.Fatal("candidate timeout tried another protocol in the same channel")
+		}
 	}
 }
 

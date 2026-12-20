@@ -138,6 +138,9 @@ func shouldTryAdapterFallback(result attemptResult, adapterIndex, attemptCount i
 	if result.Success || result.Written || adapterIndex >= attemptCount-1 {
 		return false
 	}
+	if errors.Is(result.Err, errFirstVisibleCandidateTimeout) || errors.Is(result.Err, errFirstVisibleOutputTimeout) {
+		return false
+	}
 	// 只有路由级失败（换候选）才值得尝试另一种出站 adapter 格式。
 	// 客户端错误 ScopeNone（如 context_length_exceeded 的 400）与 Key 级失败
 	// ScopeSameChannel 都不该再换 adapter：前者必须立刻把上游错误体回给下游，
@@ -245,6 +248,12 @@ func Handler(endpointType string, inboundType inbound.InboundType, c *gin.Contex
 	}
 	operationCtx, budgetCancel, deadlineSource := withRelayRequestBudget(operationCtx, receivedAt, group.RequestTimeoutSeconds, c.GetInt("request_timeout_seconds"))
 	defer budgetCancel()
+	recoverySeconds, err := effectiveFirstVisibleRecoveryTimeout(group)
+	if err != nil {
+		log.Errorf("invalid first-visible recovery configuration: %v", err)
+		resp.InternalError(c)
+		return
+	}
 	if trace := relayRequestTraceFromContext(c); trace != nil {
 		trace.setOperationDeadline(operationCtx, deadlineSource)
 	}
@@ -270,7 +279,14 @@ func Handler(endpointType string, inboundType inbound.InboundType, c *gin.Contex
 	// Preflight and the first route round share one iterator. Creating it twice
 	// advances RoundRobin twice and repeats Auto/Weighted sorting.
 	routeModel := modelmapping.Resolve(operationCtx, requestModel, group.ID)
-	iter := balancer.NewIterator(group, apiKeyID, routeModel, parseExcludedChannels(c.GetString("excluded_channels")), promptCacheKeyOf(internalRequest))
+	iter := balancer.NewIterator(
+		group,
+		apiKeyID,
+		routeModel,
+		parseExcludedChannels(c.GetString("excluded_channels")),
+		promptCacheKeyOf(internalRequest),
+		internalRequest.ConversationID,
+	)
 	if iter.Len() == 0 {
 		lastErr = errors.New("no available channel")
 		resp.Error(c, http.StatusServiceUnavailable, "no available channel")
@@ -377,6 +393,9 @@ func Handler(endpointType string, inboundType inbound.InboundType, c *gin.Contex
 		iter:                 iter,
 		streamSession:        streamSession,
 		backgroundReplayUsed: new(atomic.Bool),
+	}
+	if isStreamingChatRequest(endpointType, internalRequest) && recoverySeconds > 0 {
+		req.firstVisibleDeadline = newFirstVisibleRecovery(receivedAt, recoverySeconds)
 	}
 
 	maxRouteRetries := getMaxRouteRetries(&group)
@@ -549,6 +568,11 @@ func (ra *relayAttempt) attempt() attemptResult {
 	}
 
 	// 使用错误分类驱动决策
+	if errors.Is(fwdErr, errFirstVisibleCandidateTimeout) || errors.Is(fwdErr, errFirstVisibleOutputTimeout) {
+		result := ra.firstVisibleTimeoutResult(statusCode, fwdErr)
+		span.End(dbmodel.AttemptFailed, statusCode, result.Decision.Reason)
+		return result
+	}
 	decision := ClassifyRelayError(statusCode, fwdErr, written)
 	// 叠加渠道级错误策略与内置智能默认规则:公益站常把「模型别名不存在 / Key
 	// 无该模型权限 / Key 无效」这类本可换渠道解决的失败包成 400,默认分类会直接
@@ -610,9 +634,7 @@ func (ra *relayAttempt) attempt() attemptResult {
 		// 速度策略：记录 EMA 平滑 TPS（output_tokens / duration_seconds），仅 speed 策略生效。
 		balancer.RecordKeySpeed(ra.channel.ID, ra.usedKey.ID, ra.internalRequest.Model, ra.metrics.Stats.OutputToken, span.Duration().Milliseconds())
 		// 会话保持：更新粘性记录
-		if !ra.hedgeWinnerIsBackup {
-			balancer.SetStickyFor(ra.apiKeyID, ra.requestModel, promptCacheKeyOf(ra.internalRequest), ra.channel.ID, ra.usedKey.ID, ra.internalRequest.Model)
-		}
+		ra.updateSessionAffinity()
 
 		return attemptResult{Success: true, Decision: decision}
 	}
@@ -662,6 +684,40 @@ func (ra *relayAttempt) attempt() attemptResult {
 		Err:      fmt.Errorf("channel %s adapter=%s attempt %d/%d: %w", ra.channel.Name, ra.adapterType, ra.tryIndex, ra.tryTotal, fwdErr),
 		Decision: decision,
 	}
+}
+
+func (ra *relayAttempt) firstVisibleTimeoutResult(statusCode int, err error) attemptResult {
+	written := ra.streamOutputWasCommitted()
+	if written {
+		ra.collectResponse()
+	}
+	return attemptResult{
+		Written:  written,
+		Err:      err,
+		Decision: ClassifyRelayError(statusCode, err, written),
+	}
+}
+
+func (ra *relayAttempt) sessionAffinityModelName() string {
+	if ra != nil && ra.iter != nil {
+		return ra.iter.RequestModel()
+	}
+	if ra == nil || ra.relayRequest == nil {
+		return ""
+	}
+	return ra.requestModel
+}
+
+func (ra *relayAttempt) updateSessionAffinity() {
+	balancer.SetStickyFor(
+		ra.apiKeyID,
+		ra.sessionAffinityModelName(),
+		promptCacheKeyOf(ra.internalRequest),
+		ra.channel.ID,
+		ra.usedKey.ID,
+		ra.internalRequest.Model,
+		ra.internalRequest.ConversationID,
+	)
 }
 
 func robinInsufficientOutputDecision(written, retryEnabled bool, statusCode int) RetryDecision {
@@ -876,9 +932,12 @@ func (ra *relayAttempt) sendAndHandleRequest(ctx context.Context, outboundReques
 		defer dispatchGuard.Close()
 	}
 	if err != nil {
-		if dispatchGuard != nil && dispatchGuard.TimedOut() {
+		if dispatchGuard != nil && (dispatchGuard.TimedOut() || (ra.firstVisibleTimeoutEnabled() && ra.firstVisibleRecoveryExpired())) {
 			log.Warnf("first visible output timeout (%ds) while waiting for upstream response headers", ra.firstTokenTimeOutSec)
-			return 0, fmt.Errorf("%w (%ds)", errFirstVisibleOutputTimeout, ra.firstTokenTimeOutSec)
+			return 0, ra.firstVisibleTimeoutError()
+		}
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
 		}
 		var upstream *upstreamHTTPError
 		if errors.As(err, &upstream) {
@@ -886,6 +945,7 @@ func (ra *relayAttempt) sendAndHandleRequest(ctx context.Context, outboundReques
 		}
 		return 0, fmt.Errorf("failed to send request: %w", err)
 	}
+	ctx = dispatchGuard.Context()
 	defer response.Body.Close()
 	stopBodyCancel := context.AfterFunc(ctx, func() { _ = response.Body.Close() })
 	defer stopBodyCancel()
@@ -900,6 +960,9 @@ func (ra *relayAttempt) sendAndHandleRequest(ctx context.Context, outboundReques
 
 	statusCode, err := ra.handleForwardResponse(response)
 	if err != nil {
+		if ra.firstVisibleParent != nil && ra.firstVisibleParent.Err() != nil {
+			return statusCode, ra.firstVisibleParent.Err()
+		}
 		return statusCode, err
 	}
 	if ra.internalRequest.Stream != nil && *ra.internalRequest.Stream {
@@ -922,8 +985,66 @@ func (ra *relayAttempt) handleForwardResponse(response *http.Response) (int, err
 	if response.StatusCode >= 200 && response.StatusCode < 300 {
 		return response.StatusCode, nil
 	}
-
+	if ra != nil && ra.firstVisibleTimeoutEnabled() {
+		body, readErr := ra.readUpstreamErrorBody(response)
+		if errors.Is(readErr, errFirstVisibleCandidateTimeout) || errors.Is(readErr, errFirstVisibleOutputTimeout) {
+			return response.StatusCode, readErr
+		}
+		limitedBody := body
+		if int64(len(limitedBody)) > maxErrorBodyBytes {
+			limitedBody = limitedBody[:maxErrorBodyBytes]
+			readErr = errors.New("upstream error response body too large")
+		}
+		return response.StatusCode, newUpstreamHTTPError(response, limitedBody, readErr)
+	}
 	return response.StatusCode, readUpstreamHTTPError(response, maxErrorBodyBytes)
+}
+
+func (ra *relayAttempt) readUpstreamErrorBody(response *http.Response) ([]byte, error) {
+	if response == nil || response.Body == nil {
+		return nil, errors.New("upstream response body is nil")
+	}
+	remaining, hasDeadline := ra.remainingFirstVisibleDeadline()
+	if !hasDeadline {
+		return io.ReadAll(io.LimitReader(response.Body, maxErrorBodyBytes+1))
+	}
+	if remaining <= 0 {
+		_ = response.Body.Close()
+		return nil, ra.firstVisibleTimeoutError()
+	}
+	var timedOut atomic.Bool
+	timer := time.AfterFunc(remaining, func() {
+		timedOut.Store(true)
+		_ = response.Body.Close()
+	})
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxErrorBodyBytes+1))
+	timer.Stop()
+	if err != nil && (timedOut.Load() || ra.firstVisibleDeadlineApplies(ra.firstVisibleParent)) {
+		return body, ra.firstVisibleTimeoutError()
+	}
+	return body, err
+}
+
+func newUpstreamHTTPError(response *http.Response, body []byte, readErr error) error {
+	now := time.Now()
+	if int64(len(body)) > maxErrorBodyBytes {
+		body = body[:maxErrorBodyBytes]
+		readErr = errors.New("upstream error response body too large")
+	}
+	result := &upstreamHTTPError{
+		statusCode: response.StatusCode,
+		body:       string(body),
+		retryAfter: parseRetryAfterHeader(response.Header.Get("Retry-After"), now),
+		receivedAt: now,
+		cause:      readErr,
+	}
+	if fields, ok := upstreamErrorFields(result); ok && fields.code == "model_cooldown" {
+		var seconds int64
+		if jsonAPI.Unmarshal(fields.resetSeconds, &seconds) == nil && seconds > 0 {
+			result.retryAfter = max(result.retryAfter, retryAfterSeconds(seconds))
+		}
+	}
+	return result
 }
 
 // upstreamErrorDetailPrefix 是 handleForwardResponse 生成的上游错误前缀。
@@ -1155,7 +1276,9 @@ func (ra *relayAttempt) sendRequest(req *http.Request) (*http.Response, *firstVi
 	// SSRF validation have completed. The guard uses a stoppable timer rather than
 	// attaching a permanent deadline to the request context, so a visible answer
 	// arriving before the deadline does not cut the long stream off later.
-	ra.setKeepalivePhase(relayKeepalivePhaseHeaderWait)
+	if ra.firstVisibleTimeoutEnabled() {
+		ra.setKeepalivePhase(relayKeepalivePhaseHeaderWait)
+	}
 	markDispatch := func() {
 		ra.networkObserver.Dispatch()
 		if trace := relayRequestTraceFromContext(ra.c); trace != nil {
@@ -1190,7 +1313,7 @@ func (ra *relayAttempt) sendRequest(req *http.Request) (*http.Response, *firstVi
 	return response, dispatchGuard, nil
 }
 
-// readStreamMismatchBody preserves the request-wide first-visible deadline
+// readStreamMismatchBody preserves candidate and recovery deadlines
 // after response headers have arrived. A non-SSE Content-Type is invalid for a
 // stream request, but a peer can still send headers and then leave the body
 // blocked forever. Closing the body from the watchdog unblocks the read.
@@ -1199,16 +1322,13 @@ func (ra *relayAttempt) readStreamMismatchBody(body io.ReadCloser) ([]byte, erro
 		return nil, errors.New("upstream response body is nil")
 	}
 	limited := io.LimitReader(body, 16*1024)
-	if ra == nil || ra.firstTokenTimeOutSec <= 0 {
-		return io.ReadAll(limited)
-	}
 	remaining, ok := ra.remainingFirstVisibleDeadline()
 	if !ok {
 		return io.ReadAll(limited)
 	}
 	if remaining <= 0 {
 		_ = body.Close()
-		return nil, fmt.Errorf("%w (%ds)", errFirstVisibleOutputTimeout, ra.firstTokenTimeOutSec)
+		return nil, ra.firstVisibleTimeoutError()
 	}
 
 	var timedOut atomic.Bool
@@ -1218,15 +1338,18 @@ func (ra *relayAttempt) readStreamMismatchBody(body io.ReadCloser) ([]byte, erro
 	})
 	data, readErr := io.ReadAll(limited)
 	timer.Stop()
-	if timedOut.Load() && readErr != nil {
+	if readErr != nil && (timedOut.Load() || (ra.firstVisibleParent != nil && ra.firstVisibleDeadlineApplies(ra.firstVisibleParent))) {
 		log.Warnf("first visible output timeout (%ds) after upstream sent a non-SSE response body", ra.firstTokenTimeOutSec)
-		return data, fmt.Errorf("%w (%ds)", errFirstVisibleOutputTimeout, ra.firstTokenTimeOutSec)
+		return data, ra.firstVisibleTimeoutError()
 	}
 	return data, readErr
 }
 
 // handleStreamResponse 处理流式响应
 func (ra *relayAttempt) handleStreamResponse(ctx context.Context, response *http.Response) (retErr error) {
+	if ra.firstVisibleTimeoutEnabled() && ra.firstVisibleCandidateDeadline.IsZero() && ra.firstTokenTimeOutSec > 0 {
+		ra.firstVisibleCandidateDeadline = time.Now().Add(time.Duration(ra.firstTokenTimeOutSec) * time.Second)
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var lastEventIndex, lastEventBytes int64
@@ -1476,11 +1599,7 @@ func (ra *relayAttempt) handleStreamResponse(ctx context.Context, response *http
 
 	var firstVisibleOutputTimer *time.Timer
 	var firstVisibleOutputC <-chan time.Time
-	if firstVisibleOutputPending && ra.firstTokenTimeOutSec > 0 {
-		firstVisibleDelay := time.Duration(ra.firstTokenTimeOutSec) * time.Second
-		if remaining, ok := ra.remainingFirstVisibleDeadline(); ok {
-			firstVisibleDelay = remaining
-		}
+	if firstVisibleDelay, enabled := ra.remainingFirstVisibleDeadline(); firstVisibleOutputPending && enabled {
 		firstVisibleOutputTimer = time.NewTimer(firstVisibleDelay)
 		firstVisibleOutputC = firstVisibleOutputTimer.C
 		defer func() {
@@ -1503,14 +1622,26 @@ func (ra *relayAttempt) handleStreamResponse(ctx context.Context, response *http
 		firstVisibleOutputTimer = nil
 		firstVisibleOutputC = nil
 	}
+	finishRecoveryAfterDelivery := func() {
+		ra.finishFirstVisibleRecovery()
+		if firstVisibleOutputPending {
+			stopFirstVisibleOutputTimer()
+			if delay, enabled := ra.remainingFirstVisibleDeadline(); enabled {
+				firstVisibleOutputTimer = time.NewTimer(delay)
+				firstVisibleOutputC = firstVisibleOutputTimer.C
+			}
+		}
+	}
 	firstVisibleOutputTimeoutError := func() error {
 		logClientDisconnected()
 		log.Warnf("first visible output timeout (%ds), ending attempt", ra.firstTokenTimeOutSec)
 		if err := response.Body.Close(); err != nil {
 			log.Warnf("failed to close response body on first visible output timeout: %v", err)
 		}
-		timeoutErr := fmt.Errorf("%w (%ds)", errFirstVisibleOutputTimeout, ra.firstTokenTimeOutSec)
-		emitStreamInterruption(timeoutErr, false)
+		timeoutErr := ra.firstVisibleTimeoutError()
+		if streamOutputWasCommitted() {
+			emitStreamInterruption(timeoutErr, false)
+		}
 		return timeoutErr
 	}
 
@@ -1595,6 +1726,7 @@ func (ra *relayAttempt) handleStreamResponse(ctx context.Context, response *http
 			return
 		}
 		bufferedText := backgroundBuffer.text
+		ra.hedgeVisibleChunk = true
 		writeReasoningBuffer(ra, backgroundBuffer.payloads, &clientDisconnected, markClientDisconnected, logClientDisconnected)
 		if !clientDisconnected {
 			ra.metrics.SetClientFirstFlushTime(time.Now())
@@ -1607,7 +1739,6 @@ func (ra *relayAttempt) handleStreamResponse(ctx context.Context, response *http
 				writer.markVisible()
 			}
 		}
-		ra.hedgeVisibleChunk = true
 		hasDownstreamOutput = ra.streamOutputWasCommitted()
 	}
 	blockNotice := func() error {
@@ -1750,7 +1881,7 @@ func (ra *relayAttempt) handleStreamResponse(ctx context.Context, response *http
 			if ra.streamSawTerminalEvent && !ra.hasUnfinishedObservedStreamChoices() && !ra.streamTermination.Cause.IsProviderFailure() {
 				return finishAcceptedTerminal()
 			}
-			if firstVisibleOutputPending && ra.firstVisibleDeadlineApplies(ctx) {
+			if ra.firstVisibleDeadlineApplies(ctx) && (firstVisibleOutputPending || ra.firstVisibleRecoveryExpired()) {
 				return firstVisibleOutputTimeoutError()
 			}
 			interruptedErr := fmt.Errorf("stream interrupted: %w", ctx.Err())
@@ -1831,7 +1962,7 @@ func (ra *relayAttempt) handleStreamResponse(ctx context.Context, response *http
 				if ra.streamSawTerminalEvent && !ra.hasUnfinishedObservedStreamChoices() && !ra.streamTermination.Cause.IsProviderFailure() {
 					return finishAcceptedTerminal()
 				}
-				if firstVisibleOutputPending && ra.firstVisibleDeadlineApplies(ctx) {
+				if ra.firstVisibleDeadlineApplies(ctx) && (firstVisibleOutputPending || ra.firstVisibleRecoveryExpired()) {
 					return firstVisibleOutputTimeoutError()
 				}
 				interruptedErr := fmt.Errorf("stream interrupted: %w", ctxErr)
@@ -1880,6 +2011,9 @@ func (ra *relayAttempt) handleStreamResponse(ctx context.Context, response *http
 			return finishAcceptedTerminal()
 		}
 		if r.err != nil {
+			if ra.firstVisibleDeadlineApplies(ctx) && (firstVisibleOutputPending || ra.firstVisibleRecoveryExpired()) {
+				return firstVisibleOutputTimeoutError()
+			}
 			if ra.streamSawTerminalEvent && !ra.hasUnfinishedObservedStreamChoices() && !ra.streamTermination.Cause.IsProviderFailure() {
 				// Once a provider terminal state has already been accepted, a
 				// later socket error cannot rewrite that completed/policy outcome
@@ -2044,8 +2178,10 @@ func (ra *relayAttempt) handleStreamResponse(ctx context.Context, response *http
 			}
 			reasoningBuffer = append(reasoningBuffer, data)
 			reasoningBufferBytes += len(data)
-			if ra.streamChunkReasoningBytes > 0 && ra.metrics != nil && ra.metrics.RequestTrace != nil {
-				ra.metrics.RequestTrace.recordReasoningBuffered(len(data))
+			if ra.streamChunkReasoningBytes > 0 {
+				if ra.metrics != nil && ra.metrics.RequestTrace != nil {
+					ra.metrics.RequestTrace.recordReasoningBuffered(len(data))
+				}
 				reasoningBufferChunks++
 				reasoningBufferReasoningBytes += len(data)
 			}
@@ -2080,6 +2216,9 @@ func (ra *relayAttempt) handleStreamResponse(ctx context.Context, response *http
 			sessionEvents := ra.streamSession.AddPayload(data)
 			if len(sessionEvents) > 0 {
 				markStreamOutputCommitted()
+				if chunkHasVisible || ra.streamChunkReasoningBytes > 0 {
+					finishRecoveryAfterDelivery()
+				}
 			}
 			if clientDisconnected {
 				logClientDisconnected()
@@ -2127,6 +2266,9 @@ func (ra *relayAttempt) handleStreamResponse(ctx context.Context, response *http
 			logClientDisconnected()
 			return errClientDisconnected
 		}
+		if chunkHasVisible || ra.streamChunkReasoningBytes > 0 {
+			finishRecoveryAfterDelivery()
+		}
 		if chunkHasVisible {
 			ra.metrics.SetClientFirstFlushTime(time.Now())
 		}
@@ -2148,6 +2290,9 @@ func writeReasoningBuffer(ra *relayAttempt, buffer [][]byte, clientDisconnected 
 			sessionEvents := ra.streamSession.AddPayload(data)
 			if len(sessionEvents) > 0 {
 				ra.markStreamOutputCommitted()
+				if !ra.streamChunkControl && !sseCommentOnly(data) && (ra.hedgeVisibleChunk || ra.streamChunkReasoningBytes > 0) {
+					ra.finishFirstVisibleRecovery()
+				}
 			}
 			if *clientDisconnected {
 				// Keep buffered terminal/reasoning events replayable even when the
@@ -2186,6 +2331,9 @@ func writeReasoningBuffer(ra *relayAttempt, buffer [][]byte, clientDisconnected 
 			markClientDisconnected()
 			logClientDisconnected()
 			return
+		}
+		if !ra.streamChunkControl && !sseCommentOnly(data) && (ra.hedgeVisibleChunk || ra.streamChunkReasoningBytes > 0) {
+			ra.finishFirstVisibleRecovery()
 		}
 	}
 }
@@ -2700,7 +2848,14 @@ func executeRelay(req *relayRequest, group dbmodel.Group, requestModel string, m
 
 		routeIter := req.iter
 		if routeRound != 1 || routeIter == nil {
-			routeIter = balancer.NewIterator(group, req.apiKeyID, requestModel, parseExcludedChannels(req.c.GetString("excluded_channels")), promptCacheKeyOf(req.internalRequest))
+			routeIter = balancer.NewIterator(
+				group,
+				req.apiKeyID,
+				requestModel,
+				parseExcludedChannels(req.c.GetString("excluded_channels")),
+				promptCacheKeyOf(req.internalRequest),
+				req.internalRequest.ConversationID,
+			)
 		}
 		routeIter.SetAttemptNumberBase(attemptNumberBase)
 		req.iter = routeIter
@@ -2854,7 +3009,7 @@ func executeRelay(req *relayRequest, group dbmodel.Group, requestModel string, m
 					// 造成「跳过 → 重选同 key → 再跳过」的死循环，attempts 记录
 					// 无限增长（issue #192，实测单条 relay log 440 万条记录）。
 					if keyRound == 1 && len(failedKeyIDs) == 0 {
-						usedKey = channel.GetChannelKeyWithCooldown(resolvedModelName, ratelimitCooldown)
+						usedKey = selectRelayCandidateKey(channel, routeIter, failedKeyIDs, resolvedModelName, ratelimitCooldown)
 					} else {
 						usedKey, _ = PrepareCandidateForRetry(channel, failedKeyIDs, routeIter, ratelimitCooldown, resolvedModelName)
 					}
@@ -2907,6 +3062,10 @@ func executeRelay(req *relayRequest, group dbmodel.Group, requestModel string, m
 						goto exhausted
 					}
 					plan := plans[adapterIndex]
+					if firstVisibleRecoveryAppliesToPlan(req, plan) && req.firstVisibleRecoveryExpired() {
+						lastErr = errFirstVisibleOutputTimeout
+						goto exhausted
+					}
 					outAdapter := plan.Adapter()
 					if outAdapter == nil {
 						continue
@@ -3028,7 +3187,7 @@ func executeRelay(req *relayRequest, group dbmodel.Group, requestModel string, m
 				// hold 路径：本轮 429 会立刻再试同一渠道，不写 failure hint / 不记 failedKey，
 				// 并清掉 attempt() 里刚写入的 key 冷却，避免间隔到期后仍被挡住。
 				holdingRateLimit := shouldHoldOnRateLimit(rateLimitHoldCfg, result.Decision)
-				if !holdingRateLimit {
+				if !holdingRateLimit && !result.Decision.SkipFailureAccounting {
 					recordFailureHint(channel.ID, usedKey.ID, resolvedModelName, result.Decision, result.Err, ratelimitCooldown)
 				}
 				switch result.Decision.Scope {
@@ -3092,7 +3251,16 @@ func executeRelay(req *relayRequest, group dbmodel.Group, requestModel string, m
 								clientContext = req.operationCtx
 							}
 							stopClientCancellation := context.AfterFunc(clientContext, cancelHold)
+							var recoveryTimer *time.Timer
+							if req.firstVisibleRecoveryEnabled() {
+								if deadline := req.recoveryDeadline(); !deadline.IsZero() {
+									recoveryTimer = time.AfterFunc(time.Until(deadline), cancelHold)
+								}
+							}
 							waitCompleted := waitRateLimitHoldFor(holdCtx, rateLimitHoldCfg, channel.Name, rateLimitHoldWaited, waitFor)
+							if recoveryTimer != nil {
+								recoveryTimer.Stop()
+							}
 							stopClientCancellation()
 							cancelHold()
 							if !waitCompleted {
@@ -3100,6 +3268,9 @@ func executeRelay(req *relayRequest, group dbmodel.Group, requestModel string, m
 									return handleClientDisconnect(req, currentAttempts)
 								}
 								lastErr = req.operationCtx.Err()
+								if lastErr == nil && req.firstVisibleRecoveryEnabled() && req.firstVisibleRecoveryExpired() {
+									lastErr = errFirstVisibleOutputTimeout
+								}
 								goto exhausted
 							}
 							// Cooldown expiry and its single recovery probe remain authoritative.
@@ -3148,7 +3319,7 @@ exhausted:
 	if !budget.roundCompleted() && req.iter != nil {
 		allAttempts = append(allAttempts, req.iter.Attempts()...)
 	}
-	if until := coolingCandidates.earliestRecovery(); completedCandidateScan && !until.IsZero() && req.operationCtx.Err() == nil {
+	if until := coolingCandidates.earliestRecovery(); completedCandidateScan && !until.IsZero() && req.operationCtx.Err() == nil && !errors.Is(lastErr, errFirstVisibleOutputTimeout) {
 		lastErr = &candidatesCoolingError{until}
 	}
 	req.metrics.Save(false, lastErr, allAttempts)
@@ -3162,6 +3333,8 @@ exhausted:
 			writeCandidatesCooling(req.c, cooling)
 		} else if errors.Is(req.operationCtx.Err(), context.DeadlineExceeded) {
 			writeClientTerminalError(req.c, nil, outbound.OutboundTypeOpenAIChat, http.StatusGatewayTimeout, errors.New("relay operation timed out"))
+		} else if errors.Is(lastErr, errFirstVisibleOutputTimeout) && !errors.Is(lastErr, errFirstVisibleCandidateTimeout) {
+			writeClientTerminalError(req.c, nil, outbound.OutboundTypeOpenAIChat, http.StatusGatewayTimeout, errors.New("relay first-visible recovery timed out"))
 		} else if modelUnavailableFailures > 0 && onlyModelUnavailableFailures {
 			writeClientTerminalError(req.c, nil, outbound.OutboundTypeOpenAIChat, http.StatusServiceUnavailable, &modelTargetsUnavailableClientError{})
 		} else {

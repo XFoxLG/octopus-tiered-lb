@@ -34,8 +34,10 @@ func TestSaveLogContentEnabledToggle(t *testing.T) {
 	cachedTokens := int64(512)
 	resp := &transformerModel.InternalLLMResponse{
 		Usage: &transformerModel.Usage{
-			PromptTokens:     1000,
-			CompletionTokens: 200,
+			PromptTokens:             1000,
+			CompletionTokens:         200,
+			AnthropicUsage:           true,
+			CacheCreationInputTokens: 240,
 			PromptTokensDetails: &transformerModel.PromptTokensDetails{
 				CachedTokens: cachedTokens,
 			},
@@ -75,6 +77,9 @@ func TestSaveLogContentEnabledToggle(t *testing.T) {
 	if last1.CacheReadTokens != int(cachedTokens) {
 		t.Fatalf("content enabled: CacheReadTokens = %d, want %d", last1.CacheReadTokens, cachedTokens)
 	}
+	if last1.CacheWriteTokens != 240 {
+		t.Fatalf("content enabled cache-write tokens = %d, want 240", last1.CacheWriteTokens)
+	}
 	if last1.SemanticCacheHit {
 		t.Fatal("provider prompt-cache usage must not become a semantic cache hit")
 	}
@@ -113,6 +118,9 @@ func TestSaveLogContentEnabledToggle(t *testing.T) {
 	// 关闭大字段时 CacheReadTokens 应从 Usage 直接提取。
 	if last2.CacheReadTokens != int(cachedTokens) {
 		t.Fatalf("content disabled: CacheReadTokens = %d, want %d (from Usage)", last2.CacheReadTokens, cachedTokens)
+	}
+	if last2.CacheWriteTokens != 240 {
+		t.Fatalf("content disabled cache-write tokens = %d, want 240", last2.CacheWriteTokens)
 	}
 }
 

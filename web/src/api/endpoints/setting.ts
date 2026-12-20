@@ -13,6 +13,7 @@ export interface Setting {
 }
 
 export const SettingKey = {
+    AnthropicAutoCachingEnabled: 'anthropic_auto_caching_enabled',
     ProxyURL: 'proxy_url',
     PublicAPIBaseURL: 'public_api_base_url',
     StatsSaveInterval: 'stats_save_interval',

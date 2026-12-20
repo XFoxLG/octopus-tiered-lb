@@ -20,10 +20,11 @@ var DisposableChannelFunc func(channelID int) bool
 type Iterator struct {
 	mu sync.Mutex
 
-	candidates []model.GroupItem
-	index      int
-	stickyIdx  int    // 粘性通道在 candidates 中的位置，-1 表示无
-	modelName  string // 请求模型名（用于熔断检查）
+	candidates  []model.GroupItem
+	index       int
+	stickyIdx   int    // 粘性通道在 candidates 中的位置，-1 表示无
+	stickyKeyID int    // 最近成功会话使用的 Key，仅对当前粘性候选有效
+	modelName   string // 请求模型名（用于熔断检查）
 
 	// 内嵌追踪
 	attempts          []model.ChannelAttempt
@@ -91,9 +92,9 @@ func (it *Iterator) appendAttempt(attempt model.ChannelAttempt) {
 // NewIterator 创建负载均衡迭代器
 // 自动处理：策略排序 + 渠道黑名单过滤 + 粘性通道提前
 // excludedChannels 为该 API Key 排除的渠道 ID 集合（issue #55），nil/空表示不排除。
-// promptCacheKey（可选，v2.9.0）：客户端携带的缓存亲和键，用于把粘性粒度细化到
-// 「Key × 模型 × prompt_cache_key」；缺省时退回原有「Key × 模型」行为。
-func NewIterator(group model.Group, apiKeyID int, requestModel string, excludedChannels map[int]struct{}, promptCacheKey ...string) *Iterator {
+// sessionIdentity 可选参数依次为 prompt_cache_key、ConversationID，前者优先。
+// 显式传入空标识时不启用亲和；省略参数的旧调用方保留 API Key × 模型会话。
+func NewIterator(group model.Group, apiKeyID int, requestModel string, excludedChannels map[int]struct{}, sessionIdentity ...string) *Iterator {
 	group.Items = deduplicateGroupItems(group.Items)
 	b := GetBalancer(group.Mode)
 	candidates := b.Candidates(group.Items)
@@ -121,13 +122,20 @@ func NewIterator(group model.Group, apiKeyID int, requestModel string, excludedC
 	}
 
 	stickyIdx := -1
+	stickyKeyID := 0
 	if group.SessionKeepTime > 0 {
 		stickyTTL := time.Duration(group.SessionKeepTime) * time.Second
-		cacheKey := ""
-		if len(promptCacheKey) > 0 {
-			cacheKey = promptCacheKey[0]
+		var sticky *SessionEntry
+		if len(sessionIdentity) == 0 {
+			sticky = GetSticky(apiKeyID, requestModel, stickyTTL)
+		} else {
+			conversationID := ""
+			if len(sessionIdentity) > 1 {
+				conversationID = sessionIdentity[1]
+			}
+			sticky = GetStickyFor(apiKeyID, requestModel, sessionIdentity[0], stickyTTL, conversationID)
 		}
-		if sticky := GetStickyFor(apiKeyID, requestModel, cacheKey, stickyTTL); sticky != nil {
+		if sticky != nil {
 			for i, item := range candidates {
 				if item.ChannelID == sticky.ChannelID {
 					if i > 0 {
@@ -137,6 +145,7 @@ func NewIterator(group model.Group, apiKeyID int, requestModel string, excludedC
 						candidates[0] = stickyItem
 					}
 					stickyIdx = 0
+					stickyKeyID = sticky.ChannelKeyID
 					break
 				}
 			}
@@ -144,10 +153,11 @@ func NewIterator(group model.Group, apiKeyID int, requestModel string, excludedC
 	}
 
 	return &Iterator{
-		candidates: candidates,
-		index:      -1,
-		stickyIdx:  stickyIdx,
-		modelName:  requestModel,
+		candidates:  candidates,
+		index:       -1,
+		stickyIdx:   stickyIdx,
+		stickyKeyID: stickyKeyID,
+		modelName:   requestModel,
 	}
 }
 
@@ -220,6 +230,20 @@ func (it *Iterator) IsSticky() bool {
 	it.mu.Lock()
 	defer it.mu.Unlock()
 	return it.isStickyLocked()
+}
+
+// StickyKeyID returns the recently successful key for the current sticky
+// candidate. The caller must apply normal key eligibility before reusing it.
+func (it *Iterator) StickyKeyID() int {
+	if it == nil {
+		return 0
+	}
+	it.mu.Lock()
+	defer it.mu.Unlock()
+	if !it.isStickyLocked() {
+		return 0
+	}
+	return it.stickyKeyID
 }
 
 // Len 返回候选列表长度

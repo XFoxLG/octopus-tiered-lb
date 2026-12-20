@@ -38,6 +38,7 @@ func (o *MessageOutbound) TransformRequest(ctx context.Context, request *model.I
 
 	// Convert to Anthropic request format
 	anthropicReq := convertToAnthropicRequest(request)
+	applyAutomaticCaching(ctx, request, anthropicReq)
 
 	body, err := transformer.Marshal(anthropicReq)
 	if err != nil {
@@ -326,6 +327,7 @@ func convertToAnthropicRequest(req *model.InternalLLMRequest) *anthropicModel.Me
 		MaxTokens:   resolvedMaxTokens.value,
 		System:      convertSystemPrompt(req),
 	}
+	result.CacheControl = clientTopLevelCacheControl(req)
 	req.RecordOutboundMaxTokensProvenance(resolvedMaxTokens.value, resolvedMaxTokens.source, false)
 	req.RecordOutboundMaxTokensField("max_tokens")
 
@@ -508,18 +510,24 @@ func convertSystemPrompt(req *model.InternalLLMRequest) *anthropicModel.SystemPr
 		return nil
 	}
 
-	if len(systemMessages) == 1 {
-		return &anthropicModel.SystemPrompt{
-			MultiplePrompts: []anthropicModel.SystemPromptPart{{
-				Type:         "text",
-				Text:         lo.FromPtr(systemMessages[0].Content.Content),
-				CacheControl: convertCacheControl(systemMessages[0].CacheControl),
-			}},
-		}
-	}
-
 	parts := make([]anthropicModel.SystemPromptPart, 0, len(systemMessages))
 	for _, msg := range systemMessages {
+		if len(msg.Content.MultipleContent) > 0 {
+			start := len(parts)
+			for _, part := range msg.Content.MultipleContent {
+				if part.Type == "text" && part.Text != nil {
+					parts = append(parts, anthropicModel.SystemPromptPart{
+						Type:         "text",
+						Text:         *part.Text,
+						CacheControl: convertCacheControl(part.CacheControl),
+					})
+				}
+			}
+			if len(parts) > start && parts[len(parts)-1].CacheControl == nil {
+				parts[len(parts)-1].CacheControl = convertCacheControl(msg.CacheControl)
+			}
+			continue
+		}
 		parts = append(parts, anthropicModel.SystemPromptPart{
 			Type:         "text",
 			Text:         lo.FromPtr(msg.Content.Content),
@@ -661,8 +669,9 @@ func convertToolResultBlock(msg model.Message) anthropicModel.MessageContentBloc
 		for _, part := range msg.Content.MultipleContent {
 			if part.Type == "text" && part.Text != nil {
 				blocks = append(blocks, anthropicModel.MessageContentBlock{
-					Type: "text",
-					Text: part.Text,
+					Type:         "text",
+					Text:         part.Text,
+					CacheControl: convertCacheControl(part.CacheControl),
 				})
 			} else if part.Type == "image_url" {
 				// v2.8.14：工具结果内的图片转回 Anthropic image 块（base64/URL），
@@ -745,6 +754,7 @@ func convertAssistantWithToolCalls(msg model.Message) []anthropicModel.MessagePa
 	if len(blocks) == 0 {
 		return nil
 	}
+	preserveMessageCacheControl(blocks, msg.CacheControl)
 
 	return []anthropicModel.MessageParam{{
 		Role:    "assistant",
@@ -858,6 +868,7 @@ func convertMultiplePartContent(msg model.Message) anthropicModel.MessageContent
 	if len(blocks) == 0 {
 		return anthropicModel.MessageContent{}
 	}
+	preserveMessageCacheControl(blocks, msg.CacheControl)
 
 	return anthropicModel.MessageContent{MultipleContent: blocks}
 }

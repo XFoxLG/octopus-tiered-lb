@@ -96,6 +96,7 @@ export interface ChannelFormData {
     proxy_mode: ChannelProxyMode;
     proxy_config_id: number | null;
     auto_sync: boolean;
+    anthropic_auto_caching_enabled: boolean;
     auto_sync_key_models: boolean;
     auto_group: AutoGroupType;
     skip_model_test: boolean;
@@ -1137,6 +1138,19 @@ export function ChannelForm({
 
             <section className={cn(sectionClassName, isCreateLayout && 'md:col-span-2')}>
                 <ConnectionEditor value={formData.connection_config} onChange={(connection_config) => onFormDataChange({ ...formData, connection_config, ...(connection_config.catalog.format === 'manual' ? { auto_sync: false, auto_sync_key_models: false } : {}) })} channelId={channelId} idPrefix={idPrefix} />
+                <div className="flex items-start justify-between gap-4 rounded-lg border border-border/25 p-3">
+                    <div className="min-w-0 space-y-1">
+                        <label htmlFor={`${idPrefix}-anthropic-auto-caching`} className="text-sm font-medium text-card-foreground">
+                            {t('anthropicAutoCaching')}
+                        </label>
+                        <p className="text-xs leading-5 text-muted-foreground">{t('anthropicAutoCachingHint')}</p>
+                    </div>
+                    <Switch
+                        id={`${idPrefix}-anthropic-auto-caching`}
+                        checked={formData.anthropic_auto_caching_enabled}
+                        onCheckedChange={(checked) => onFormDataChange({ ...formData, anthropic_auto_caching_enabled: checked })}
+                    />
+                </div>
             </section>
 
             {typeof channelId === 'number' && channelId > 0 ? (

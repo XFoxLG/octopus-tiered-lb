@@ -245,6 +245,7 @@ export type Channel = {
     proxy_config_id?: number | null;
     proxy: boolean;
     auto_sync: boolean;
+    anthropic_auto_caching_enabled?: boolean;
     /** 开启后，模型自动同步会逐 key 抓取其支持的模型并回填到每个 key 的 supported_models */
     auto_sync_key_models?: boolean;
     auto_group: AutoGroupType;
@@ -306,6 +307,7 @@ export type CreateChannelRequest = {
     proxy_config_id?: number | null;
     proxy?: boolean;
     auto_sync?: boolean;
+    anthropic_auto_caching_enabled?: boolean;
     auto_sync_key_models?: boolean;
     skip_model_test?: boolean;
     disposable?: boolean;
@@ -349,6 +351,7 @@ export type UpdateChannelRequest = {
     proxy_config_id?: number | null;
     proxy?: boolean;
     auto_sync?: boolean;
+    anthropic_auto_caching_enabled?: boolean;
     auto_sync_key_models?: boolean;
     key_selection_strategy?: string;
     skip_model_test?: boolean;

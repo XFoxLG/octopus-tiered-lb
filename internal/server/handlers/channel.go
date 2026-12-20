@@ -788,6 +788,8 @@ type channelRequestPayload struct {
 	RetryableKeywords       string                      `json:"retryable_keywords"`
 	NonRetryableStatusCodes string                      `json:"non_retryable_status_codes"`
 	ErrorMessageTemplate    string                      `json:"error_message_template"`
+
+	AnthropicAutoCachingEnabled bool `json:"anthropic_auto_caching_enabled"`
 }
 
 type channelKeyRequestPayload struct {
@@ -866,6 +868,7 @@ func (p channelRequestPayload) toChannel() model.Channel {
 		NonRetryableStatusCodes: p.NonRetryableStatusCodes,
 		ErrorMessageTemplate:    p.ErrorMessageTemplate,
 	}
+	channel.AnthropicAutoCachingEnabled = p.AnthropicAutoCachingEnabled
 	// 超时三项缺省 = 0（跟随分组）。显式传 -1 表示关闭看门狗，
 	// 不能被缺省值混淆，所以用指针判空后回填。
 	channel.FirstTokenTimeOut = defaultFollowGroup(p.FirstTokenTimeOut)

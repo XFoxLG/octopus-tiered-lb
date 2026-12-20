@@ -1297,6 +1297,11 @@
         "hint": "Caps attempted forwards for one request. Key rotation, channel failover, and protocol fallback each consume an attempt; cooldown and circuit-break skips do not. 0 uses the built-in limit of 64 attempts.",
         "placeholder": "Enter max total attempts"
       },
+      "firstVisibleRecoveryTimeout": {
+        "label": "First-visible recovery timeout (seconds)",
+        "hint": "Total time allowed for recovery before the first visible output, across candidate and key retries. 0 disables this recovery deadline. Groups can override this value.",
+        "placeholder": "Enter recovery timeout seconds"
+      },
       "rateLimitHold": {
         "label": "Hold channel on 429 rate limit",
         "hint": "When enabled, a 429 does not immediately fail over to the next channel. Octopus retries the current channel at the configured interval until the max wait is exceeded. Disabled by default to keep the historical immediate-failover behavior.",
@@ -1711,6 +1716,10 @@
       }
     },
     "redis": {
+      "anthropicAutoCaching": {
+        "label": "Anthropic automatic prompt caching",
+        "hint": "Allow opted-in channels to send Anthropic automatic cache control with a 5-minute TTL. Client cache-control markers take precedence."
+      },
       "title": "Cache Backend",
       "description": "Redis / Valkey is optional storage for short-lived runtime state with TTL (expiry). PostgreSQL remains the permanent data store. This does not move all in-memory data to Redis or guarantee lossless distributed accounting. The configured backend may differ from the active backend shown below.",
       "runtimeSummary": "Active backend: {backend}; health: {health}; transport: {tls}. These diagnostics describe the current process, not unsaved form values.",
@@ -2557,6 +2566,7 @@
           "resetEmbeddingProtocol": "Use embedding conversion in this draft"
       },
       "requestTimeout": {"label":"Whole request timeout (seconds)","hint":"Includes queueing, attempts and streaming. Zero inherits other limits; the shortest deadline wins."},
+      "firstVisibleRecoveryTimeout": {"label":"First-visible recovery timeout (seconds)","hint":"Leave empty to inherit the global recovery timeout. 0 disables this recovery deadline. A positive value sets the total recovery time before the first visible output for this group.","placeholder":"Inherit global"},
       "relayRetryCount": {"label":"Key retries per candidate","hint":"Group override. -1 inherits the channel or global setting; 0 prevents another key from being tried for the same candidate."},
       "relayRouteRetries": {"label":"Route-round override","hint":"Group override. -1 inherits the global setting; controls how many complete candidate rounds may run."},
       "streamKeepalive": {"label":"Stream keepalive","hint":"Send an SSE comment immediately, then every 15 seconds while waiting. It carries no model content and cannot extend a client deadline."},
@@ -3004,6 +3014,7 @@
       "output": "Output",
       "totalTokens": "Total",
       "cacheHit": "Cache Hit",
+      "cacheWrite": "Cache Write",
       "semanticCacheHit": "Semantic Cache Hit",
       "cost": "Cost",
       "requestContent": "Request Content",
@@ -3729,6 +3740,8 @@
       "typeVolcengine": "Volcengine",
       "typeMimo": "MiMo",
       "autoSync": "Auto Sync",
+      "anthropicAutoCaching": "Anthropic automatic prompt caching",
+      "anthropicAutoCachingHint": "Opt in this channel for Anthropic Messages requests with a 5-minute cache TTL. Requires the global cache setting. Client cache-control markers are preserved.",
       "autoSyncKeyModels": "Sync models per key",
       "autoSyncKeyModelsHint": "When enabled, automatic model sync fetches the models of every key separately and writes them back into that key's supported models restriction: a successful fetch replaces the stored list, while a failed or empty fetch keeps the current value. Use this when different keys of the same channel have access to different models.",
       "skipModelTest": "Skip Model Test",

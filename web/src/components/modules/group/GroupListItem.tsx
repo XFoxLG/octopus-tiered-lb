@@ -236,6 +236,9 @@ export function GroupListItem({ group }: { group: Group }) {
                 attempt_time_out: draft?.attempt_time_out ?? group.attempt_time_out,
                 stream_idle_timeout: draft?.stream_idle_timeout ?? group.stream_idle_timeout ?? 0,
                 request_timeout_seconds: draft?.request_timeout_seconds ?? group.request_timeout_seconds ?? 0,
+                first_visible_recovery_timeout_seconds: draft?.first_visible_recovery_timeout_seconds !== undefined
+                    ? draft.first_visible_recovery_timeout_seconds
+                    : group.first_visible_recovery_timeout_seconds ?? null,
                 relay_retry_count: draft?.relay_retry_count ?? group.relay_retry_count ?? -1,
                 relay_route_retries: draft?.relay_route_retries ?? group.relay_route_retries ?? -1,
                 stream_keepalive_enabled: draft?.stream_keepalive_enabled ?? group.stream_keepalive_enabled ?? false,
@@ -497,6 +500,10 @@ export function GroupListItem({ group }: { group: Group }) {
             const nextRelayRetryCount = values.relay_retry_count ?? -1;
             const nextRelayRouteRetries = values.relay_route_retries ?? -1;
             if (values.request_timeout_seconds !== undefined && values.request_timeout_seconds !== (group.request_timeout_seconds ?? 0)) payload.request_timeout_seconds = values.request_timeout_seconds;
+            if (values.first_visible_recovery_timeout_seconds !== undefined
+                && values.first_visible_recovery_timeout_seconds !== (group.first_visible_recovery_timeout_seconds ?? null)) {
+                payload.first_visible_recovery_timeout_seconds = values.first_visible_recovery_timeout_seconds;
+            }
             if (values.stream_keepalive_enabled !== undefined && values.stream_keepalive_enabled !== (group.stream_keepalive_enabled ?? false)) payload.stream_keepalive_enabled = values.stream_keepalive_enabled;
             if (values.assistant_prefill_compat !== undefined && values.assistant_prefill_compat !== (group.assistant_prefill_compat ?? false)) payload.assistant_prefill_compat = values.assistant_prefill_compat;
             if (values.forward_mode !== undefined && values.forward_mode !== (group.forward_mode ?? 'inherit')) payload.forward_mode = values.forward_mode;
@@ -622,7 +629,7 @@ export function GroupListItem({ group }: { group: Group }) {
             group.param_override,
             group.reasoning_force_override,
             group.reasoning_buffer_strategy,
-            group.request_timeout_seconds, group.stream_keepalive_enabled, group.assistant_prefill_compat, group.forward_mode, group.stream_idle_timeout,
+            group.request_timeout_seconds, group.first_visible_recovery_timeout_seconds, group.stream_keepalive_enabled, group.assistant_prefill_compat, group.forward_mode, group.stream_idle_timeout,
             group.hedge_enabled,
             group.hedge_delay_ms,
             group.session_keep_time,
@@ -701,6 +708,7 @@ export function GroupListItem({ group }: { group: Group }) {
                 attempt_time_out: group.attempt_time_out ?? 0,
                 stream_idle_timeout: group.stream_idle_timeout ?? 0,
                 request_timeout_seconds: group.request_timeout_seconds ?? 0,
+                first_visible_recovery_timeout_seconds: group.first_visible_recovery_timeout_seconds ?? null,
                 relay_retry_count: group.relay_retry_count ?? -1,
                 relay_route_retries: group.relay_route_retries ?? -1,
                 stream_keepalive_enabled: group.stream_keepalive_enabled ?? false,
@@ -737,7 +745,7 @@ export function GroupListItem({ group }: { group: Group }) {
         group.attempt_time_out,
         group.reasoning_buffer_strategy,
         group.reasoning_force_override,
-        group.request_timeout_seconds, group.stream_keepalive_enabled, group.assistant_prefill_compat, group.forward_mode, group.stream_idle_timeout,
+        group.request_timeout_seconds, group.first_visible_recovery_timeout_seconds, group.stream_keepalive_enabled, group.assistant_prefill_compat, group.forward_mode, group.stream_idle_timeout,
         group.hedge_enabled,
         group.hedge_delay_ms,
         group.id,

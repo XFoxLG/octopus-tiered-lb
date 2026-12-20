@@ -36,6 +36,25 @@ func sessionKeyWithCache(apiKeyID int, requestModel, promptCacheKey string) stri
 	return key + ":" + cacheKey
 }
 
+// sessionKeyFor preserves legacy callers without a conversation argument.
+// Request-aware callers pass a conversation ID, including an empty value, so
+// requests with neither stable identifier cannot share an API-key-wide session.
+func sessionKeyFor(apiKeyID int, requestModel, promptCacheKey string, conversationID []string) (string, bool) {
+	cacheKey := strings.TrimSpace(promptCacheKey)
+	if cacheKey != "" {
+		return sessionKey(apiKeyID, requestModel) + ":cache:" + cacheKey, true
+	}
+	if len(conversationID) > 0 {
+		base := sessionKey(apiKeyID, requestModel)
+		conversation := strings.TrimSpace(conversationID[0])
+		if conversation == "" {
+			return "", false
+		}
+		return base + ":conversation:" + conversation, true
+	}
+	return sessionKeyWithCache(apiKeyID, requestModel, cacheKey), true
+}
+
 // stickyEvictSuccessThreshold is the success-rate floor for a sticky channel.
 // When a sticky channel's Auto-strategy success rate (computed over the sliding
 // window with at least getMinSamples() samples) drops below this threshold, the
@@ -69,8 +88,10 @@ func RemoveSticky(apiKeyID int, requestModel string) {
 }
 
 // RemoveStickyFor 删除指定亲和键（含 prompt_cache_key）的粘性会话条目。
-func RemoveStickyFor(apiKeyID int, requestModel, promptCacheKey string) {
-	globalSession.Delete(sessionKeyWithCache(apiKeyID, requestModel, promptCacheKey))
+func RemoveStickyFor(apiKeyID int, requestModel, promptCacheKey string, conversationID ...string) {
+	if key, ok := sessionKeyFor(apiKeyID, requestModel, promptCacheKey, conversationID); ok {
+		globalSession.Delete(key)
+	}
 }
 
 // GetSticky 获取粘性通道（ttl 内有效）
@@ -82,8 +103,11 @@ func GetSticky(apiKeyID int, requestModel string, ttl time.Duration) *SessionEnt
 }
 
 // GetStickyFor 获取粘性通道（ttl 内有效），亲和键可携带 prompt_cache_key（v2.9.0）。
-func GetStickyFor(apiKeyID int, requestModel, promptCacheKey string, ttl time.Duration) *SessionEntry {
-	key := sessionKeyWithCache(apiKeyID, requestModel, promptCacheKey)
+func GetStickyFor(apiKeyID int, requestModel, promptCacheKey string, ttl time.Duration, conversationID ...string) *SessionEntry {
+	key, ok := sessionKeyFor(apiKeyID, requestModel, promptCacheKey, conversationID)
+	if !ok || ttl <= 0 {
+		return nil
+	}
 	v, ok := globalSession.Load(key)
 	if !ok {
 		return nil
@@ -93,9 +117,9 @@ func GetStickyFor(apiKeyID int, requestModel, promptCacheKey string, ttl time.Du
 		return nil
 	}
 
-	if time.Since(entry.Timestamp) > ttl {
+	if time.Since(entry.Timestamp) >= ttl {
 		// 过期，惰性清除
-		globalSession.Delete(key)
+		globalSession.CompareAndDelete(key, entry)
 		return nil
 	}
 
@@ -105,7 +129,7 @@ func GetStickyFor(apiKeyID int, requestModel, promptCacheKey string, ttl time.Du
 		statsModel = requestModel
 	}
 	if ShouldEvictSticky(apiKeyID, statsModel, entry.ChannelID) {
-		globalSession.Delete(key)
+		globalSession.CompareAndDelete(key, entry)
 		return nil
 	}
 
@@ -122,8 +146,11 @@ func SetSticky(apiKeyID int, requestModel string, channelID, keyID int, resolved
 }
 
 // SetStickyFor 写入/更新粘性记录，亲和键可携带 prompt_cache_key（v2.9.0）。
-func SetStickyFor(apiKeyID int, requestModel, promptCacheKey string, channelID, keyID int, resolvedModel string) {
-	key := sessionKeyWithCache(apiKeyID, requestModel, promptCacheKey)
+func SetStickyFor(apiKeyID int, requestModel, promptCacheKey string, channelID, keyID int, resolvedModel string, conversationID ...string) {
+	key, ok := sessionKeyFor(apiKeyID, requestModel, promptCacheKey, conversationID)
+	if !ok {
+		return
+	}
 	statsModel := requestModel
 	if resolvedModel != "" {
 		statsModel = resolvedModel

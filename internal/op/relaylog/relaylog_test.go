@@ -412,7 +412,7 @@ func TestRelayLogListReadsPersistedCacheColumns(t *testing.T) {
 	// response_content，下面对 cache 列的断言就会失败。
 	seed := []model.RelayLog{
 		{ID: 1, Time: 1, RequestModelName: "gpt-4", SemanticCacheHit: true, CacheReadTokens: 0, ResponseContent: "not-json"},
-		{ID: 2, Time: 2, RequestModelName: "claude", SemanticCacheHit: false, CacheReadTokens: 123, ResponseContent: "not-json"},
+		{ID: 2, Time: 2, RequestModelName: "claude", SemanticCacheHit: false, CacheReadTokens: 123, CacheWriteTokens: 456, ResponseContent: "not-json"},
 	}
 	if err := db.GetDB().Create(&seed).Error; err != nil {
 		t.Fatalf("seed relay logs failed: %v", err)
@@ -435,6 +435,17 @@ func TestRelayLogListReadsPersistedCacheColumns(t *testing.T) {
 	}
 	if byID[2].CacheReadTokens != 123 {
 		t.Fatalf("log 2 CacheReadTokens = %d, want 123 (should come from persisted column)", byID[2].CacheReadTokens)
+	}
+	if byID[2].CacheWriteTokens != 456 {
+		t.Fatalf("list cache-write tokens = %d, want 456", byID[2].CacheWriteTokens)
+	}
+	detail, err := RelayLogGetByID(context.Background(), 2)
+	if err != nil || detail == nil || detail.CacheWriteTokens != 456 {
+		t.Fatalf("detail lost persisted cache-write tokens, err=%v", err)
+	}
+	preview, err := RelayLogPreviewByID(context.Background(), 2)
+	if err != nil || preview == nil || preview.CacheWriteTokens != 456 {
+		t.Fatalf("preview lost persisted cache-write tokens, err=%v", err)
 	}
 }
 

@@ -541,6 +541,7 @@ func (m *RelayMetrics) saveLog(ctx context.Context, err error, duration time.Dur
 
 	// Keep log counters bounded while preserving original usage in the body.
 	relayLog.CacheReadTokens = cacheReadTokensFromUsage(m.InternalResponse)
+	relayLog.CacheWriteTokens = cacheWriteTokensFromUsage(m.InternalResponse)
 
 	// 错误信息
 	if err != nil {

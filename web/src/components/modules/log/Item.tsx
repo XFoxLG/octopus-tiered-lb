@@ -306,6 +306,7 @@ export const LogCard = memo(function LogCard({ log, channelNameById, channelKeyL
     const clientIP = displayFields.clientIP;
     const ipSourceToken = reportedIPSourceToken(displayFields.reportedClientIPSource);
     const cacheReadTokens = displayFields.cacheReadTokens;
+    const cacheWriteTokens = displayFields.cacheWriteTokens;
     const semanticCacheHit = displayFields.semanticCacheHit;
     // v2.8.13：上游漏报的方向优先使用网关估算值（est > 0），其余显示上报值。
     const tokenCounts = resolveEffectiveTokenCounts(log);
@@ -567,6 +568,12 @@ export const LogCard = memo(function LogCard({ log, channelNameById, channelKeyL
                                     <div className="flex items-center gap-1.5">
                                         <ArrowDownToLine className="size-3.5 shrink-0 text-teal-500" />
                                         <span>{t('cacheHit')} {fmt(formatCount(cacheReadTokens).formatted)}</span>
+                                    </div>
+                                )}
+                                {cacheWriteTokens > 0 && (
+                                    <div className="flex items-center gap-1.5">
+                                        <ArrowUpFromLine className="size-3.5 shrink-0 text-teal-500" />
+                                        <span>{t('cacheWrite')} {fmt(formatCount(cacheWriteTokens).formatted)}</span>
                                     </div>
                                 )}
                                 <div className="flex items-center gap-1.5">
@@ -1012,6 +1019,12 @@ export const LogCard = memo(function LogCard({ log, channelNameById, channelKeyL
                                 <div className="flex items-center gap-1.5">
                                     <ArrowDownToLine className="size-3.5 text-teal-500" />
                                     <span>{t('cacheHit')}: {fmt(formatCount(cacheReadTokens).formatted)}</span>
+                                </div>
+                            )}
+                            {cacheWriteTokens > 0 && (
+                                <div className="flex items-center gap-1.5">
+                                    <ArrowUpFromLine className="size-3.5 text-teal-500" />
+                                    <span>{t('cacheWrite')} {fmt(formatCount(cacheWriteTokens).formatted)}</span>
                                 </div>
                             )}
                             {semanticCacheHit && (
