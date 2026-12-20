@@ -105,6 +105,7 @@ export const UPSTREAM_PROTOCOL_OPTIONS: readonly UpstreamProtocol[] = [
 
 /** 渠道级推理缓冲策略；空串 = 跟随分组。 */
 export type ChannelReasoningBufferStrategy = '' | 'buffer' | 'immediate';
+export type ChannelErrorPresentationMode = 'gateway' | 'passthrough';
 
 export type CustomHeader = {
     header_key: string;
@@ -280,6 +281,7 @@ export type Channel = {
     retryable_keywords?: string;
     non_retryable_status_codes?: string;
     error_message_template?: string;
+    error_presentation_mode?: ChannelErrorPresentationMode;
     stats?: StatsChannel;
 };
 
@@ -332,6 +334,7 @@ export type CreateChannelRequest = {
     retryable_keywords?: string;
     non_retryable_status_codes?: string;
     error_message_template?: string;
+    error_presentation_mode?: ChannelErrorPresentationMode;
 };
 
 /**
@@ -376,6 +379,7 @@ export type UpdateChannelRequest = {
     retryable_keywords?: string;
     non_retryable_status_codes?: string;
     error_message_template?: string;
+    error_presentation_mode?: ChannelErrorPresentationMode;
     // keys diff
     keys_to_add?: Array<Pick<ChannelKey, 'enabled' | 'channel_key' | 'priority' | 'remark' | 'supported_models'>>;
     keys_to_update?: Array<{ id: number; enabled?: boolean; channel_key?: string; priority?: number; remark?: string; supported_models?: string }>;

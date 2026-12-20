@@ -140,6 +140,7 @@ export function CardContent({ channel, stats }: { channel: Channel; stats: Stats
         retryable_keywords: channel.retryable_keywords ?? '',
         non_retryable_status_codes: channel.non_retryable_status_codes ?? '',
         error_message_template: channel.error_message_template ?? '',
+        error_presentation_mode: channel.error_presentation_mode ?? 'gateway',
     });
     const t = useTranslations('channel.detail');
     const tProxy = useTranslations('proxyPool');
@@ -296,6 +297,9 @@ export function CardContent({ channel, stats }: { channel: Channel; stats: Stats
         const nextErrorMessageTemplate = formData.error_message_template.trim();
         if (nextErrorMessageTemplate !== (channel.error_message_template ?? '')) {
             req.error_message_template = nextErrorMessageTemplate;
+        }
+        if (formData.error_presentation_mode !== (channel.error_presentation_mode ?? 'gateway')) {
+            req.error_presentation_mode = formData.error_presentation_mode;
         }
 
         const originalKeys = channel.keys;

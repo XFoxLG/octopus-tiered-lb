@@ -161,6 +161,8 @@ func MediaHandler(endpointType MediaEndpointType, c *gin.Context) {
 
 	var allAttempts []dbmodel.ChannelAttempt
 	var lastErr error
+	var lastUpstreamErr *upstreamHTTPError
+	var lastFailureChannel *dbmodel.Channel
 	coolingCandidates := make(recoveryCandidates)
 	completedCandidateScan := false
 	requestRejectedTargets := make(map[string]bool)
@@ -390,6 +392,10 @@ func MediaHandler(endpointType MediaEndpointType, c *gin.Context) {
 					recordMediaRelayLog(apiKeyID, requestModel, logEndpointType, bodyBytes, channel.ID, channel.Name, resolvedModel, time.Since(startTime), allAttempts, errClientDisconnected, clientIP, mediaReportedIP, userAgent, requestTrace, mediaRerankUsageFromContext(c))
 					return
 				}
+				lastFailureChannel = channel
+				if upstreamErr := upstreamHTTPErrorFromError(fwdErr); upstreamErr != nil && upstreamErr.statusCode >= 400 && upstreamErr.cause == nil {
+					lastUpstreamErr = upstreamErr
+				}
 				var taskNoRetry *mediaTaskNoRetryError
 				if errors.As(fwdErr, &taskNoRetry) {
 					lastErr = fwdErr
@@ -579,6 +585,10 @@ func MediaHandler(endpointType MediaEndpointType, c *gin.Context) {
 	// 对外返回通用文案，上游错误细节仅入日志（同 chat 路径）。
 	if until := coolingCandidates.earliestRecovery(); !until.IsZero() && operationCtx.Err() == nil {
 		writeCandidatesCooling(c, &candidatesCoolingError{until})
+	} else if lastFailureChannel != nil && lastUpstreamErr != nil &&
+		upstreamHTTPErrorFromError(lastErr) == lastUpstreamErr &&
+		lastFailureChannel.EffectiveErrorPresentationMode() == dbmodel.ChannelErrorPresentationPassthrough {
+		writeClientTerminalError(c, lastFailureChannel, lastFailureChannel.Type, lastUpstreamErr.statusCode, lastUpstreamErr)
 	} else {
 		resp.Error(c, http.StatusBadGateway, "all channels failed")
 	}
@@ -595,6 +605,10 @@ mediaExhausted:
 	recordMediaRelayLog(apiKeyID, requestModel, logEndpointType, bodyBytes, lastChannelID, lastChannelName, lastResolvedModel, time.Since(startTime), allAttempts, lastErr, clientIP, mediaReportedIP, userAgent, requestTrace, mediaRerankUsageFromContext(c))
 	if until := coolingCandidates.earliestRecovery(); completedCandidateScan && !until.IsZero() && operationCtx.Err() == nil {
 		writeCandidatesCooling(c, &candidatesCoolingError{until})
+	} else if lastFailureChannel != nil && lastUpstreamErr != nil &&
+		upstreamHTTPErrorFromError(lastErr) == lastUpstreamErr &&
+		lastFailureChannel.EffectiveErrorPresentationMode() == dbmodel.ChannelErrorPresentationPassthrough {
+		writeClientTerminalError(c, lastFailureChannel, lastFailureChannel.Type, lastUpstreamErr.statusCode, lastUpstreamErr)
 	} else {
 		resp.Error(c, http.StatusBadGateway, "all channels failed")
 	}

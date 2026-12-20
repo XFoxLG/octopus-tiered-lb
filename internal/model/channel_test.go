@@ -6,6 +6,44 @@ import (
 	"github.com/lingyuins/octopus/internal/transformer/outbound"
 )
 
+func TestNormalizeChannelErrorPresentationMode(t *testing.T) {
+	tests := []struct {
+		name string
+		in   ChannelErrorPresentationMode
+		want ChannelErrorPresentationMode
+		err  bool
+	}{
+		{name: "empty defaults to gateway", in: "", want: ChannelErrorPresentationGateway},
+		{name: "gateway roundtrip", in: ChannelErrorPresentationGateway, want: ChannelErrorPresentationGateway},
+		{name: "passthrough roundtrip", in: ChannelErrorPresentationPassthrough, want: ChannelErrorPresentationPassthrough},
+		{name: "trim and lowercase", in: "  PASSTHROUGH ", want: ChannelErrorPresentationPassthrough},
+		{name: "invalid", in: "upstream", err: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := NormalizeChannelErrorPresentationMode(tt.in)
+			if tt.err {
+				if err == nil {
+					t.Fatal("expected validation error")
+				}
+				return
+			}
+			if err != nil || got != tt.want {
+				t.Fatalf("got %q, err=%v, want %q", got, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestChannelEffectiveErrorPresentationModeDefaultsLegacyValue(t *testing.T) {
+	if got := (&Channel{}).EffectiveErrorPresentationMode(); got != ChannelErrorPresentationGateway {
+		t.Fatalf("empty mode = %q, want gateway", got)
+	}
+	if got := (&Channel{ErrorPresentationMode: "invalid"}).EffectiveErrorPresentationMode(); got != ChannelErrorPresentationGateway {
+		t.Fatalf("invalid mode = %q, want gateway", got)
+	}
+}
+
 func TestRequestRewriteConfigValidate(t *testing.T) {
 	tests := []struct {
 		name        string

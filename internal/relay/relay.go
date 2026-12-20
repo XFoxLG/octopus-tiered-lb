@@ -1032,11 +1032,12 @@ func newUpstreamHTTPError(response *http.Response, body []byte, readErr error) e
 		readErr = errors.New("upstream error response body too large")
 	}
 	result := &upstreamHTTPError{
-		statusCode: response.StatusCode,
-		body:       string(body),
-		retryAfter: parseRetryAfterHeader(response.Header.Get("Retry-After"), now),
-		receivedAt: now,
-		cause:      readErr,
+		statusCode:  response.StatusCode,
+		body:        string(body),
+		contentType: response.Header.Get("Content-Type"),
+		retryAfter:  parseRetryAfterHeader(response.Header.Get("Retry-After"), now),
+		receivedAt:  now,
+		cause:       readErr,
 	}
 	if fields, ok := upstreamErrorFields(result); ok && fields.code == "model_cooldown" {
 		var seconds int64
@@ -1142,6 +1143,14 @@ func writeClientTerminalError(c *gin.Context, channel *dbmodel.Channel, channelT
 		resp.BadGateway(c)
 		return
 	}
+	if channel != nil && channel.EffectiveErrorPresentationMode() == dbmodel.ChannelErrorPresentationPassthrough &&
+		classifyErrorForClient(statusCode, extractUpstreamErrorDetail(err)) != ErrorClassRequest {
+		if upstream := upstreamHTTPErrorFromError(err); upstream != nil && upstream.statusCode >= 400 && upstream.cause == nil {
+			c.Data(upstream.statusCode, upstream.contentType, []byte(upstream.body))
+			c.Abort()
+			return
+		}
+	}
 
 	detail := extractUpstreamErrorDetail(err)
 	bodyText := strings.TrimSpace(detail)
@@ -1205,6 +1214,14 @@ func writeClientTerminalError(c *gin.Context, channel *dbmodel.Channel, channelT
 		return
 	}
 	resp.Error(c, statusCode, message)
+}
+
+func upstreamHTTPErrorFromError(err error) *upstreamHTTPError {
+	var upstreamErr *upstreamHTTPError
+	if !errors.As(err, &upstreamErr) || upstreamErr == nil {
+		return nil
+	}
+	return upstreamErr
 }
 
 // copyHeaders 复制请求头，过滤 hop-by-hop 头
@@ -2807,6 +2824,8 @@ func handleClientDisconnect(req *relayRequest, allAttempts []dbmodel.ChannelAtte
 func executeRelay(req *relayRequest, group dbmodel.Group, requestModel string, maxRouteRetries int, ratelimitCooldown int, maxTotalAttempts int) error {
 	var allAttempts []dbmodel.ChannelAttempt
 	var lastErr error
+	var lastUpstreamErr *upstreamHTTPError
+	var lastFailureChannel *dbmodel.Channel
 	modelUnavailableFailures := 0
 	onlyModelUnavailableFailures := true
 	coolingCandidates := make(recoveryCandidates)
@@ -3145,6 +3164,10 @@ func executeRelay(req *relayRequest, group dbmodel.Group, requestModel string, m
 					req.metrics.Save(true, nil, currentAttempts)
 					return nil
 				}
+				lastFailureChannel = channel
+				if upstreamErr := upstreamHTTPErrorFromError(result.Err); upstreamErr != nil && upstreamErr.statusCode >= 400 && upstreamErr.cause == nil {
+					lastUpstreamErr = upstreamErr
+				}
 				// 渠道并发满（竞态兜底）：非渠道故障，不记失败统计/熔断/失败提示，
 				// 不进下方 switch（default 会把它当终止错误回 502）。换下一个候选渠道。
 				if result.Decision.Scope == ScopeChannelCapacity {
@@ -3337,6 +3360,10 @@ exhausted:
 			writeClientTerminalError(req.c, nil, outbound.OutboundTypeOpenAIChat, http.StatusGatewayTimeout, errors.New("relay first-visible recovery timed out"))
 		} else if modelUnavailableFailures > 0 && onlyModelUnavailableFailures {
 			writeClientTerminalError(req.c, nil, outbound.OutboundTypeOpenAIChat, http.StatusServiceUnavailable, &modelTargetsUnavailableClientError{})
+		} else if lastFailureChannel != nil && lastUpstreamErr != nil &&
+			upstreamHTTPErrorFromError(lastErr) == lastUpstreamErr &&
+			lastFailureChannel.EffectiveErrorPresentationMode() == dbmodel.ChannelErrorPresentationPassthrough {
+			writeClientTerminalError(req.c, lastFailureChannel, lastFailureChannel.Type, lastUpstreamErr.statusCode, lastUpstreamErr)
 		} else {
 			// 走到这里说明所有候选渠道都已尝试且失败(自愈未成功)。按三级分级
 			// 的「全部渠道不可用」给出面向下游的友好文案;具体上游错误已入日志。

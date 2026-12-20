@@ -20,11 +20,12 @@ import (
 // response body has been consumed. In particular, Retry-After must survive
 // the forward() boundary so the retry policy can make a timing-aware choice.
 type upstreamHTTPError struct {
-	statusCode int
-	body       string
-	retryAfter time.Duration
-	receivedAt time.Time
-	cause      error
+	statusCode  int
+	body        string
+	contentType string
+	retryAfter  time.Duration
+	receivedAt  time.Time
+	cause       error
 }
 
 func (err *upstreamHTTPError) Unwrap() error { return err.cause }
@@ -60,11 +61,12 @@ func readUpstreamHTTPError(response *http.Response, maxBodyBytes int64) error {
 		readErr = errors.New("upstream error response body too large")
 	}
 	result := &upstreamHTTPError{
-		statusCode: response.StatusCode,
-		body:       string(body),
-		retryAfter: parseRetryAfterHeader(response.Header.Get("Retry-After"), now),
-		receivedAt: now,
-		cause:      readErr,
+		statusCode:  response.StatusCode,
+		body:        string(body),
+		contentType: response.Header.Get("Content-Type"),
+		retryAfter:  parseRetryAfterHeader(response.Header.Get("Retry-After"), now),
+		receivedAt:  now,
+		cause:       readErr,
 	}
 	if fields, ok := upstreamErrorFields(result); ok && fields.code == "model_cooldown" {
 		var seconds int64

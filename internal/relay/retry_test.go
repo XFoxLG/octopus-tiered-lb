@@ -555,6 +555,101 @@ func TestWriteClientTerminalErrorPassesUpstreamJSONBody(t *testing.T) {
 	}
 }
 
+func TestWriteClientTerminalErrorPassthroughPreservesUpstreamResponse(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+
+	body := `{"upstream":"keep exact"}`
+	err := &upstreamHTTPError{
+		statusCode:  418,
+		body:        body,
+		contentType: "text/custom; charset=utf-8",
+	}
+	channel := &dbmodel.Channel{ErrorPresentationMode: dbmodel.ChannelErrorPresentationPassthrough}
+
+	writeClientTerminalError(c, channel, outbound.OutboundTypeOpenAIChat, err.statusCode, err)
+
+	if recorder.Code != http.StatusTeapot {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusTeapot)
+	}
+	if got := recorder.Header().Get("Content-Type"); got != err.contentType {
+		t.Fatalf("content-type = %q, want %q", got, err.contentType)
+	}
+	if got := recorder.Body.String(); got != body {
+		t.Fatalf("body = %q, want %q", got, body)
+	}
+}
+
+func TestWriteClientTerminalErrorGatewayModeKeepsGatewayPresentation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+
+	err := &upstreamHTTPError{
+		statusCode:  503,
+		body:        `{"error":{"message":"upstream unavailable"}}`,
+		contentType: "application/json",
+	}
+	writeClientTerminalError(c, &dbmodel.Channel{}, outbound.OutboundTypeOpenAIChat, err.statusCode, err)
+
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusServiceUnavailable)
+	}
+	if got := recorder.Body.String(); got != err.body {
+		t.Fatalf("gateway body = %q, want existing gateway body %q", got, err.body)
+	}
+}
+
+func TestWriteClientTerminalErrorPassthroughKeepsDeterministicRequestErrorGatewayPresentation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+
+	err := &upstreamHTTPError{
+		statusCode:  400,
+		body:        `{"error":{"code":"context_length_exceeded","message":"too long"}}`,
+		contentType: "application/json",
+	}
+	writeClientTerminalError(c, &dbmodel.Channel{
+		ErrorPresentationMode: dbmodel.ChannelErrorPresentationPassthrough,
+	}, outbound.OutboundTypeOpenAIChat, err.statusCode, err)
+
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusBadRequest)
+	}
+	if got := recorder.Body.String(); got != err.body {
+		t.Fatalf("deterministic body = %q, want gateway-compatible body %q", got, err.body)
+	}
+}
+
+func TestWriteClientTerminalErrorPassthroughDoesNotRewriteCommittedSSE(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	_, _ = c.Writer.Write([]byte("data: already committed\n\n"))
+
+	err := &upstreamHTTPError{
+		statusCode:  503,
+		body:        `{"error":{"message":"upstream unavailable"}}`,
+		contentType: "application/json",
+	}
+	writeClientTerminalError(c, &dbmodel.Channel{
+		ErrorPresentationMode: dbmodel.ChannelErrorPresentationPassthrough,
+	}, outbound.OutboundTypeOpenAIChat, err.statusCode, err)
+
+	if !strings.Contains(recorder.Body.String(), "data: already committed") {
+		t.Fatalf("committed response was lost: %q", recorder.Body.String())
+	}
+	if strings.Contains(recorder.Body.String(), `"upstream unavailable"`) {
+		t.Fatalf("committed response was rewritten as raw passthrough: %q", recorder.Body.String())
+	}
+}
+
 func TestWriteClientTerminalErrorWrapsPlainTextBody(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()

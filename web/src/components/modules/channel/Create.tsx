@@ -63,6 +63,7 @@ export function CreateDialogContent() {
         retryable_keywords: '',
         non_retryable_status_codes: '',
         error_message_template: '',
+        error_presentation_mode: 'gateway',
     });
     const t = useTranslations('channel.create');
     const tForm = useTranslations('channel.form');
@@ -107,6 +108,7 @@ export function CreateDialogContent() {
             retryable_keywords: '',
             non_retryable_status_codes: '',
             error_message_template: '',
+            error_presentation_mode: 'gateway',
         });
     };
 
@@ -182,6 +184,7 @@ export function CreateDialogContent() {
                 retryable_keywords: formData.retryable_keywords.trim(),
                 non_retryable_status_codes: formData.non_retryable_status_codes.trim(),
                 error_message_template: formData.error_message_template.trim(),
+                error_presentation_mode: formData.error_presentation_mode,
             },
             {
                 onSuccess: () => {

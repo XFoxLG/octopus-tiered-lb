@@ -16,6 +16,7 @@ import {
     type ChannelProxyMode,
     type UpstreamProtocol,
     type ChannelReasoningBufferStrategy,
+    type ChannelErrorPresentationMode,
 } from '@/api/endpoints/channel';
 import { ProxySelector } from '@/components/modules/proxy-pool/ProxySelector';
 import { useSettingList, SettingKey } from '@/api/endpoints/setting';
@@ -110,6 +111,7 @@ export interface ChannelFormData {
     retryable_keywords: string;
     non_retryable_status_codes: string;
     error_message_template: string;
+    error_presentation_mode: ChannelErrorPresentationMode;
 }
 
 /**
@@ -1543,6 +1545,27 @@ export function ChannelForm({
                                     </div>
                                 ))}
                             </div>
+                        </div>
+                        <div className={fieldGroupClassName}>
+                            <label htmlFor={`${idPrefix}-error-presentation-mode`} className={labelClassName}>
+                                {t('errorPresentationMode')}
+                                <Hint text={t('errorPresentationModeHint')} />
+                            </label>
+                            <Select
+                                value={formData.error_presentation_mode}
+                                onValueChange={(value) => onFormDataChange({
+                                    ...formData,
+                                    error_presentation_mode: value as ChannelErrorPresentationMode,
+                                })}
+                            >
+                                <SelectTrigger id={`${idPrefix}-error-presentation-mode`} className="w-full rounded-lg border border-border px-4 py-2 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                                    <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent className="rounded-lg">
+                                    <SelectItem className="rounded-xl" value="gateway">{t('errorPresentationModeGateway')}</SelectItem>
+                                    <SelectItem className="rounded-xl" value="passthrough">{t('errorPresentationModePassthrough')}</SelectItem>
+                                </SelectContent>
+                            </Select>
                         </div>
 
                         <div className={fieldGroupClassName}>

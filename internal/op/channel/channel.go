@@ -128,6 +128,11 @@ func Create(ch *model.Channel, ctx context.Context) error {
 		if err := ch.RequestRewrite.Validate(ch.RequestRewriteType()); err != nil {
 			return err
 		}
+		errorPresentationMode, err := model.NormalizeChannelErrorPresentationMode(ch.ErrorPresentationMode)
+		if err != nil {
+			return err
+		}
+		ch.ErrorPresentationMode = errorPresentationMode
 		normalizedOverride, err := model.NormalizeOutboundFormatOverride(ch.OutboundFormatOverride)
 		if err != nil {
 			return err
@@ -701,6 +706,15 @@ func Update(req *model.ChannelUpdateRequest, ctx context.Context) (*model.Channe
 		}
 		selectFields = append(selectFields, "error_message_template")
 		updates.ErrorMessageTemplate = normalized
+	}
+	if req.ErrorPresentationMode != nil {
+		normalizedMode, err := model.NormalizeChannelErrorPresentationMode(*req.ErrorPresentationMode)
+		if err != nil {
+			tx.Rollback()
+			return nil, err
+		}
+		selectFields = append(selectFields, "error_presentation_mode")
+		updates.ErrorPresentationMode = normalizedMode
 	}
 	if len(selectFields) > 0 {
 		if err := tx.Model(&model.Channel{}).Where("id = ?", req.ID).Select(selectFields).Updates(&updates).Error; err != nil {
