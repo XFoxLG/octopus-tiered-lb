@@ -1849,8 +1849,8 @@ func (ra *relayAttempt) handleStreamResponse(ctx context.Context, response *http
 			present := false
 			ra.streamOutputTextPresent = &present
 		}
-		if !ra.canPassthroughStream() &&
-			(ra.streamTermination.Cause == model.TerminationCauseContentFilter || acceptedTokenLimit) {
+		if ra.streamTermination.Cause == model.TerminationCauseContentFilter ||
+			(!ra.canPassthroughStream() && acceptedTokenLimit) {
 			ra.collectResponse()
 			return providerTerminalFailureError(ra.streamTermination)
 		}
