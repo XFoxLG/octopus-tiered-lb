@@ -582,6 +582,27 @@ func TestWriteClientTerminalErrorPassthroughPreservesUpstreamResponse(t *testing
 	}
 }
 
+func TestWriteClientTerminalErrorPassthroughPreservesOrdinaryUnauthorizedResponse(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+
+	body := `{"error":{"message":"invalid api key","code":"invalid_api_key"}}`
+	err := &upstreamHTTPError{
+		statusCode:  http.StatusUnauthorized,
+		body:        body,
+		contentType: "application/json",
+	}
+	writeClientTerminalError(c, &dbmodel.Channel{
+		ErrorPresentationMode: dbmodel.ChannelErrorPresentationPassthrough,
+	}, outbound.OutboundTypeOpenAIChat, err.statusCode, err)
+
+	if recorder.Code != http.StatusUnauthorized || recorder.Body.String() != body {
+		t.Fatalf("ordinary unauthorized passthrough = %d %q, want %d %q", recorder.Code, recorder.Body.String(), http.StatusUnauthorized, body)
+	}
+}
+
 func TestWriteClientTerminalErrorGatewayModeKeepsGatewayPresentation(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()

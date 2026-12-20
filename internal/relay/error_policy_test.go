@@ -130,8 +130,8 @@ func TestClassifyErrorForClientPrefersDeterministicSemantics(t *testing.T) {
 	if got := classifyErrorForClient(500, `context_length_exceeded`); got != ErrorClassRequest {
 		t.Fatalf("context overflow class = %s, want request", got)
 	}
-	if got := classifyErrorForClient(400, `model not found`); got != ErrorClassRequest {
-		t.Fatalf("400 class = %s, want request", got)
+	if got := classifyErrorForClient(400, `model not found`); got != ErrorClassUpstream {
+		t.Fatalf("ordinary 400 class = %s, want upstream", got)
 	}
 	if got := classifyErrorForClient(503, `upstream gateway down`); got != ErrorClassUpstream {
 		t.Fatalf("503 class = %s, want upstream", got)
