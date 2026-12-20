@@ -132,6 +132,7 @@ export function EditDialogContent({
                             match_regex: group.match_regex ?? '', condition: group.condition ?? '', mode: group.mode,
                             first_token_time_out: group.first_token_time_out ?? 0, attempt_time_out: group.attempt_time_out ?? 0,
                             request_timeout_seconds: group.request_timeout_seconds ?? 0,
+                            first_visible_recovery_timeout_seconds: group.first_visible_recovery_timeout_seconds ?? null,
                             relay_retry_count: group.relay_retry_count ?? -1,
                             relay_route_retries: group.relay_route_retries ?? -1,
                             stream_keepalive_enabled: group.stream_keepalive_enabled ?? false,

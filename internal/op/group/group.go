@@ -660,6 +660,10 @@ func GroupCreate(group *model.Group, ctx context.Context) error {
 	if group.RequestTimeoutSeconds < 0 || group.RequestTimeoutSeconds > 86400 {
 		return fmt.Errorf("request timeout must be between 0 and 86400 seconds")
 	}
+	if group.FirstVisibleRecoveryTimeoutSeconds != nil &&
+		(*group.FirstVisibleRecoveryTimeoutSeconds < 0 || *group.FirstVisibleRecoveryTimeoutSeconds > 86400) {
+		return fmt.Errorf("first visible recovery timeout must be between 0 and 86400 seconds")
+	}
 	group.ForwardMode = strings.ToLower(strings.TrimSpace(group.ForwardMode))
 	if group.ForwardMode == "" {
 		group.ForwardMode = "inherit"
@@ -822,6 +826,17 @@ func GroupUpdate(req *model.GroupUpdateRequest, ctx context.Context) (*model.Gro
 		}
 		selectFields = append(selectFields, "request_timeout_seconds")
 		updates.RequestTimeoutSeconds = *req.RequestTimeoutSeconds
+	}
+	if len(req.FirstVisibleRecoveryTimeoutSeconds) > 0 {
+		var timeout *int
+		if err := json.Unmarshal(req.FirstVisibleRecoveryTimeoutSeconds, &timeout); err != nil {
+			return nil, fmt.Errorf("first visible recovery timeout must be an integer or null")
+		}
+		if timeout != nil && (*timeout < 0 || *timeout > 86400) {
+			return nil, fmt.Errorf("first visible recovery timeout must be between 0 and 86400 seconds")
+		}
+		selectFields = append(selectFields, "first_visible_recovery_timeout_seconds")
+		updates.FirstVisibleRecoveryTimeoutSeconds = timeout
 	}
 	if req.StreamKeepaliveEnabled != nil {
 		selectFields = append(selectFields, "stream_keepalive_enabled")

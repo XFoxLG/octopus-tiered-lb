@@ -16,6 +16,7 @@ import {
     type ChannelProxyMode,
     type UpstreamProtocol,
     type ChannelReasoningBufferStrategy,
+    type ChannelErrorPresentationMode,
 } from '@/api/endpoints/channel';
 import { ProxySelector } from '@/components/modules/proxy-pool/ProxySelector';
 import { useSettingList, SettingKey } from '@/api/endpoints/setting';
@@ -96,6 +97,7 @@ export interface ChannelFormData {
     proxy_mode: ChannelProxyMode;
     proxy_config_id: number | null;
     auto_sync: boolean;
+    anthropic_auto_caching_enabled: boolean;
     auto_sync_key_models: boolean;
     auto_group: AutoGroupType;
     skip_model_test: boolean;
@@ -109,6 +111,7 @@ export interface ChannelFormData {
     retryable_keywords: string;
     non_retryable_status_codes: string;
     error_message_template: string;
+    error_presentation_mode: ChannelErrorPresentationMode;
 }
 
 /**
@@ -1137,6 +1140,19 @@ export function ChannelForm({
 
             <section className={cn(sectionClassName, isCreateLayout && 'md:col-span-2')}>
                 <ConnectionEditor value={formData.connection_config} onChange={(connection_config) => onFormDataChange({ ...formData, connection_config, ...(connection_config.catalog.format === 'manual' ? { auto_sync: false, auto_sync_key_models: false } : {}) })} channelId={channelId} idPrefix={idPrefix} />
+                <div className="flex items-start justify-between gap-4 rounded-lg border border-border/25 p-3">
+                    <div className="min-w-0 space-y-1">
+                        <label htmlFor={`${idPrefix}-anthropic-auto-caching`} className="text-sm font-medium text-card-foreground">
+                            {t('anthropicAutoCaching')}
+                        </label>
+                        <p className="text-xs leading-5 text-muted-foreground">{t('anthropicAutoCachingHint')}</p>
+                    </div>
+                    <Switch
+                        id={`${idPrefix}-anthropic-auto-caching`}
+                        checked={formData.anthropic_auto_caching_enabled}
+                        onCheckedChange={(checked) => onFormDataChange({ ...formData, anthropic_auto_caching_enabled: checked })}
+                    />
+                </div>
             </section>
 
             {typeof channelId === 'number' && channelId > 0 ? (
@@ -1529,6 +1545,27 @@ export function ChannelForm({
                                     </div>
                                 ))}
                             </div>
+                        </div>
+                        <div className={fieldGroupClassName}>
+                            <label htmlFor={`${idPrefix}-error-presentation-mode`} className={labelClassName}>
+                                {t('errorPresentationMode')}
+                                <Hint text={t('errorPresentationModeHint')} />
+                            </label>
+                            <Select
+                                value={formData.error_presentation_mode}
+                                onValueChange={(value) => onFormDataChange({
+                                    ...formData,
+                                    error_presentation_mode: value as ChannelErrorPresentationMode,
+                                })}
+                            >
+                                <SelectTrigger id={`${idPrefix}-error-presentation-mode`} className="w-full rounded-lg border border-border px-4 py-2 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                                    <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent className="rounded-lg">
+                                    <SelectItem className="rounded-xl" value="gateway">{t('errorPresentationModeGateway')}</SelectItem>
+                                    <SelectItem className="rounded-xl" value="passthrough">{t('errorPresentationModePassthrough')}</SelectItem>
+                                </SelectContent>
+                            </Select>
                         </div>
 
                         <div className={fieldGroupClassName}>

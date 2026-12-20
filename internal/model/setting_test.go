@@ -16,6 +16,11 @@ func TestSettingValidateRelayRetry(t *testing.T) {
 		{name: "retry count negative rejected", key: SettingKeyRelayRetryCount, value: "-1", wantErr: true},
 		{name: "route retries one allowed", key: SettingKeyRelayRouteRetries, value: "1"},
 		{name: "route retries zero rejected", key: SettingKeyRelayRouteRetries, value: "0", wantErr: true},
+		{name: "first-visible recovery disabled", key: SettingKeyRelayFirstVisibleRecoveryTimeout, value: "0"},
+		{name: "first-visible recovery default", key: SettingKeyRelayFirstVisibleRecoveryTimeout, value: "180"},
+		{name: "first-visible recovery upper bound", key: SettingKeyRelayFirstVisibleRecoveryTimeout, value: "86400"},
+		{name: "first-visible recovery negative rejected", key: SettingKeyRelayFirstVisibleRecoveryTimeout, value: "-1", wantErr: true},
+		{name: "first-visible recovery over upper bound rejected", key: SettingKeyRelayFirstVisibleRecoveryTimeout, value: "86401", wantErr: true},
 		{name: "ratelimit cooldown zero allowed", key: SettingKeyRatelimitCooldown, value: "0"},
 		{name: "ratelimit cooldown positive allowed", key: SettingKeyRatelimitCooldown, value: "300"},
 		{name: "ratelimit cooldown negative rejected", key: SettingKeyRatelimitCooldown, value: "-1", wantErr: true},
@@ -40,6 +45,13 @@ func TestSettingValidateRelayRetry(t *testing.T) {
 				t.Fatalf("Validate() error = %v, want nil", err)
 			}
 		})
+	}
+}
+
+func TestDefaultSettingsIncludesFirstVisibleRecoveryTimeout(t *testing.T) {
+	value, ok := DefaultSettingValue(SettingKeyRelayFirstVisibleRecoveryTimeout)
+	if !ok || value != "180" {
+		t.Fatalf("first-visible recovery default = %q, %t, want 180", value, ok)
 	}
 }
 

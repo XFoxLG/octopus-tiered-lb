@@ -51,6 +51,25 @@ const (
 	RequestRewriteProfileCodexHeaders     RequestRewriteProfile = "codex"
 )
 
+type ChannelErrorPresentationMode string
+
+const (
+	ChannelErrorPresentationGateway     ChannelErrorPresentationMode = "gateway"
+	ChannelErrorPresentationPassthrough ChannelErrorPresentationMode = "passthrough"
+)
+
+func NormalizeChannelErrorPresentationMode(value ChannelErrorPresentationMode) (ChannelErrorPresentationMode, error) {
+	normalized := ChannelErrorPresentationMode(strings.ToLower(strings.TrimSpace(string(value))))
+	switch normalized {
+	case "", ChannelErrorPresentationGateway:
+		return ChannelErrorPresentationGateway, nil
+	case ChannelErrorPresentationPassthrough:
+		return ChannelErrorPresentationPassthrough, nil
+	default:
+		return "", fmt.Errorf("unsupported channel error presentation mode: %s (allowed: gateway, passthrough)", value)
+	}
+}
+
 // UpstreamProtocol 是渠道声明的上游协议名。与分组 outbound_format 的历史取值
 // 保持同一套词汇，便于旧值平移；渠道字段为空时完全沿用分组值。
 type UpstreamProtocol string
@@ -274,6 +293,9 @@ type Channel struct {
 	// ErrorMessageTemplate 渠道级错误文案模板,支持 {upstream} 占位符嵌入上游原文。
 	// 仅改写最终呈现文案,不改重试决策、不伪造成功。空 = 不启用。
 	ErrorMessageTemplate string `json:"error_message_template,omitempty" gorm:"column:error_message_template;type:varchar(512);not null;default:''"`
+	// ErrorPresentationMode only selects how a final captured upstream HTTP error
+	// is presented. Empty legacy values resolve to gateway behavior.
+	ErrorPresentationMode ChannelErrorPresentationMode `json:"error_presentation_mode" gorm:"column:error_presentation_mode;type:varchar(16);not null;default:'gateway'"`
 	// UpstreamProtocols 渠道级上游协议声明（JSON 有序数组），取值见 UpstreamProtocol。
 	// 空数组/nil = 完全沿用分组 outbound_format（升级零行为变化）；非空时按顺序
 	// 决定出站 adapter 的尝试顺序，取代分组的协议选择。
@@ -296,6 +318,9 @@ type Channel struct {
 	ConnectionConfig        *ConnectionConfig `json:"connection_config,omitempty" gorm:"serializer:json;type:text"`
 	SelectedEndpointID      string            `json:"-" gorm:"-"`
 	SelectedConnectionPlan  *ConnectionPlan   `json:"-" gorm:"-"`
+
+	// Explicit opt-in is required for automatic Anthropic prompt caching.
+	AnthropicAutoCachingEnabled bool `json:"anthropic_auto_caching_enabled" gorm:"column:anthropic_auto_caching_enabled;not null;default:false"`
 }
 
 type BaseUrl struct {
@@ -385,34 +410,48 @@ type ChannelUpdateRequest struct {
 	AutoSync         *bool                  `json:"auto_sync,omitempty"`
 	// AutoSyncKeyModels 为 true 时，模型自动同步任务逐个 key 抓取并回填每个 key 的
 	// SupportedModels；nil 表示本次请求不修改该开关（白名单补丁语义）。
-	AutoSyncKeyModels       *bool                 `json:"auto_sync_key_models,omitempty"`
-	SkipModelTest           *bool                 `json:"skip_model_test,omitempty"`
-	Disposable              *bool                 `json:"disposable,omitempty"`
-	ExpireAt                *time.Time            `json:"expire_at,omitempty"`
-	KeySelectionStrategy    *string               `json:"key_selection_strategy,omitempty"`
-	AutoGroup               *AutoGroupType        `json:"auto_group,omitempty"`
-	CustomHeader            *[]CustomHeader       `json:"custom_header,omitempty"`
-	ChannelProxy            *string               `json:"channel_proxy,omitempty"`
-	ParamOverride           *string               `json:"param_override,omitempty"`
-	OutboundFormatOverride  *string               `json:"outbound_format_override,omitempty"`
-	UpstreamProtocols       *[]string             `json:"upstream_protocols,omitempty"`
-	FirstTokenTimeOut       *int                  `json:"first_token_time_out,omitempty"`
-	AttemptTimeOut          *int                  `json:"attempt_time_out,omitempty"`
-	StreamIdleTimeout       *int                  `json:"stream_idle_timeout,omitempty"`
-	ReasoningBufferStrategy *string               `json:"reasoning_buffer_strategy,omitempty"`
-	RequestRewrite          *RequestRewriteConfig `json:"request_rewrite,omitempty"`
-	RelayLogRawSSEUntil     *int64                `json:"relay_log_raw_sse_until,omitempty"`
-	MatchRegex              *string               `json:"match_regex,omitempty"`
-	MaxConcurrency          *int                  `json:"max_concurrency,omitempty"`
-	RPMLimit                *int                  `json:"rpm_limit,omitempty"`
-	RetryableStatusCodes    *string               `json:"retryable_status_codes,omitempty"`
-	RetryableKeywords       *string               `json:"retryable_keywords,omitempty"`
-	NonRetryableStatusCodes *string               `json:"non_retryable_status_codes,omitempty"`
-	ErrorMessageTemplate    *string               `json:"error_message_template,omitempty"`
+	AutoSyncKeyModels       *bool                         `json:"auto_sync_key_models,omitempty"`
+	SkipModelTest           *bool                         `json:"skip_model_test,omitempty"`
+	Disposable              *bool                         `json:"disposable,omitempty"`
+	ExpireAt                *time.Time                    `json:"expire_at,omitempty"`
+	KeySelectionStrategy    *string                       `json:"key_selection_strategy,omitempty"`
+	AutoGroup               *AutoGroupType                `json:"auto_group,omitempty"`
+	CustomHeader            *[]CustomHeader               `json:"custom_header,omitempty"`
+	ChannelProxy            *string                       `json:"channel_proxy,omitempty"`
+	ParamOverride           *string                       `json:"param_override,omitempty"`
+	OutboundFormatOverride  *string                       `json:"outbound_format_override,omitempty"`
+	UpstreamProtocols       *[]string                     `json:"upstream_protocols,omitempty"`
+	FirstTokenTimeOut       *int                          `json:"first_token_time_out,omitempty"`
+	AttemptTimeOut          *int                          `json:"attempt_time_out,omitempty"`
+	StreamIdleTimeout       *int                          `json:"stream_idle_timeout,omitempty"`
+	ReasoningBufferStrategy *string                       `json:"reasoning_buffer_strategy,omitempty"`
+	RequestRewrite          *RequestRewriteConfig         `json:"request_rewrite,omitempty"`
+	RelayLogRawSSEUntil     *int64                        `json:"relay_log_raw_sse_until,omitempty"`
+	MatchRegex              *string                       `json:"match_regex,omitempty"`
+	MaxConcurrency          *int                          `json:"max_concurrency,omitempty"`
+	RPMLimit                *int                          `json:"rpm_limit,omitempty"`
+	RetryableStatusCodes    *string                       `json:"retryable_status_codes,omitempty"`
+	RetryableKeywords       *string                       `json:"retryable_keywords,omitempty"`
+	NonRetryableStatusCodes *string                       `json:"non_retryable_status_codes,omitempty"`
+	ErrorMessageTemplate    *string                       `json:"error_message_template,omitempty"`
+	ErrorPresentationMode   *ChannelErrorPresentationMode `json:"error_presentation_mode,omitempty"`
 
 	KeysToAdd    []ChannelKeyAddRequest    `json:"keys_to_add,omitempty"`
 	KeysToUpdate []ChannelKeyUpdateRequest `json:"keys_to_update,omitempty"`
 	KeysToDelete []int                     `json:"keys_to_delete,omitempty"`
+
+	AnthropicAutoCachingEnabled *bool `json:"anthropic_auto_caching_enabled,omitempty"`
+}
+
+func (c *Channel) EffectiveErrorPresentationMode() ChannelErrorPresentationMode {
+	if c == nil {
+		return ChannelErrorPresentationGateway
+	}
+	mode, err := NormalizeChannelErrorPresentationMode(c.ErrorPresentationMode)
+	if err != nil {
+		return ChannelErrorPresentationGateway
+	}
+	return mode
 }
 
 type ChannelKeyAddRequest struct {

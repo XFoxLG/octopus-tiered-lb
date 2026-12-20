@@ -72,6 +72,9 @@ type MessageRequest struct {
 	// System is an optional system prompt.
 	System *SystemPrompt `json:"system,omitempty"`
 
+	// CacheControl applies automatic prompt caching when supplied by the client.
+	CacheControl *CacheControl `json:"cache_control,omitempty"`
+
 	// Thinking is an optional thinking configuration.
 	Thinking *Thinking `json:"thinking,omitempty"`
 

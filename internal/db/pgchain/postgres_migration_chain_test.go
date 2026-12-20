@@ -28,7 +28,7 @@ import (
 
 // latestAfterMigrationVersion 是最新的 after-migration 版本号。新增迁移时同步
 // 上调即可；它同时用来证明 after 链确实执行过（而不是空跑通过）。
-const latestAfterMigrationVersion = 87
+const latestAfterMigrationVersion = 90
 
 func TestFullMigrationChainOnFreshPostgres(t *testing.T) {
 	dsn := os.Getenv("OCTOPUS_TEST_POSTGRES_DSN")
@@ -93,7 +93,7 @@ func TestFullMigrationChainOnFreshPostgres(t *testing.T) {
 		"api_keys":                   {"request_timeout_seconds"},
 		"relay_logs":                 {"diagnostics", "non_chat_usage", "unattributed_token", "embedding_vectors", "rerank_results_observed"},
 		"stats_totals":               {"unattributed_token", "billed_token", "rerank_results_observed"},
-		"channels":                   {"channel_uid"},
+		"channels":                   {"channel_uid", "error_presentation_mode"},
 		"channel_probe_results":      {"protocol", "request_stream", "request_budget_ms", "request_fingerprint"},
 		"channel_model_capabilities": {"channel_uid", "endpoint_id", "protocol", "configuration_fingerprint", "stale", "stale_at", "stale_reason"},
 	} {

@@ -105,6 +105,7 @@ export const UPSTREAM_PROTOCOL_OPTIONS: readonly UpstreamProtocol[] = [
 
 /** 渠道级推理缓冲策略；空串 = 跟随分组。 */
 export type ChannelReasoningBufferStrategy = '' | 'buffer' | 'immediate';
+export type ChannelErrorPresentationMode = 'gateway' | 'passthrough';
 
 export type CustomHeader = {
     header_key: string;
@@ -245,6 +246,7 @@ export type Channel = {
     proxy_config_id?: number | null;
     proxy: boolean;
     auto_sync: boolean;
+    anthropic_auto_caching_enabled?: boolean;
     /** 开启后，模型自动同步会逐 key 抓取其支持的模型并回填到每个 key 的 supported_models */
     auto_sync_key_models?: boolean;
     auto_group: AutoGroupType;
@@ -279,6 +281,7 @@ export type Channel = {
     retryable_keywords?: string;
     non_retryable_status_codes?: string;
     error_message_template?: string;
+    error_presentation_mode?: ChannelErrorPresentationMode;
     stats?: StatsChannel;
 };
 
@@ -306,6 +309,7 @@ export type CreateChannelRequest = {
     proxy_config_id?: number | null;
     proxy?: boolean;
     auto_sync?: boolean;
+    anthropic_auto_caching_enabled?: boolean;
     auto_sync_key_models?: boolean;
     skip_model_test?: boolean;
     disposable?: boolean;
@@ -330,6 +334,7 @@ export type CreateChannelRequest = {
     retryable_keywords?: string;
     non_retryable_status_codes?: string;
     error_message_template?: string;
+    error_presentation_mode?: ChannelErrorPresentationMode;
 };
 
 /**
@@ -349,6 +354,7 @@ export type UpdateChannelRequest = {
     proxy_config_id?: number | null;
     proxy?: boolean;
     auto_sync?: boolean;
+    anthropic_auto_caching_enabled?: boolean;
     auto_sync_key_models?: boolean;
     key_selection_strategy?: string;
     skip_model_test?: boolean;
@@ -373,6 +379,7 @@ export type UpdateChannelRequest = {
     retryable_keywords?: string;
     non_retryable_status_codes?: string;
     error_message_template?: string;
+    error_presentation_mode?: ChannelErrorPresentationMode;
     // keys diff
     keys_to_add?: Array<Pick<ChannelKey, 'enabled' | 'channel_key' | 'priority' | 'remark' | 'supported_models'>>;
     keys_to_update?: Array<{ id: number; enabled?: boolean; channel_key?: string; priority?: number; remark?: string; supported_models?: string }>;

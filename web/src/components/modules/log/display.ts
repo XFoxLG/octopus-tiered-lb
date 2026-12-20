@@ -555,6 +555,7 @@ export function resolveLogDisplayFields(
         channelName,
         semanticCacheHit: detail?.semantic_cache_hit ?? log.semantic_cache_hit ?? false,
         cacheReadTokens: detail?.cache_read_tokens ?? log.cache_read_tokens ?? 0,
+        cacheWriteTokens: detail?.cache_write_tokens ?? log.cache_write_tokens ?? 0,
     };
 }
 

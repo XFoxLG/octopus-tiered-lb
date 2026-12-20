@@ -41,6 +41,17 @@ func TestApplyErrorPolicyChannelRetryableCodeOverridesDefault(t *testing.T) {
 	}
 }
 
+func TestErrorPresentationModeDoesNotChangeRetryClassification(t *testing.T) {
+	def := ClassifyRelayError(http.StatusServiceUnavailable, errors.New("503: upstream unavailable"), false)
+	channel := &dbmodel.Channel{
+		ErrorPresentationMode: dbmodel.ChannelErrorPresentationPassthrough,
+	}
+	got := applyErrorPolicy(def, channel, http.StatusServiceUnavailable, "upstream unavailable")
+	if got.Scope != def.Scope || got.Code != def.Code || !got.IsError {
+		t.Fatalf("presentation mode changed retry classification: got=%+v want=%+v", got, def)
+	}
+}
+
 // 渠道级不可重试码优先级最高:即使内置关键词命中,也必须保持不重试。
 func TestApplyErrorPolicyNonRetryableBeatsRetryable(t *testing.T) {
 	def := ClassifyRelayError(http.StatusBadRequest, errors.New("400"), false)
@@ -119,8 +130,8 @@ func TestClassifyErrorForClientPrefersDeterministicSemantics(t *testing.T) {
 	if got := classifyErrorForClient(500, `context_length_exceeded`); got != ErrorClassRequest {
 		t.Fatalf("context overflow class = %s, want request", got)
 	}
-	if got := classifyErrorForClient(400, `model not found`); got != ErrorClassRequest {
-		t.Fatalf("400 class = %s, want request", got)
+	if got := classifyErrorForClient(400, `model not found`); got != ErrorClassUpstream {
+		t.Fatalf("ordinary 400 class = %s, want upstream", got)
 	}
 	if got := classifyErrorForClient(503, `upstream gateway down`); got != ErrorClassUpstream {
 		t.Fatalf("503 class = %s, want upstream", got)

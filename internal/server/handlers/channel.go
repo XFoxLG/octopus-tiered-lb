@@ -774,20 +774,23 @@ type channelRequestPayload struct {
 	// 三个超时用指针：nil = 字段缺省（旧客户端/未配置）= 跟随分组（-1），
 	// 显式 0 才表示"关闭该看门狗"。若用值类型，缺省会退化成 0，
 	// 等于把所有存量渠道的看门狗静默关掉。
-	FirstTokenTimeOut       *int                        `json:"first_token_time_out"`
-	AttemptTimeOut          *int                        `json:"attempt_time_out"`
-	StreamIdleTimeout       *int                        `json:"stream_idle_timeout"`
-	ReasoningBufferStrategy string                      `json:"reasoning_buffer_strategy"`
-	ChannelProxy            *string                     `json:"channel_proxy"`
-	RequestRewrite          *model.RequestRewriteConfig `json:"request_rewrite"`
-	MatchRegex              *string                     `json:"match_regex"`
-	Stats                   *model.StatsChannel         `json:"stats"`
-	MaxConcurrency          int                         `json:"max_concurrency"`
-	RPMLimit                int                         `json:"rpm_limit"`
-	RetryableStatusCodes    string                      `json:"retryable_status_codes"`
-	RetryableKeywords       string                      `json:"retryable_keywords"`
-	NonRetryableStatusCodes string                      `json:"non_retryable_status_codes"`
-	ErrorMessageTemplate    string                      `json:"error_message_template"`
+	FirstTokenTimeOut       *int                               `json:"first_token_time_out"`
+	AttemptTimeOut          *int                               `json:"attempt_time_out"`
+	StreamIdleTimeout       *int                               `json:"stream_idle_timeout"`
+	ReasoningBufferStrategy string                             `json:"reasoning_buffer_strategy"`
+	ChannelProxy            *string                            `json:"channel_proxy"`
+	RequestRewrite          *model.RequestRewriteConfig        `json:"request_rewrite"`
+	MatchRegex              *string                            `json:"match_regex"`
+	Stats                   *model.StatsChannel                `json:"stats"`
+	MaxConcurrency          int                                `json:"max_concurrency"`
+	RPMLimit                int                                `json:"rpm_limit"`
+	RetryableStatusCodes    string                             `json:"retryable_status_codes"`
+	RetryableKeywords       string                             `json:"retryable_keywords"`
+	NonRetryableStatusCodes string                             `json:"non_retryable_status_codes"`
+	ErrorMessageTemplate    string                             `json:"error_message_template"`
+	ErrorPresentationMode   model.ChannelErrorPresentationMode `json:"error_presentation_mode"`
+
+	AnthropicAutoCachingEnabled bool `json:"anthropic_auto_caching_enabled"`
 }
 
 type channelKeyRequestPayload struct {
@@ -865,7 +868,9 @@ func (p channelRequestPayload) toChannel() model.Channel {
 		RetryableKeywords:       p.RetryableKeywords,
 		NonRetryableStatusCodes: p.NonRetryableStatusCodes,
 		ErrorMessageTemplate:    p.ErrorMessageTemplate,
+		ErrorPresentationMode:   p.ErrorPresentationMode,
 	}
+	channel.AnthropicAutoCachingEnabled = p.AnthropicAutoCachingEnabled
 	// 超时三项缺省 = 0（跟随分组）。显式传 -1 表示关闭看门狗，
 	// 不能被缺省值混淆，所以用指针判空后回填。
 	channel.FirstTokenTimeOut = defaultFollowGroup(p.FirstTokenTimeOut)
@@ -1008,6 +1013,8 @@ func classifyChannelMutationError(err error) (int, string, bool) {
 		strings.Contains(msg, "unsupported tool role strategy"),
 		strings.Contains(msg, "unsupported system message strategy"),
 		strings.Contains(msg, "request rewrite profile") && strings.Contains(msg, "is not supported for channel type"):
+		return http.StatusBadRequest, err.Error(), true
+	case strings.Contains(msg, "unsupported channel error presentation mode"):
 		return http.StatusBadRequest, err.Error(), true
 	case strings.Contains(msg, "request_rewrite") &&
 		(strings.Contains(msg, "no such column") ||

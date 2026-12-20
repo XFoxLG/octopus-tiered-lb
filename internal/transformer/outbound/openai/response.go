@@ -395,6 +395,7 @@ type ResponsesRequest struct {
 	Text              *ResponsesTextOptions `json:"text,omitempty"`
 	Store             *bool                 `json:"store,omitempty"`
 	ServiceTier       *string               `json:"service_tier,omitempty"`
+	PromptCacheKey    *string               `json:"prompt_cache_key,omitempty"`
 	User              *string               `json:"user,omitempty"`
 	Metadata          map[string]string     `json:"metadata,omitempty"`
 	MaxOutputTokens   *int64                `json:"max_output_tokens,omitempty"`
@@ -608,6 +609,7 @@ func ConvertToResponsesRequest(req *model.InternalLLMRequest) (*ResponsesRequest
 		Stream:            req.Stream,
 		Store:             req.Store,
 		ServiceTier:       req.ServiceTier,
+		PromptCacheKey:    req.PromptCacheKey,
 		User:              req.User,
 		Metadata:          req.Metadata,
 		MaxOutputTokens:   req.EffectiveMaxTokens(),

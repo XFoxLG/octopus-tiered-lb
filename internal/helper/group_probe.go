@@ -768,6 +768,9 @@ func recordTestLog(ctx context.Context, endpointType string, item appmodel.Group
 		usage := internalResp.Usage
 		relayLog.InputTokens = usage.PromptTokens
 		relayLog.OutputTokens = usage.CompletionTokens
+		if usage.AnthropicUsage {
+			relayLog.CacheWriteTokens = int(max(0, usage.CacheCreationInputTokens))
+		}
 
 		modelPrice := price.GetLLMPrice(item.ModelName)
 		if modelPrice != nil {

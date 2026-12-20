@@ -31,10 +31,11 @@ type Group struct {
 	AttemptTimeOut int `json:"attempt_time_out" gorm:"column:attempt_time_out;default:0"`
 	// The whole request budget includes queueing, retries and response delivery.
 	// Zero inherits the Key/client/global deadlines.
-	RequestTimeoutSeconds  int    `json:"request_timeout_seconds" gorm:"not null;default:0"`
-	StreamKeepaliveEnabled bool   `json:"stream_keepalive_enabled" gorm:"not null;default:false"`
-	AssistantPrefillCompat bool   `json:"assistant_prefill_compat" gorm:"not null;default:false"`
-	ForwardMode            string `json:"forward_mode" gorm:"size:16;not null;default:inherit"`
+	RequestTimeoutSeconds              int    `json:"request_timeout_seconds" gorm:"not null;default:0"`
+	FirstVisibleRecoveryTimeoutSeconds *int   `json:"first_visible_recovery_timeout_seconds,omitempty" gorm:"column:first_visible_recovery_timeout_seconds"`
+	StreamKeepaliveEnabled             bool   `json:"stream_keepalive_enabled" gorm:"not null;default:false"`
+	AssistantPrefillCompat             bool   `json:"assistant_prefill_compat" gorm:"not null;default:false"`
+	ForwardMode                        string `json:"forward_mode" gorm:"size:16;not null;default:inherit"`
 	// StreamIdleTimeout is the maximum allowed silence after visible streaming
 	// output begins. Zero disables the watchdog for backwards compatibility.
 	StreamIdleTimeout int         `json:"stream_idle_timeout" gorm:"column:stream_idle_timeout;default:0"`
@@ -109,33 +110,34 @@ type GroupItem struct {
 
 // GroupUpdateRequest 分组更新请求 - 仅包含变更的数据
 type GroupUpdateRequest struct {
-	ID                      int                      `json:"id" binding:"required"`
-	Name                    *string                  `json:"name,omitempty"`                 // 仅在名称变更时发送
-	Category                *string                  `json:"category,omitempty"`             // 仅在分类变更时发送
-	EndpointType            *string                  `json:"endpoint_type,omitempty"`        // 仅在 API 分类变更时发送
-	EndpointProvider        *string                  `json:"endpoint_provider,omitempty"`    // 仅在端点提供方变更时发送
-	OutboundFormat          *string                  `json:"outbound_format,omitempty"`      // 仅在出站格式变更时发送
-	Mode                    *GroupMode               `json:"mode,omitempty"`                 // 仅在模式变更时发送
-	MatchRegex              *string                  `json:"match_regex,omitempty"`          // 仅在匹配正则变更时发送
-	Condition               *string                  `json:"condition,omitempty"`            // 仅在条件变更时发送
-	FirstTokenTimeOut       *int                     `json:"first_token_time_out,omitempty"` // 仅在超时变更时发送(秒)
-	AttemptTimeOut          *int                     `json:"attempt_time_out,omitempty"`     // 仅在转发超时变更时发送(秒)
-	StreamIdleTimeout       *int                     `json:"stream_idle_timeout,omitempty"`
-	RequestTimeoutSeconds   *int                     `json:"request_timeout_seconds,omitempty"`
-	StreamKeepaliveEnabled  *bool                    `json:"stream_keepalive_enabled,omitempty"`
-	AssistantPrefillCompat  *bool                    `json:"assistant_prefill_compat,omitempty"`
-	ForwardMode             *string                  `json:"forward_mode,omitempty"`
-	HedgeEnabled            *bool                    `json:"hedge_enabled,omitempty"`
-	HedgeDelayMs            *int                     `json:"hedge_delay_ms,omitempty"`            // Delay before the backup attempt, in milliseconds.
-	SessionKeepTime         *int                     `json:"session_keep_time,omitempty"`         // 仅在会话保持时间变更时发送(秒)
-	ReasoningBufferStrategy *string                  `json:"reasoning_buffer_strategy,omitempty"` // 仅在推理缓冲策略变更时发送
-	ParamOverride           *string                  `json:"param_override,omitempty"`            // 仅在参数覆盖变更时发送（JSON object 字符串）
-	DefaultReasoningEffort  *string                  `json:"default_reasoning_effort,omitempty"`  // 空串=不注入；auto=交由上游使用默认档位
-	ReasoningForceOverride  *bool                    `json:"reasoning_force_override,omitempty"`  // 仅在强制覆盖显式关闭变更时发送
-	CustomHeader            *[]CustomHeader          `json:"custom_header,omitempty"`             // 仅在自定义请求头变更时发送
-	ItemsToAdd              []GroupItemAddRequest    `json:"items_to_add,omitempty"`              // 新增的 items
-	ItemsToUpdate           []GroupItemUpdateRequest `json:"items_to_update,omitempty"`           // 更新的 items (priority 变更)
-	ItemsToDelete           []int                    `json:"items_to_delete,omitempty"`           // 删除的 item IDs
+	ID                                 int                      `json:"id" binding:"required"`
+	Name                               *string                  `json:"name,omitempty"`                 // 仅在名称变更时发送
+	Category                           *string                  `json:"category,omitempty"`             // 仅在分类变更时发送
+	EndpointType                       *string                  `json:"endpoint_type,omitempty"`        // 仅在 API 分类变更时发送
+	EndpointProvider                   *string                  `json:"endpoint_provider,omitempty"`    // 仅在端点提供方变更时发送
+	OutboundFormat                     *string                  `json:"outbound_format,omitempty"`      // 仅在出站格式变更时发送
+	Mode                               *GroupMode               `json:"mode,omitempty"`                 // 仅在模式变更时发送
+	MatchRegex                         *string                  `json:"match_regex,omitempty"`          // 仅在匹配正则变更时发送
+	Condition                          *string                  `json:"condition,omitempty"`            // 仅在条件变更时发送
+	FirstTokenTimeOut                  *int                     `json:"first_token_time_out,omitempty"` // 仅在超时变更时发送(秒)
+	AttemptTimeOut                     *int                     `json:"attempt_time_out,omitempty"`     // 仅在转发超时变更时发送(秒)
+	StreamIdleTimeout                  *int                     `json:"stream_idle_timeout,omitempty"`
+	RequestTimeoutSeconds              *int                     `json:"request_timeout_seconds,omitempty"`
+	FirstVisibleRecoveryTimeoutSeconds json.RawMessage          `json:"first_visible_recovery_timeout_seconds,omitempty"`
+	StreamKeepaliveEnabled             *bool                    `json:"stream_keepalive_enabled,omitempty"`
+	AssistantPrefillCompat             *bool                    `json:"assistant_prefill_compat,omitempty"`
+	ForwardMode                        *string                  `json:"forward_mode,omitempty"`
+	HedgeEnabled                       *bool                    `json:"hedge_enabled,omitempty"`
+	HedgeDelayMs                       *int                     `json:"hedge_delay_ms,omitempty"`            // Delay before the backup attempt, in milliseconds.
+	SessionKeepTime                    *int                     `json:"session_keep_time,omitempty"`         // 仅在会话保持时间变更时发送(秒)
+	ReasoningBufferStrategy            *string                  `json:"reasoning_buffer_strategy,omitempty"` // 仅在推理缓冲策略变更时发送
+	ParamOverride                      *string                  `json:"param_override,omitempty"`            // 仅在参数覆盖变更时发送（JSON object 字符串）
+	DefaultReasoningEffort             *string                  `json:"default_reasoning_effort,omitempty"`  // 空串=不注入；auto=交由上游使用默认档位
+	ReasoningForceOverride             *bool                    `json:"reasoning_force_override,omitempty"`  // 仅在强制覆盖显式关闭变更时发送
+	CustomHeader                       *[]CustomHeader          `json:"custom_header,omitempty"`             // 仅在自定义请求头变更时发送
+	ItemsToAdd                         []GroupItemAddRequest    `json:"items_to_add,omitempty"`              // 新增的 items
+	ItemsToUpdate                      []GroupItemUpdateRequest `json:"items_to_update,omitempty"`           // 更新的 items (priority 变更)
+	ItemsToDelete                      []int                    `json:"items_to_delete,omitempty"`           // 删除的 item IDs
 }
 
 // GroupItemAddRequest 新增 item 请求

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -147,6 +148,20 @@ func updateGroup(c *gin.Context) {
 		if err != nil {
 			resp.Error(c, http.StatusBadRequest, err.Error())
 			return
+		}
+	}
+	if len(req.FirstVisibleRecoveryTimeoutSeconds) > 0 {
+		var timeout *int
+		if err := json.Unmarshal(req.FirstVisibleRecoveryTimeoutSeconds, &timeout); err != nil {
+			resp.Error(c, http.StatusBadRequest, "first_visible_recovery_timeout_seconds must be an integer or null")
+			return
+		}
+		if timeout != nil && (*timeout < 0 || *timeout > 86400) {
+			resp.Error(c, http.StatusBadRequest, "first_visible_recovery_timeout_seconds must be between 0 and 86400")
+			return
+		}
+		if timeout != nil {
+			req.FirstVisibleRecoveryTimeoutSeconds = json.RawMessage(strconv.Itoa(*timeout))
 		}
 	}
 	group, err := grp.GroupUpdate(&req, c.Request.Context())
@@ -352,36 +367,37 @@ func purgeUnavailableGroupItems(c *gin.Context) {
 // }
 
 type groupListResponseItem struct {
-	ID                      int                  `json:"id"`
-	Name                    string               `json:"name"`
-	Category                string               `json:"category"`
-	EndpointType            string               `json:"endpoint_type"`
-	EndpointProvider        string               `json:"endpoint_provider"`
-	OutboundFormat          string               `json:"outbound_format"`
-	Mode                    model.GroupMode      `json:"mode"`
-	MatchRegex              string               `json:"match_regex"`
-	Condition               string               `json:"condition"`
-	FirstTokenTimeOut       int                  `json:"first_token_time_out"`
-	AttemptTimeOut          int                  `json:"attempt_time_out"`
-	StreamIdleTimeout       int                  `json:"stream_idle_timeout"`
-	RequestTimeoutSeconds   int                  `json:"request_timeout_seconds"`
-	StreamKeepaliveEnabled  bool                 `json:"stream_keepalive_enabled"`
-	AssistantPrefillCompat  bool                 `json:"assistant_prefill_compat"`
-	ForwardMode             string               `json:"forward_mode"`
-	HedgeEnabled            bool                 `json:"hedge_enabled"`
-	HedgeDelayMs            int                  `json:"hedge_delay_ms"`
-	SessionKeepTime         int                  `json:"session_keep_time"`
-	ReasoningBufferStrategy string               `json:"reasoning_buffer_strategy"`
-	ParamOverride           *string              `json:"param_override"`
-	DefaultReasoningEffort  string               `json:"default_reasoning_effort"`
-	ReasoningForceOverride  bool                 `json:"reasoning_force_override"`
-	RelayRetryCount         int                  `json:"relay_retry_count"`
-	RelayRouteRetries       int                  `json:"relay_route_retries"`
-	CustomHeader            []model.CustomHeader `json:"custom_header"`
-	Items                   []model.GroupItem    `json:"items"`
-	LastTestPassed          *bool                `json:"last_test_passed,omitempty"`
-	LastTestAllFailed       *bool                `json:"last_test_all_failed"`
-	LastTestAt              int64                `json:"last_test_at,omitempty"`
+	ID                                 int                  `json:"id"`
+	Name                               string               `json:"name"`
+	Category                           string               `json:"category"`
+	EndpointType                       string               `json:"endpoint_type"`
+	EndpointProvider                   string               `json:"endpoint_provider"`
+	OutboundFormat                     string               `json:"outbound_format"`
+	Mode                               model.GroupMode      `json:"mode"`
+	MatchRegex                         string               `json:"match_regex"`
+	Condition                          string               `json:"condition"`
+	FirstTokenTimeOut                  int                  `json:"first_token_time_out"`
+	AttemptTimeOut                     int                  `json:"attempt_time_out"`
+	StreamIdleTimeout                  int                  `json:"stream_idle_timeout"`
+	RequestTimeoutSeconds              int                  `json:"request_timeout_seconds"`
+	FirstVisibleRecoveryTimeoutSeconds *int                 `json:"first_visible_recovery_timeout_seconds"`
+	StreamKeepaliveEnabled             bool                 `json:"stream_keepalive_enabled"`
+	AssistantPrefillCompat             bool                 `json:"assistant_prefill_compat"`
+	ForwardMode                        string               `json:"forward_mode"`
+	HedgeEnabled                       bool                 `json:"hedge_enabled"`
+	HedgeDelayMs                       int                  `json:"hedge_delay_ms"`
+	SessionKeepTime                    int                  `json:"session_keep_time"`
+	ReasoningBufferStrategy            string               `json:"reasoning_buffer_strategy"`
+	ParamOverride                      *string              `json:"param_override"`
+	DefaultReasoningEffort             string               `json:"default_reasoning_effort"`
+	ReasoningForceOverride             bool                 `json:"reasoning_force_override"`
+	RelayRetryCount                    int                  `json:"relay_retry_count"`
+	RelayRouteRetries                  int                  `json:"relay_route_retries"`
+	CustomHeader                       []model.CustomHeader `json:"custom_header"`
+	Items                              []model.GroupItem    `json:"items"`
+	LastTestPassed                     *bool                `json:"last_test_passed,omitempty"`
+	LastTestAllFailed                  *bool                `json:"last_test_all_failed"`
+	LastTestAt                         int64                `json:"last_test_at,omitempty"`
 }
 
 func normalizeGroupListResponse(groups []model.Group) []groupListResponseItem {
@@ -396,36 +412,37 @@ func normalizeGroupListResponse(groups []model.Group) []groupListResponseItem {
 			groupItems = make([]model.GroupItem, 0)
 		}
 		items[i] = groupListResponseItem{
-			ID:                      group.ID,
-			Name:                    group.Name,
-			Category:                group.Category,
-			EndpointType:            group.EndpointType,
-			EndpointProvider:        group.EndpointProvider,
-			OutboundFormat:          group.OutboundFormat,
-			Mode:                    group.Mode,
-			MatchRegex:              group.MatchRegex,
-			Condition:               group.Condition,
-			FirstTokenTimeOut:       group.FirstTokenTimeOut,
-			AttemptTimeOut:          group.AttemptTimeOut,
-			StreamIdleTimeout:       group.StreamIdleTimeout,
-			RequestTimeoutSeconds:   group.RequestTimeoutSeconds,
-			StreamKeepaliveEnabled:  group.StreamKeepaliveEnabled,
-			AssistantPrefillCompat:  group.AssistantPrefillCompat,
-			ForwardMode:             group.ForwardMode,
-			HedgeEnabled:            group.HedgeEnabled,
-			HedgeDelayMs:            group.HedgeDelayMs,
-			SessionKeepTime:         group.SessionKeepTime,
-			ReasoningBufferStrategy: group.ReasoningBufferStrategy,
-			ParamOverride:           group.ParamOverride,
-			DefaultReasoningEffort:  group.DefaultReasoningEffort,
-			ReasoningForceOverride:  group.ReasoningForceOverride,
-			RelayRetryCount:         group.RelayRetryCount,
-			RelayRouteRetries:       group.RelayRouteRetries,
-			CustomHeader:            group.CustomHeader,
-			Items:                   groupItems,
-			LastTestPassed:          group.LastTestPassed,
-			LastTestAllFailed:       group.LastTestAllFailed,
-			LastTestAt:              group.LastTestAt,
+			ID:                                 group.ID,
+			Name:                               group.Name,
+			Category:                           group.Category,
+			EndpointType:                       group.EndpointType,
+			EndpointProvider:                   group.EndpointProvider,
+			OutboundFormat:                     group.OutboundFormat,
+			Mode:                               group.Mode,
+			MatchRegex:                         group.MatchRegex,
+			Condition:                          group.Condition,
+			FirstTokenTimeOut:                  group.FirstTokenTimeOut,
+			AttemptTimeOut:                     group.AttemptTimeOut,
+			StreamIdleTimeout:                  group.StreamIdleTimeout,
+			RequestTimeoutSeconds:              group.RequestTimeoutSeconds,
+			FirstVisibleRecoveryTimeoutSeconds: group.FirstVisibleRecoveryTimeoutSeconds,
+			StreamKeepaliveEnabled:             group.StreamKeepaliveEnabled,
+			AssistantPrefillCompat:             group.AssistantPrefillCompat,
+			ForwardMode:                        group.ForwardMode,
+			HedgeEnabled:                       group.HedgeEnabled,
+			HedgeDelayMs:                       group.HedgeDelayMs,
+			SessionKeepTime:                    group.SessionKeepTime,
+			ReasoningBufferStrategy:            group.ReasoningBufferStrategy,
+			ParamOverride:                      group.ParamOverride,
+			DefaultReasoningEffort:             group.DefaultReasoningEffort,
+			ReasoningForceOverride:             group.ReasoningForceOverride,
+			RelayRetryCount:                    group.RelayRetryCount,
+			RelayRouteRetries:                  group.RelayRouteRetries,
+			CustomHeader:                       group.CustomHeader,
+			Items:                              groupItems,
+			LastTestPassed:                     group.LastTestPassed,
+			LastTestAllFailed:                  group.LastTestAllFailed,
+			LastTestAt:                         group.LastTestAt,
 		}
 	}
 	return items

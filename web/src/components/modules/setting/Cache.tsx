@@ -13,6 +13,7 @@ import {
     allowsCacheCertificate, buildCacheConfigRequest, createCacheDraft, isCacheUrlInput, validateCacheDraft,
     type CacheDraft, type CacheFieldErrors,
 } from './cache-config';
+import { AnthropicPromptCache } from './AnthropicPromptCache';
 
 type CacheAction = 'preview' | 'test' | 'save';
 
@@ -130,6 +131,7 @@ export function SettingCache() {
 
     return (
         <div className="space-y-4 p-4 sm:p-6" aria-busy={isLoading || busy}>
+            <AnthropicPromptCache />
             <div className="space-y-1">
                 <div className="flex items-center gap-2">
                     <Database aria-hidden="true" className="size-5 text-muted-foreground" />

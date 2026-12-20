@@ -1253,6 +1253,11 @@
         "hint": "限制一次請求實際嘗試轉發的總次數。換 Key、換渠道和切換協定都會消耗次數；冷卻或熔斷跳過不計入。0 使用內建預設上限 64 次。",
         "placeholder": "請輸入總嘗試次數"
       },
+      "firstVisibleRecoveryTimeout": {
+        "label": "首字恢復總時限（秒）",
+        "hint": "限制首次可見輸出前跨候選、Key 重試的恢復總時間。0 關閉此恢復時限。分組可覆寫此值。",
+        "placeholder": "請輸入恢復時限秒數"
+      },
       "rateLimitHold": {
         "label": "429 限流渠道內延時重試",
         "hint": "開啟後，上游回傳 429 時不會立刻換渠道，而是依設定間隔在目前渠道內重試，直到超過總等待上限才切換下一渠道。預設關閉，行為與歷史一致。",
@@ -1667,6 +1672,10 @@
       }
     },
     "redis": {
+      "anthropicAutoCaching": {
+        "label": "Anthropic 自動提示快取",
+        "hint": "允許已開啟渠道傳送 Anthropic 自動快取控制，TTL 為 5 分鐘。客戶端快取標記優先。"
+      },
       "title": "快取後端",
       "description": "Redis / Valkey 可選地保存帶有效期的執行狀態。資料庫仍是永久資料與統計的依據；接入不代表全部記憶體資料卸載，也不保證分散式記帳零遺失。已設定的後端可能與實際執行的後端不同。",
       "runtimeSummary": "實際後端：{backend}；健康狀態：{health}；傳輸：{tls}。這裡反映目前行程，不是尚未儲存的表單值。",
@@ -2506,6 +2515,7 @@
           "resetEmbeddingProtocol": "在草稿中使用嵌入轉換模式"
       },
       "requestTimeout": {"label":"整個請求時限（秒）","hint":"包含排隊、重試與串流；0 繼承其他限制，最短時限優先。"},
+      "firstVisibleRecoveryTimeout": {"label":"首字恢復總時限（秒）","hint":"留空繼承全域恢復時限。0 關閉此恢復時限。正數指定該分組首次可見輸出前的恢復總時間。","placeholder":"繼承全域"},
       "relayRetryCount": {"label":"候選內 Key 重試次數","hint":"分組級覆寫。填 -1 跟隨渠道或全域設定；0 表示同一候選不再更換 Key。"},
       "relayRouteRetries": {"label":"路由輪次覆寫","hint":"分組級覆寫。填 -1 跟隨全域設定；控制完整候選輪次可執行多少次。"},
       "streamKeepalive": {"label":"串流保活","hint":"等待一開始立即傳送 SSE 註解，之後每 15 秒傳送一次；不含模型內容，也不能延長用戶端時限。"},
@@ -2959,6 +2969,7 @@
       "input": "輸入",
       "totalTokens": "總消耗",
       "cacheHit": "命中快取",
+      "cacheWrite": "快取寫入",
       "semanticCacheHit": "語意快取命中",
       "output": "輸出",
       "cost": "費用",
@@ -3554,6 +3565,10 @@
       "errorMessageTemplate": "供應源錯誤文案範本",
       "errorMessageTemplateHint": "可選：該供應源最終失敗時，替換呈現給用戶端的錯誤文案。可用 {upstream} 嵌入上游原始錯誤。",
       "errorMessageTemplatePlaceholder": "例如 該供應源暫時無法使用，請稍後重試。（上游：{upstream}）",
+      "errorPresentationMode": "最終錯誤呈現",
+      "errorPresentationModeHint": "僅控制現有重試結束後上游 HTTP 錯誤的最終呈現。非 HTTP 失敗和確定性請求錯誤仍使用閘道呈現。",
+      "errorPresentationModeGateway": "閘道處理",
+      "errorPresentationModePassthrough": "上游透傳",
       "outboundFormatOverride": "出站協定覆蓋",
       "outboundFormatOverrideHint": "可選：強制該供應源只走一種出站協定，忽略分組的協定回退。它決定呼叫哪個端點（Chat Completions 還是 Responses API），不改寫請求主體；請求主體相容性請用下面的「請求重寫」。",
       "outboundFormatOverrideFollowGroup": "跟隨分組設定",
@@ -3685,6 +3700,8 @@
       "typeVolcengine": "火山引擎",
       "typeMimo": "MiMo",
       "autoSync": "自動同步",
+      "anthropicAutoCaching": "Anthropic 自動提示快取",
+      "anthropicAutoCachingHint": "為本渠道的 Anthropic Messages 請求開啟 5 分鐘提示快取，需要全域快取開關啟用。保留客戶端快取標記。",
       "autoSyncKeyModels": "按 key 同步模型",
       "autoSyncKeyModelsHint": "開啟後，模型自動同步會逐個 key 抓取其支援的模型：抓取成功的 key 用最新清單覆蓋原值，抓取失敗或回傳空清單的 key 保留原值。適用於同一渠道下不同 key 支援不同模型的場景。",
       "skipModelTest": "跳過模型測試",

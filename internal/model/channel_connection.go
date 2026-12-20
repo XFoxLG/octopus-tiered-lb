@@ -13,6 +13,7 @@ import (
 
 	tm "github.com/lingyuins/octopus/internal/transformer/model"
 	"github.com/lingyuins/octopus/internal/transformer/outbound"
+	"github.com/lingyuins/octopus/internal/transformer/outbound/anthropic"
 	oa "github.com/lingyuins/octopus/internal/transformer/outbound/openai"
 )
 
@@ -613,6 +614,7 @@ func (c *Channel) BuildConnectionRequest(ctx context.Context, p ConnectionPlan, 
 	} else {
 		base = c.GetNormalizedBaseUrlForProtocol(outbound.EndpointProtocolForAdapter(p.AdapterType))
 	}
+	ctx = anthropic.WithAutomaticCaching(ctx, c.AnthropicAutoCachingEnabled && anthropicAutoCachingEnabled())
 	req, err := adapter.TransformRequest(ctx, r, base, key)
 	if err != nil {
 		return nil, err

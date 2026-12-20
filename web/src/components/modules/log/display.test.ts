@@ -268,19 +268,24 @@ test('resolveLogDisplayFields falls back to chat when only generic chat models e
 test('resolveLogDisplayFields exposes cache read tokens from detail or list payload', () => {
     const log = buildLog({
         cache_read_tokens: 120,
+        cache_write_tokens: 60,
     });
 
     const fromList = resolveLogDisplayFields(log);
     assert.equal(fromList.cacheReadTokens, 120);
+    assert.equal(fromList.cacheWriteTokens, 60);
 
     const detail: RelayLogDetail = {
         ...log,
         cache_read_tokens: 240,
+        cache_write_tokens: 0,
         request_content: '{}',
         response_content: '{}',
     };
     const fromDetail = resolveLogDisplayFields(log, detail);
     assert.equal(fromDetail.cacheReadTokens, 240);
+    assert.equal(fromDetail.cacheWriteTokens, 0);
+    assert.equal(resolveLogDisplayFields(buildLog()).cacheWriteTokens, 0);
 });
 
 test('resolveLogDisplayFields exposes semantic cache hit flag from detail or list payload', () => {

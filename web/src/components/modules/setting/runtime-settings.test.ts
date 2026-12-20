@@ -10,6 +10,7 @@ test('retry fields expose separated error cooldowns, channel rate-limit controls
             'relay_retry_count',
             'relay_route_retries',
             'relay_max_total_attempts',
+            'relay_first_visible_recovery_timeout_seconds',
             'ratelimit_cooldown',
             'auth_error_cooldown',
             'server_error_cooldown',
@@ -20,6 +21,15 @@ test('retry fields expose separated error cooldowns, channel rate-limit controls
             'rate_limit_hold_max_wait',
         ]
     );
+});
+
+test('first-visible recovery timeout is a nonnegative whole-second global setting', () => {
+    const recoveryTimeout = RETRY_FIELDS.find((field) => field.key === 'relay_first_visible_recovery_timeout_seconds');
+
+    assert.ok(recoveryTimeout);
+    assert.equal(recoveryTimeout.min, '0');
+    assert.equal(recoveryTimeout.max, '86400');
+    assert.ok(recoveryTimeout.hintKey);
 });
 
 test('429 hold timings require at least one second', () => {

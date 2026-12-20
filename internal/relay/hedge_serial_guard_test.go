@@ -122,26 +122,26 @@ func TestCanHedgeKeepsProtectedScenariosSerial(t *testing.T) {
 				attempt.adapterType = outbound.OutboundTypeGemini
 			},
 		},
-			{
-				name: "Catie Tasks transport",
-				mutate: func(_ *dbmodel.Group, _ *relayRequest, attempt *relayAttempt) {
-					attempt.channel.ConnectionConfig = &dbmodel.ConnectionConfig{
-						Version:   dbmodel.ConnectionConfigVersionTasks,
-						Selection: "same_protocol",
-						Endpoints: []dbmodel.ChannelEndpoint{{
-							ID:          "chat",
-							Protocol:    "chat",
-							URL:         "https://example.com/v1",
-							URLMode:     "base",
-							Auth:        "bearer",
-							ForwardMode: "convert",
-							Transport:   dbmodel.EndpointTransportCatieTasks,
-							TaskAPIURL:  "https://example.com/v1/openai/tasks",
-						}},
-						Catalog: dbmodel.ModelCatalog{Format: "manual"},
-					}
-				},
+		{
+			name: "Catie Tasks transport",
+			mutate: func(_ *dbmodel.Group, _ *relayRequest, attempt *relayAttempt) {
+				attempt.channel.ConnectionConfig = &dbmodel.ConnectionConfig{
+					Version:   dbmodel.ConnectionConfigVersionTasks,
+					Selection: "same_protocol",
+					Endpoints: []dbmodel.ChannelEndpoint{{
+						ID:          "chat",
+						Protocol:    "chat",
+						URL:         "https://example.com/v1",
+						URLMode:     "base",
+						Auth:        "bearer",
+						ForwardMode: "convert",
+						Transport:   dbmodel.EndpointTransportCatieTasks,
+						TaskAPIURL:  "https://example.com/v1/openai/tasks",
+					}},
+					Catalog: dbmodel.ModelCatalog{Format: "manual"},
+				}
 			},
+		},
 	}
 
 	for _, test := range tests {
@@ -187,12 +187,24 @@ func TestHedgeBackupExcludesBackgroundReplayEndpoint(t *testing.T) {
 	if runIndependentRequestTestInSubprocess(t) {
 		return
 	}
-	for _, backgroundReplay := range []bool{true, false} {
-		name := "background replay"
-		if !backgroundReplay {
-			name = "ordinary direct"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, test := range []struct {
+		name             string
+		backgroundReplay bool
+		wantAnswer       string
+		wantBackupCalls  int32
+	}{
+		{
+			name:             "background replay backup is ineligible",
+			backgroundReplay: true,
+			wantAnswer:       "primary answer",
+		},
+		{
+			name:            "ordinary direct backup wins",
+			wantAnswer:      "backup answer",
+			wantBackupCalls: 1,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			var backupCalls atomic.Int32
 			fixtureID := prepareIndependentRequestFixture(t, func(request *http.Request) (*http.Response, error) {
 				answer := "primary answer"
@@ -217,7 +229,7 @@ func TestHedgeBackupExcludesBackgroundReplayEndpoint(t *testing.T) {
 			})
 			backupID := fixtureID + 10000
 			version := dbmodel.ConnectionConfigVersionDirect
-			if backgroundReplay {
+			if test.backgroundReplay {
 				version = dbmodel.ConnectionConfigVersionMedia
 			}
 			backup := dbmodel.Channel{
@@ -227,7 +239,7 @@ func TestHedgeBackupExcludesBackgroundReplayEndpoint(t *testing.T) {
 					Version: version, Selection: "configured", Catalog: dbmodel.ModelCatalog{Format: "manual"},
 					Endpoints: []dbmodel.ChannelEndpoint{{
 						ID: "backup-chat", Protocol: "chat", URL: "http://192.0.2.1/v1", URLMode: "base",
-						Auth: "bearer", ForwardMode: "convert", BackgroundReplay: backgroundReplay,
+						Auth: "bearer", ForwardMode: "convert", BackgroundReplay: test.backgroundReplay,
 					}},
 				},
 				Keys: []dbmodel.ChannelKey{{ID: backupID, ChannelID: backupID, Enabled: true, ChannelKey: "fixture-only-key"}},
@@ -241,7 +253,7 @@ func TestHedgeBackupExcludesBackgroundReplayEndpoint(t *testing.T) {
 			group.GetCache().Set(fixtureID, dbmodel.Group{
 				ID: fixtureID, Name: "creative-fixture", EndpointType: dbmodel.EndpointTypeChat,
 				Mode: dbmodel.GroupModeAuto, OutboundFormat: "chat_only",
-				RelayRetryCount: -1, RelayRouteRetries: -1, HedgeEnabled: true, HedgeDelayMs: 1,
+				RelayRetryCount: -1, RelayRouteRetries: -1, HedgeEnabled: true, HedgeDelayMs: 1, SessionKeepTime: 60,
 				Items: []dbmodel.GroupItem{
 					{ChannelID: fixtureID, ModelName: "creative-fixture", Priority: 1, Weight: 1},
 					{ChannelID: backupID, ModelName: "creative-fixture", Priority: 2, Weight: 1},
@@ -251,13 +263,23 @@ func TestHedgeBackupExcludesBackgroundReplayEndpoint(t *testing.T) {
 			if err := setting.SetString(dbmodel.SettingKeyRelayMaxTotalAttempts, "2"); err != nil {
 				t.Fatal(err)
 			}
-			recorder := serveIndependentFixtureRequest(`{"model":"creative-fixture","stream":true,"messages":[{"role":"user","content":"fixture prompt"}]}`)
-			wantAnswer, wantBackupCalls := "primary answer", int32(0)
-			if !backgroundReplay {
-				wantAnswer, wantBackupCalls = "backup answer", 1
+			const promptCacheKey = "hedge-backup-affinity-fixture"
+			balancer.RemoveStickyFor(890000, "creative-fixture", promptCacheKey)
+			t.Cleanup(func() {
+				balancer.RemoveStickyFor(890000, "creative-fixture", promptCacheKey)
+			})
+			requestBody := `{"model":"creative-fixture","prompt_cache_key":"` + promptCacheKey + `","stream":true,"messages":[{"role":"user","content":"fixture prompt"}]}`
+			recorder := serveIndependentFixtureRequest(requestBody)
+			wantChannelID := fixtureID
+			if test.wantAnswer == "backup answer" {
+				wantChannelID = backupID
 			}
-			if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), wantAnswer) || backupCalls.Load() != wantBackupCalls {
+			if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), test.wantAnswer) || backupCalls.Load() != test.wantBackupCalls {
 				t.Fatalf("hedge response status=%d backup_calls=%d body=%s", recorder.Code, backupCalls.Load(), recorder.Body.String())
+			}
+			sticky := balancer.GetStickyFor(890000, "creative-fixture", promptCacheKey, time.Minute)
+			if sticky == nil || sticky.ChannelID != wantChannelID || sticky.ChannelKeyID != wantChannelID {
+				t.Fatalf("hedge winner affinity = %+v, want channel/key %d", sticky, wantChannelID)
 			}
 		})
 	}

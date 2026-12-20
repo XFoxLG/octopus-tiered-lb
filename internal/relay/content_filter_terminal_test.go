@@ -108,6 +108,48 @@ func TestChatContentFilterTerminalPreservesFrameAndReturnsTypedFailure(t *testin
 	}
 }
 
+func TestRawContentFilterTerminalPreservesWireAndReturnsTypedFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		attempt, recorder := newStreamTestAttempt(t, context.Background())
+		attempt.adapterType = outbound.OutboundTypePassthrough
+		attempt.outAdapter = outbound.Get(attempt.adapterType)
+		attempt.inAdapter = inbound.Get(inbound.InboundTypeOpenAIChat)
+		attempt.internalRequest.RawAPIFormat = tmodel.APIFormatOpenAIChatCompletion
+		attempt.internalRequest.RawRequest = []byte(`{"model":"stub-model","messages":[],"stream":true}`)
+		if _, err := attempt.outAdapter.TransformRequest(
+			context.Background(),
+			attempt.internalRequest,
+			"https://upstream.example/v1",
+			"",
+		); err != nil {
+			t.Fatalf("initialize passthrough response delegate: %v", err)
+		}
+
+		wire := ": upstream ping\r\n\r\n" +
+			"id: filter-1\r\nevent: delta\r\ndata: {\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial answer\"},\"finish_reason\":\"content_filter\"}]}\r\n\r\n" +
+			"data: [DONE]\r\n\r\n"
+		err := attempt.handleStreamResponse(context.Background(), &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(wire)),
+		})
+
+		termination, ok := terminalCauseFromError(err)
+		if !ok || termination.Cause != tmodel.TerminationCauseContentFilter {
+			t.Fatalf("passthrough filter terminal = (%#v, %t), err=%v", termination, ok, err)
+		}
+		if got := recorder.Body.String(); got != wire {
+			t.Fatalf("passthrough SSE changed:\n got: %q\nwant: %q", got, wire)
+		}
+		if !attempt.streamOutputWasCommitted() {
+			t.Fatal("passthrough protocol terminal was not marked as committed")
+		}
+		if !customErrorIsDeterministicFailure(termination) {
+			t.Fatal("content_filter must remain a deterministic provider terminal")
+		}
+	})
+}
+
 func TestResponsesContentFilterTerminalKeepsBodyAndIncompleteReason(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		attempt, recorder := newStreamTestAttempt(t, context.Background())

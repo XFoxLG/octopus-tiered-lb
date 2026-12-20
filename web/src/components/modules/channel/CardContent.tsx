@@ -126,6 +126,7 @@ export function CardContent({ channel, stats }: { channel: Channel; stats: Stats
         proxy_mode: deriveChannelProxyMode(channel),
         proxy_config_id: channel.proxy_config_id ?? null,
         auto_sync: channel.auto_sync,
+        anthropic_auto_caching_enabled: channel.anthropic_auto_caching_enabled ?? false,
         auto_sync_key_models: channel.auto_sync_key_models ?? false,
         auto_group: channel.auto_group,
         skip_model_test: channel.skip_model_test,
@@ -139,6 +140,7 @@ export function CardContent({ channel, stats }: { channel: Channel; stats: Stats
         retryable_keywords: channel.retryable_keywords ?? '',
         non_retryable_status_codes: channel.non_retryable_status_codes ?? '',
         error_message_template: channel.error_message_template ?? '',
+        error_presentation_mode: channel.error_presentation_mode ?? 'gateway',
     });
     const t = useTranslations('channel.detail');
     const tProxy = useTranslations('proxyPool');
@@ -190,6 +192,9 @@ export function CardContent({ channel, stats }: { channel: Channel; stats: Stats
             req.proxy_config_id = nextProxyConfigId;
         }
         if (formData.auto_sync !== channel.auto_sync) req.auto_sync = formData.auto_sync;
+        if (formData.anthropic_auto_caching_enabled !== (channel.anthropic_auto_caching_enabled ?? false)) {
+            req.anthropic_auto_caching_enabled = formData.anthropic_auto_caching_enabled;
+        }
         if (formData.auto_sync_key_models !== (channel.auto_sync_key_models ?? false)) {
             req.auto_sync_key_models = formData.auto_sync_key_models;
         }
@@ -292,6 +297,9 @@ export function CardContent({ channel, stats }: { channel: Channel; stats: Stats
         const nextErrorMessageTemplate = formData.error_message_template.trim();
         if (nextErrorMessageTemplate !== (channel.error_message_template ?? '')) {
             req.error_message_template = nextErrorMessageTemplate;
+        }
+        if (formData.error_presentation_mode !== (channel.error_presentation_mode ?? 'gateway')) {
+            req.error_presentation_mode = formData.error_presentation_mode;
         }
 
         const originalKeys = channel.keys;

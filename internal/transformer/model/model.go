@@ -265,6 +265,9 @@ type InternalLLMRequest struct {
 	// e.g. the request from the chat/completions endpoint is in the openai/chat_completion format.
 	RawAPIFormat APIFormat `json:"-"`
 
+	// AnthropicCacheControl retains explicit top-level client cache control.
+	AnthropicCacheControl *CacheControl `json:"-"`
+
 	// TransformerMetadata stores transformer-specific metadata for preserving format during transformations.
 	// This is a help field and will not be sent to the llm service.
 	TransformerMetadata map[string]string `json:"-"`

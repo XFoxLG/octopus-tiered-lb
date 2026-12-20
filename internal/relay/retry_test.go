@@ -111,11 +111,28 @@ func TestClassifyRelayError_FirstVisibleTimeoutExhaustsRequest(t *testing.T) {
 	if !got.IsError {
 		t.Fatal("first-visible timeout must remain an error")
 	}
-	if got.SkipFailureAccounting {
-		t.Fatal("upstream first-visible timeout should remain visible to channel failure accounting")
+	if !got.SkipFailureAccounting {
+		t.Fatal("recovery deadline must skip channel failure accounting")
 	}
 	if shouldTryAdapterFallback(attemptResult{Err: errFirstVisibleOutputTimeout, Decision: got}, 0, 2) {
 		t.Fatal("request-wide first-visible timeout must not try another protocol adapter")
+	}
+}
+
+func TestClassifyRelayError_CandidateTimeoutRotatesWithoutProtocolFallback(t *testing.T) {
+	for _, written := range []bool{false, true} {
+		err := fmt.Errorf("%w: %w", errFirstVisibleCandidateTimeout, errFirstVisibleOutputTimeout)
+		decision := ClassifyRelayError(http.StatusOK, err, written)
+		wantScope := ScopeNextChannel
+		if written {
+			wantScope = ScopeAbortAll
+		}
+		if decision.Scope != wantScope || !decision.SkipFailureAccounting || shouldRecordChannelFailure(decision) {
+			t.Fatalf("candidate timeout decision = %+v", decision)
+		}
+		if shouldTryAdapterFallback(attemptResult{Err: err, Written: written, Decision: decision}, 0, 2) {
+			t.Fatal("candidate timeout tried another protocol in the same channel")
+		}
 	}
 }
 
@@ -535,6 +552,122 @@ func TestWriteClientTerminalErrorPassesUpstreamJSONBody(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), "context_length_exceeded") {
 		t.Fatalf("body missing context_length_exceeded: %s", w.Body.String())
+	}
+}
+
+func TestWriteClientTerminalErrorPassthroughPreservesUpstreamResponse(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+
+	body := `{"upstream":"keep exact"}`
+	err := &upstreamHTTPError{
+		statusCode:  418,
+		body:        body,
+		contentType: "text/custom; charset=utf-8",
+	}
+	channel := &dbmodel.Channel{ErrorPresentationMode: dbmodel.ChannelErrorPresentationPassthrough}
+
+	writeClientTerminalError(c, channel, outbound.OutboundTypeOpenAIChat, err.statusCode, err)
+
+	if recorder.Code != http.StatusTeapot {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusTeapot)
+	}
+	if got := recorder.Header().Get("Content-Type"); got != err.contentType {
+		t.Fatalf("content-type = %q, want %q", got, err.contentType)
+	}
+	if got := recorder.Body.String(); got != body {
+		t.Fatalf("body = %q, want %q", got, body)
+	}
+}
+
+func TestWriteClientTerminalErrorPassthroughPreservesOrdinaryUnauthorizedResponse(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+
+	body := `{"error":{"message":"invalid api key","code":"invalid_api_key"}}`
+	err := &upstreamHTTPError{
+		statusCode:  http.StatusUnauthorized,
+		body:        body,
+		contentType: "application/json",
+	}
+	writeClientTerminalError(c, &dbmodel.Channel{
+		ErrorPresentationMode: dbmodel.ChannelErrorPresentationPassthrough,
+	}, outbound.OutboundTypeOpenAIChat, err.statusCode, err)
+
+	if recorder.Code != http.StatusUnauthorized || recorder.Body.String() != body {
+		t.Fatalf("ordinary unauthorized passthrough = %d %q, want %d %q", recorder.Code, recorder.Body.String(), http.StatusUnauthorized, body)
+	}
+}
+
+func TestWriteClientTerminalErrorGatewayModeKeepsGatewayPresentation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+
+	err := &upstreamHTTPError{
+		statusCode:  503,
+		body:        `{"error":{"message":"upstream unavailable"}}`,
+		contentType: "application/json",
+	}
+	writeClientTerminalError(c, &dbmodel.Channel{}, outbound.OutboundTypeOpenAIChat, err.statusCode, err)
+
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusServiceUnavailable)
+	}
+	if got := recorder.Body.String(); got != err.body {
+		t.Fatalf("gateway body = %q, want existing gateway body %q", got, err.body)
+	}
+}
+
+func TestWriteClientTerminalErrorPassthroughKeepsDeterministicRequestErrorGatewayPresentation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+
+	err := &upstreamHTTPError{
+		statusCode:  400,
+		body:        `{"error":{"code":"context_length_exceeded","message":"too long"}}`,
+		contentType: "application/json",
+	}
+	writeClientTerminalError(c, &dbmodel.Channel{
+		ErrorPresentationMode: dbmodel.ChannelErrorPresentationPassthrough,
+	}, outbound.OutboundTypeOpenAIChat, err.statusCode, err)
+
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusBadRequest)
+	}
+	if got := recorder.Body.String(); got != err.body {
+		t.Fatalf("deterministic body = %q, want gateway-compatible body %q", got, err.body)
+	}
+}
+
+func TestWriteClientTerminalErrorPassthroughDoesNotRewriteCommittedSSE(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	_, _ = c.Writer.Write([]byte("data: already committed\n\n"))
+
+	err := &upstreamHTTPError{
+		statusCode:  503,
+		body:        `{"error":{"message":"upstream unavailable"}}`,
+		contentType: "application/json",
+	}
+	writeClientTerminalError(c, &dbmodel.Channel{
+		ErrorPresentationMode: dbmodel.ChannelErrorPresentationPassthrough,
+	}, outbound.OutboundTypeOpenAIChat, err.statusCode, err)
+
+	if !strings.Contains(recorder.Body.String(), "data: already committed") {
+		t.Fatalf("committed response was lost: %q", recorder.Body.String())
+	}
+	if strings.Contains(recorder.Body.String(), `"upstream unavailable"`) {
+		t.Fatalf("committed response was rewritten as raw passthrough: %q", recorder.Body.String())
 	}
 }
 

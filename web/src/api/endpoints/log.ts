@@ -70,6 +70,7 @@ export interface RelayLog extends NonChatMetrics {
     image_count?: number;        // 客户端请求内的图片数量（0/缺失=无图；v2.8.14 含图标注）
     semantic_cache_hit?: boolean;// 语义缓存命中
     cache_read_tokens?: number;  // 提供方提示缓存命中 Token
+    cache_write_tokens?: number;
     reasoning_effort?: string;   // 出站最终思考强度
     reasoning_tokens?: number;   // 上游返回的思考 Token（确定性）
     reasoning_chars?: number;    // 思考文本字符数（无官方 token 时的估算回退）

@@ -287,7 +287,6 @@ func classifyErrorForClient(statusCode int, upstreamText string) ErrorClass {
 		"content filter",
 		"content_policy",
 		"input exceeds",
-		"invalid_request_error",
 		"requests ending with a model turn",
 	} {
 		if strings.Contains(lowered, marker) {
@@ -296,11 +295,6 @@ func classifyErrorForClient(statusCode int, upstreamText string) ErrorClass {
 	}
 	if strings.Contains(lowered, "user location is not supported for the api use") {
 		return ErrorClassUpstream
-	}
-	switch statusCode {
-	case http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusRequestEntityTooLarge,
-		http.StatusUnauthorized, http.StatusForbidden, http.StatusPaymentRequired:
-		return ErrorClassRequest
 	}
 	return ErrorClassUpstream
 }

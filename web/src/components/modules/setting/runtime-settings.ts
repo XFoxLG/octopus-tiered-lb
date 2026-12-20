@@ -30,6 +30,14 @@ export const RETRY_FIELDS: RuntimeSettingField[] = [
         min: '0',
     },
     {
+        key: 'relay_first_visible_recovery_timeout_seconds',
+        labelKey: 'retry.firstVisibleRecoveryTimeout.label',
+        placeholderKey: 'retry.firstVisibleRecoveryTimeout.placeholder',
+        hintKey: 'retry.firstVisibleRecoveryTimeout.hint',
+        min: '0',
+        max: '86400',
+    },
+    {
         key: 'ratelimit_cooldown',
         labelKey: 'retry.ratelimitCooldown.label',
         placeholderKey: 'retry.ratelimitCooldown.placeholder',

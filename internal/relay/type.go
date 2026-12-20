@@ -48,13 +48,14 @@ const (
 )
 
 var (
-	errEmptyOutput               = errors.New("upstream returned empty output (no visible content)")
-	errRobinInsufficientOutput   = errors.New("upstream returned an empty internal Robin tool envelope")
-	errTruncatedOutput           = errors.New("upstream returned truncated output (finish_reason=length)")
-	errMissingStreamTerminal     = errors.New("upstream stream ended without a terminal event")
-	errProviderTerminalFailure   = errors.New("upstream provider reported a terminal failure")
-	errFirstVisibleOutputTimeout = errors.New("upstream stream did not produce visible output before timeout")
-	errStreamIdleTimeout         = errors.New("upstream stream became idle after visible output")
+	errEmptyOutput                  = errors.New("upstream returned empty output (no visible content)")
+	errRobinInsufficientOutput      = errors.New("upstream returned an empty internal Robin tool envelope")
+	errTruncatedOutput              = errors.New("upstream returned truncated output (finish_reason=length)")
+	errMissingStreamTerminal        = errors.New("upstream stream ended without a terminal event")
+	errProviderTerminalFailure      = errors.New("upstream provider reported a terminal failure")
+	errFirstVisibleOutputTimeout    = errors.New("upstream stream did not produce visible output before timeout")
+	errFirstVisibleCandidateTimeout = errors.New("candidate first-visible output timeout")
+	errStreamIdleTimeout            = errors.New("upstream stream became idle after visible output")
 )
 
 func init() {
@@ -430,34 +431,36 @@ type relayRequest struct {
 type relayAttempt struct {
 	*relayRequest // 嵌入请求级上下文
 
-	outAdapter                   model.Outbound
-	adapterType                  outbound.OutboundType
-	channel                      *dbmodel.Channel
-	usedKey                      dbmodel.ChannelKey
-	firstTokenTimeOutSec         int
-	attemptTimeOutSec            int
-	tryIndex                     int
-	tryTotal                     int
-	logAttemptNumber             int
-	protocolFallbackRemaining    bool
-	hedgeVisibleChunk            bool
-	hedgeWinnerIsBackup          bool
-	streamChunkReasoningBytes    int
-	streamChunkStructural        bool
-	streamChunkControl           bool
-	streamImageCallResult        bool
-	outboundBudget               outboundBudgetSnapshot
-	outboundURL                  *url.URL
-	reasoningFallbackURL         *url.URL
-	reasoningFallbackFromAttempt int
-	taskState                    *catietasks.State
-	backgroundReplayEnabled      bool
-	backgroundReplayGetBody      func() (io.ReadCloser, error)
-	backgroundQueueText          string
-	backgroundQueuePrefix        bool
-	streamChunkReplayEligible    bool
-	networkObserver              *dbmodel.RelayNetworkObserver
-	diagnosticHedgeLane          string
+	outAdapter                    model.Outbound
+	adapterType                   outbound.OutboundType
+	channel                       *dbmodel.Channel
+	usedKey                       dbmodel.ChannelKey
+	firstTokenTimeOutSec          int
+	firstVisibleCandidateDeadline time.Time
+	firstVisibleParent            context.Context
+	attemptTimeOutSec             int
+	tryIndex                      int
+	tryTotal                      int
+	logAttemptNumber              int
+	protocolFallbackRemaining     bool
+	hedgeVisibleChunk             bool
+	hedgeWinnerIsBackup           bool
+	streamChunkReasoningBytes     int
+	streamChunkStructural         bool
+	streamChunkControl            bool
+	streamImageCallResult         bool
+	outboundBudget                outboundBudgetSnapshot
+	outboundURL                   *url.URL
+	reasoningFallbackURL          *url.URL
+	reasoningFallbackFromAttempt  int
+	taskState                     *catietasks.State
+	backgroundReplayEnabled       bool
+	backgroundReplayGetBody       func() (io.ReadCloser, error)
+	backgroundQueueText           string
+	backgroundQueuePrefix         bool
+	streamChunkReplayEligible     bool
+	networkObserver               *dbmodel.RelayNetworkObserver
+	diagnosticHedgeLane           string
 
 	// streamFinishReason is retained for legacy log messages. Canonical policy
 	// decisions use streamTermination instead.
@@ -689,22 +692,27 @@ func ClassifyRelayError(statusCode int, err error, written bool) (decision Retry
 		return RetryDecision{Scope: ScopeNone, Reason: "Catie task cannot be resubmitted", Code: statusCode, IsError: true, SkipFailureAccounting: true}
 	}
 
+	if errors.Is(err, errFirstVisibleCandidateTimeout) {
+		scope := ScopeNextChannel
+		if written {
+			scope = ScopeAbortAll
+		}
+		return RetryDecision{
+			Scope: scope, Reason: "candidate first-visible output timeout", Code: statusCode,
+			IsError: true, SkipFailureAccounting: true,
+		}
+	}
+	if errors.Is(err, errFirstVisibleOutputTimeout) {
+		return RetryDecision{
+			Scope: ScopeAbortAll, Reason: "request-wide first-visible recovery deadline expired", Code: statusCode,
+			IsError: true, SkipFailureAccounting: true,
+		}
+	}
 	// 流式响应已部分写出且本次尝试发生错误：停止所有重试，避免再次写回客户端。
 	if written {
 		return RetryDecision{
 			Scope:   ScopeAbortAll,
 			Reason:  "stream response already written before failure",
-			Code:    statusCode,
-			IsError: true,
-		}
-	}
-	// The first-visible timer is request-wide and shared by serial retries,
-	// hedges, and protocol fallback. Once it expires, no later candidate can
-	// produce a valid first response within the request's remaining budget.
-	if errors.Is(err, errFirstVisibleOutputTimeout) {
-		return RetryDecision{
-			Scope:   ScopeAbortAll,
-			Reason:  "request-wide first-visible output deadline expired",
 			Code:    statusCode,
 			IsError: true,
 		}

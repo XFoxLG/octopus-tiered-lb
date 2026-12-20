@@ -407,7 +407,7 @@ test('draft tests freeze the started member snapshot and failed removal keeps un
 
 
 const editorUtils = evaluateSource(readSource('../src/components/modules/group/utils.ts'), { './capabilities.ts': {} });
-function groupSettingsFixture(initial) {
+function groupSettingsFixture(initial, onSubmit = () => {}) {
     const source = parseSource('../src/components/modules/group/Editor.tsx');
     const declaration = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'GroupEditor');
     const states = []; let index = 0, draft;
@@ -422,11 +422,44 @@ function groupSettingsFixture(initial) {
     for (const name of ['Field','FieldLabel','FieldGroup','Input','Switch','Hint','Button','Accordion','AccordionItem','AccordionTrigger','AccordionContent','TooltipProvider','Tooltip','TooltipTrigger','TooltipContent','HelpCircle','SlidersHorizontal','Waves','Sparkles','FlaskConical','Plus','Trash2','ModelPickerSection','SortSection']) globals[name]=name;
     const loaded=evaluateSource('export '+declaration.getText(source),globals);
     return {
-        render() { index=0;return loaded.GroupEditor({initial,submitText:'save',submittingText:'saving',isSubmitting:false,onSubmit:()=>{},onDraftChange:value=>{draft=value;}}); },
+        render() { index=0;return loaded.GroupEditor({initial,submitText:'save',submittingText:'saving',isSubmitting:false,onSubmit,onDraftChange:value=>{draft=value;}}); },
         draft:()=>draft,
     };
 }
 function byId(tree,id) { return treeNodes(tree,node=>node.props?.id===id)[0]?.node; }
+
+test('group recovery timeout rejects values above the endpoint limit and preserves the invalid draft', () => {
+    let submitted = 0;
+    const fixture = groupSettingsFixture({ name: 'example', endpoint_type: 'chat', members: [{ id: '1:alpha' }] }, () => { submitted++; });
+    let tree = fixture.render();
+    const submitButton = () => treeNodes(tree, node => node.type === 'Button' && node.props.type === 'submit')[0].node;
+    assert.equal(fixture.draft().first_visible_recovery_timeout_seconds, null);
+    assert.equal(submitButton().props.disabled, false, 'inheritance is valid');
+
+    let input = byId(tree, 'group-first-visible-recovery-timeout');
+    assert.equal(input.props.min, 0);
+    assert.equal(input.props.max, 86400);
+    assert.equal(input.props.step, 1);
+    for (const value of ['0', '86400']) {
+        input.props.onChange({ target: { value } });
+        tree = fixture.render();
+        input = byId(tree, 'group-first-visible-recovery-timeout');
+        assert.equal(submitButton().props.disabled, false, value);
+    }
+
+    for (const value of ['-1', '86400.1', '86401']) {
+        input.props.onChange({ target: { value } });
+        tree = fixture.render();
+        input = byId(tree, 'group-first-visible-recovery-timeout');
+        assert.equal(input.props.value, Number(value), `${value} remains visible`);
+        assert.equal(fixture.draft().first_visible_recovery_timeout_seconds, Number(value));
+        assert.equal(submitButton().props.disabled, true, `${value} is rejected`);
+        tree.props.onSubmit({ preventDefault() {} });
+        tree = fixture.render();
+        assert.equal(submitted, 0, `${value} cannot be submitted`);
+        assert.equal(byId(tree, 'group-first-visible-recovery-timeout').props.value, Number(value));
+    }
+});
 
 test('category changes hide chat fields without clearing the complete draft',()=>{
     const fixture=groupSettingsFixture({name:'example',endpoint_type:'chat',members:[],default_reasoning_effort:'high',reasoning_force_override:true,stream_keepalive_enabled:true,assistant_prefill_compat:true,forward_mode:'raw',outbound_format:'messages_only',param_override:'{"temperature":0}',custom_header:[{header_key:'X-Test',header_value:'saved'}],hedge_delay_ms:0});

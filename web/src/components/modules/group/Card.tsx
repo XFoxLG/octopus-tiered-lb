@@ -164,6 +164,9 @@ export function GroupCard({ group }: { group: Group }) {
             attempt_time_out: draft?.attempt_time_out ?? group.attempt_time_out,
             stream_idle_timeout: draft?.stream_idle_timeout ?? group.stream_idle_timeout ?? 0,
             request_timeout_seconds: draft?.request_timeout_seconds ?? group.request_timeout_seconds ?? 0,
+            first_visible_recovery_timeout_seconds: draft?.first_visible_recovery_timeout_seconds !== undefined
+                ? draft.first_visible_recovery_timeout_seconds
+                : group.first_visible_recovery_timeout_seconds ?? null,
             relay_retry_count: draft?.relay_retry_count ?? group.relay_retry_count ?? -1,
             relay_route_retries: draft?.relay_route_retries ?? group.relay_route_retries ?? -1,
             stream_keepalive_enabled: draft?.stream_keepalive_enabled ?? group.stream_keepalive_enabled ?? false,
@@ -331,6 +334,10 @@ export function GroupCard({ group }: { group: Group }) {
         const nextRelayRetryCount = values.relay_retry_count ?? -1;
         const nextRelayRouteRetries = values.relay_route_retries ?? -1;
         if (values.request_timeout_seconds !== undefined && values.request_timeout_seconds !== (group.request_timeout_seconds ?? 0)) payload.request_timeout_seconds = values.request_timeout_seconds;
+        if (values.first_visible_recovery_timeout_seconds !== undefined
+            && values.first_visible_recovery_timeout_seconds !== (group.first_visible_recovery_timeout_seconds ?? null)) {
+            payload.first_visible_recovery_timeout_seconds = values.first_visible_recovery_timeout_seconds;
+        }
         if (values.stream_keepalive_enabled !== undefined && values.stream_keepalive_enabled !== (group.stream_keepalive_enabled ?? false)) payload.stream_keepalive_enabled = values.stream_keepalive_enabled;
         if (values.assistant_prefill_compat !== undefined && values.assistant_prefill_compat !== (group.assistant_prefill_compat ?? false)) payload.assistant_prefill_compat = values.assistant_prefill_compat;
         if (values.forward_mode !== undefined && values.forward_mode !== (group.forward_mode ?? 'inherit')) payload.forward_mode = values.forward_mode;
@@ -381,7 +388,7 @@ export function GroupCard({ group }: { group: Group }) {
             },
             onError,
         });
-    }, [group.condition, group.outbound_format, group.endpoint_provider, group.endpoint_type, group.first_token_time_out, group.attempt_time_out, group.request_timeout_seconds, group.relay_retry_count, group.relay_route_retries, group.stream_keepalive_enabled, group.assistant_prefill_compat, group.forward_mode, group.stream_idle_timeout, group.hedge_enabled, group.hedge_delay_ms, group.session_keep_time, group.reasoning_buffer_strategy, group.default_reasoning_effort, group.reasoning_force_override, group.param_override, group.custom_header, group.id, group.items, group.match_regex, group.mode, group.name, onSuccess, onError, updateGroup]);
+    }, [group.condition, group.outbound_format, group.endpoint_provider, group.endpoint_type, group.first_token_time_out, group.attempt_time_out, group.request_timeout_seconds, group.first_visible_recovery_timeout_seconds, group.relay_retry_count, group.relay_route_retries, group.stream_keepalive_enabled, group.assistant_prefill_compat, group.forward_mode, group.stream_idle_timeout, group.hedge_enabled, group.hedge_delay_ms, group.session_keep_time, group.reasoning_buffer_strategy, group.default_reasoning_effort, group.reasoning_force_override, group.param_override, group.custom_header, group.id, group.items, group.match_regex, group.mode, group.name, onSuccess, onError, updateGroup]);
 
     const resolvedMode = MODE_LABELS[group.mode] ? group.mode : GroupMode.Auto;
 
@@ -437,6 +444,7 @@ export function GroupCard({ group }: { group: Group }) {
                 attempt_time_out: group.attempt_time_out ?? 0,
                 stream_idle_timeout: group.stream_idle_timeout ?? 0,
                 request_timeout_seconds: group.request_timeout_seconds ?? 0,
+                first_visible_recovery_timeout_seconds: group.first_visible_recovery_timeout_seconds ?? null,
                 relay_retry_count: group.relay_retry_count ?? -1,
                 relay_route_retries: group.relay_route_retries ?? -1,
                 stream_keepalive_enabled: group.stream_keepalive_enabled ?? false,
@@ -459,7 +467,7 @@ export function GroupCard({ group }: { group: Group }) {
             handledTestCompletionRef.current = null;
             toast.success(t('toast.removedFailedModels'));
         });
-    }, [group.category, group.condition, group.custom_header, group.default_reasoning_effort, group.outbound_format, group.endpoint_provider, group.endpoint_type, group.first_token_time_out, group.attempt_time_out, group.request_timeout_seconds, group.relay_retry_count, group.relay_route_retries, group.stream_keepalive_enabled, group.assistant_prefill_compat, group.forward_mode, group.stream_idle_timeout, group.hedge_enabled, group.hedge_delay_ms, group.id, group.match_regex, group.mode, group.name, group.param_override, group.reasoning_force_override, group.reasoning_buffer_strategy, group.session_keep_time, handleSubmitEdit, members, t, testProgress?.results]);
+    }, [group.category, group.condition, group.custom_header, group.default_reasoning_effort, group.outbound_format, group.endpoint_provider, group.endpoint_type, group.first_token_time_out, group.attempt_time_out, group.request_timeout_seconds, group.first_visible_recovery_timeout_seconds, group.relay_retry_count, group.relay_route_retries, group.stream_keepalive_enabled, group.assistant_prefill_compat, group.forward_mode, group.stream_idle_timeout, group.hedge_enabled, group.hedge_delay_ms, group.id, group.match_regex, group.mode, group.name, group.param_override, group.reasoning_force_override, group.reasoning_buffer_strategy, group.session_keep_time, handleSubmitEdit, members, t, testProgress?.results]);
 
     const failedTestResults = useMemo(
         () => (testProgress?.done ? (testProgress.results ?? []).filter((result) => !result.passed) : []),

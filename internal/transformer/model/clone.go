@@ -62,6 +62,7 @@ func CloneForAttempt(request *InternalLLMRequest) *InternalLLMRequest {
 	cloned.ToolChoice = cloneToolChoice(request.ToolChoice)
 	cloned.ResponseFormat = cloneResponseFormat(request.ResponseFormat)
 	cloned.ExtraBody = cloneRawMessage(request.ExtraBody)
+	cloned.AnthropicCacheControl = clonePointer(request.AnthropicCacheControl)
 	cloned.TransformerMetadata = cloneMap(request.TransformerMetadata)
 	cloned.TransformOptions = cloneTransformOptions(request.TransformOptions)
 	cloned.Include = cloneSlice(request.Include)

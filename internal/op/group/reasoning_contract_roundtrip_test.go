@@ -135,6 +135,67 @@ func TestGroupDefaultReasoningEffortPatchPresence(t *testing.T) {
 	assertStoredRoundtrip(t, ctx, created.ID, "", false)
 }
 
+func TestGroupFirstVisibleRecoveryTimeoutClearRoundTrip(t *testing.T) {
+	ctx := initGroupEndpointNameTestDB(t)
+	timeout := 45
+	created := &model.Group{
+		Name:                               "first-visible-recovery",
+		EndpointType:                       model.EndpointTypeChat,
+		Mode:                               model.GroupModeRandom,
+		FirstVisibleRecoveryTimeoutSeconds: &timeout,
+	}
+	if err := GroupCreate(created, ctx); err != nil {
+		t.Fatalf("create group: %v", err)
+	}
+	if created.FirstVisibleRecoveryTimeoutSeconds == nil || *created.FirstVisibleRecoveryTimeoutSeconds != timeout {
+		t.Fatalf("created recovery timeout = %v", created.FirstVisibleRecoveryTimeoutSeconds)
+	}
+
+	keepName := "first-visible-recovery-renamed"
+	updated, err := GroupUpdate(&model.GroupUpdateRequest{ID: created.ID, Name: &keepName}, ctx)
+	if err != nil {
+		t.Fatalf("update unrelated field: %v", err)
+	}
+	assertFirstVisibleRecoveryTimeout(t, updated, &timeout)
+
+	cleared, err := GroupUpdate(&model.GroupUpdateRequest{
+		ID:                                 created.ID,
+		FirstVisibleRecoveryTimeoutSeconds: []byte("null"),
+	}, ctx)
+	if err != nil {
+		t.Fatalf("clear recovery timeout: %v", err)
+	}
+	assertFirstVisibleRecoveryTimeout(t, cleared, nil)
+
+	var stored model.Group
+	if err := db.GetDB().WithContext(ctx).First(&stored, created.ID).Error; err != nil {
+		t.Fatalf("read persisted group: %v", err)
+	}
+	assertFirstVisibleRecoveryTimeout(t, &stored, nil)
+
+	if err := RefreshAllCache(ctx); err != nil {
+		t.Fatalf("reload group cache: %v", err)
+	}
+	reloaded, err := GroupGet(created.ID, ctx)
+	if err != nil {
+		t.Fatalf("read reloaded group: %v", err)
+	}
+	assertFirstVisibleRecoveryTimeout(t, reloaded, nil)
+}
+
+func assertFirstVisibleRecoveryTimeout(t *testing.T, group *model.Group, want *int) {
+	t.Helper()
+	if want == nil {
+		if group.FirstVisibleRecoveryTimeoutSeconds != nil {
+			t.Fatalf("recovery timeout = %v, want SQL NULL", *group.FirstVisibleRecoveryTimeoutSeconds)
+		}
+		return
+	}
+	if group.FirstVisibleRecoveryTimeoutSeconds == nil || *group.FirstVisibleRecoveryTimeoutSeconds != *want {
+		t.Fatalf("recovery timeout = %v, want %d", group.FirstVisibleRecoveryTimeoutSeconds, *want)
+	}
+}
+
 // ReasoningForceOverride=false 的写库验证：GORM 结构体 Updates 在
 // Select 显式列出字段时写 false 不会因零值跳过；该断言防止未来
 // 有人改成隐式 struct update 导致 false 被 default:true 或零值跳过。

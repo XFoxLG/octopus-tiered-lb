@@ -46,6 +46,7 @@ export function CreateDialogContent() {
         model: '',
         custom_model: '',
         auto_sync: false,
+        anthropic_auto_caching_enabled: false,
         auto_sync_key_models: false,
         auto_group: AutoGroupType.None,
         skip_model_test: false,
@@ -62,6 +63,7 @@ export function CreateDialogContent() {
         retryable_keywords: '',
         non_retryable_status_codes: '',
         error_message_template: '',
+        error_presentation_mode: 'gateway',
     });
     const t = useTranslations('channel.create');
     const tForm = useTranslations('channel.form');
@@ -89,6 +91,7 @@ export function CreateDialogContent() {
             model: '',
             custom_model: '',
             auto_sync: false,
+            anthropic_auto_caching_enabled: false,
             auto_sync_key_models: false,
             auto_group: AutoGroupType.None,
             skip_model_test: false,
@@ -105,6 +108,7 @@ export function CreateDialogContent() {
             retryable_keywords: '',
             non_retryable_status_codes: '',
             error_message_template: '',
+            error_presentation_mode: 'gateway',
         });
     };
 
@@ -153,6 +157,7 @@ export function CreateDialogContent() {
                 proxy_config_id: formData.proxy_mode === 'pool' ? formData.proxy_config_id : null,
                 proxy: formData.proxy_mode !== 'direct',
                 auto_sync: formData.auto_sync,
+                anthropic_auto_caching_enabled: formData.anthropic_auto_caching_enabled,
                 auto_sync_key_models: formData.auto_sync_key_models,
                 auto_group: formData.auto_group,
                 key_selection_strategy: formData.key_selection_strategy,
@@ -179,6 +184,7 @@ export function CreateDialogContent() {
                 retryable_keywords: formData.retryable_keywords.trim(),
                 non_retryable_status_codes: formData.non_retryable_status_codes.trim(),
                 error_message_template: formData.error_message_template.trim(),
+                error_presentation_mode: formData.error_presentation_mode,
             },
             {
                 onSuccess: () => {

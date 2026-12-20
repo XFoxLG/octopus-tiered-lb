@@ -159,6 +159,7 @@ export interface Group {
     // the new per-group watchdog setting yet. Callers normalize it to zero.
     stream_idle_timeout?: number;
     request_timeout_seconds?: number;
+    first_visible_recovery_timeout_seconds?: number | null; // null = inherit global, 0 = disable recovery deadline
     relay_retry_count?: number;
     relay_route_retries?: number;
     stream_keepalive_enabled?: boolean;
@@ -237,6 +238,7 @@ export interface GroupDraftTestRequest {
     attempt_time_out?: number;
     stream_idle_timeout?: number;
     request_timeout_seconds?: number;
+    first_visible_recovery_timeout_seconds?: number | null;
     stream_keepalive_enabled?: boolean;
     assistant_prefill_compat?: boolean;
     hedge_enabled?: boolean;
@@ -541,6 +543,7 @@ export interface CreateGroupRequest {
     attempt_time_out: number;
     stream_idle_timeout: number;
     request_timeout_seconds?: number;
+    first_visible_recovery_timeout_seconds?: number | null;
     relay_retry_count?: number;
     relay_route_retries?: number;
     stream_keepalive_enabled?: boolean;
@@ -575,6 +578,7 @@ export interface GroupUpdateRequest {
     attempt_time_out?: number;
     stream_idle_timeout?: number;
     request_timeout_seconds?: number;
+    first_visible_recovery_timeout_seconds?: number | null;
     relay_retry_count?: number;
     relay_route_retries?: number;
     stream_keepalive_enabled?: boolean;
