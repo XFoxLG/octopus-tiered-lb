@@ -7,6 +7,8 @@ import subprocess
 import tempfile
 import unittest
 
+from test_catie_tasks_http import startup_commit_matches
+
 
 SCRIPT = Path(__file__).with_name('build.sh')
 BASH = shutil.which('bash')
