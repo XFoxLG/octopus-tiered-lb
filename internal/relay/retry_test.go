@@ -656,6 +656,7 @@ func TestWriteClientTerminalErrorPassthroughKeepsContentPolicyErrorGatewayPresen
 	}{
 		{code: "content_filter", message: "request was blocked", status: http.StatusBadRequest},
 		{code: "content_policy_violation", message: "request was blocked", status: http.StatusBadRequest},
+		{code: "moderation_blocked", message: "Image generation failed due to content moderation.", status: http.StatusBadRequest},
 		{code: "misalignment_policy_violation", message: "Request was stopped by misalignment monitoring.", status: http.StatusForbidden},
 	} {
 		t.Run(tc.code, func(t *testing.T) {

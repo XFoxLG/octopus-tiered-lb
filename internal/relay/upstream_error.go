@@ -171,7 +171,7 @@ func isProviderContentPolicyError(status int, fields providerErrorFields) bool {
 	}
 	for _, value := range []string{fields.code, fields.typ} {
 		switch strings.ToLower(strings.TrimSpace(value)) {
-		case "content_filter", "content_policy_violation":
+		case "content_filter", "content_policy_violation", "moderation_blocked":
 			return true
 		}
 	}
