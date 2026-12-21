@@ -647,6 +647,25 @@ func TestWriteClientTerminalErrorPassthroughKeepsDeterministicRequestErrorGatewa
 	}
 }
 
+func TestWriteClientTerminalErrorPassthroughKeepsContentPolicyErrorGatewayPresentation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, code := range []string{"content_filter", "content_policy_violation"} {
+		t.Run(code, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			body := `{"error":{"message":"request was blocked","code":"` + code + `"}}`
+			err := &upstreamHTTPError{statusCode: http.StatusBadRequest, body: body, contentType: "application/json"}
+			writeClientTerminalError(c, &dbmodel.Channel{
+				ErrorPresentationMode: dbmodel.ChannelErrorPresentationPassthrough,
+			}, outbound.OutboundTypeOpenAIChat, err.statusCode, err)
+			if recorder.Code != http.StatusBadRequest || recorder.Body.String() != body {
+				t.Fatalf("policy error presentation = %d %q, want gateway HTTP 400 body %q", recorder.Code, recorder.Body.String(), body)
+			}
+		})
+	}
+}
+
 func TestWriteClientTerminalErrorPassthroughDoesNotRewriteCommittedSSE(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()

@@ -165,6 +165,19 @@ func errorScalar(raw json.RawMessage) string {
 	return ""
 }
 
+func isProviderContentPolicyError(status int, fields providerErrorFields) bool {
+	if status != http.StatusBadRequest && status != http.StatusUnprocessableEntity {
+		return false
+	}
+	for _, value := range []string{fields.code, fields.typ} {
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "content_filter", "content_policy_violation":
+			return true
+		}
+	}
+	return false
+}
+
 func upstreamErrorEvidence(err error) *model.RelayUpstreamError {
 	var upstream *upstreamHTTPError
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || !errors.As(err, &upstream) {
@@ -172,34 +185,39 @@ func upstreamErrorEvidence(err error) *model.RelayUpstreamError {
 	}
 	fields, validFields := upstreamErrorFields(upstream)
 	evidence := &model.RelayUpstreamError{StatusCode: upstream.statusCode, Code: fields.code, Type: fields.typ, Source: "upstream_http_error"}
-	for _, code := range []string{fields.code, fields.typ} {
-		switch code {
-		case "insufficient_user_quota", "insufficient_quota":
-			evidence.Category = "insufficient_balance"
-		case "invalid_api_key", "authentication_error":
-			evidence.Category = "credential_invalid"
-		case "model_cooldown":
-			evidence.Category = "model_cooldown"
-		case "all_accounts_limited":
-			evidence.Category = "account_pool_exhausted"
-		case "overloaded_error", "capacity_exceeded":
-			evidence.Category = "capacity_unavailable"
-		case "unsupported_country_region_territory", "region_restricted":
-			evidence.Category = "region_restricted"
-		case "no_route":
-			evidence.Category = "protocol_no_route"
-		case "model_not_found":
-			evidence.Category = "model_unavailable"
-		case "invalid_request_error":
-			if upstream.statusCode == 400 {
-				evidence.Category = "invalid_request"
+	if validFields && isProviderContentPolicyError(upstream.statusCode, fields) {
+		evidence.Category = "content_policy"
+	} else {
+		for _, code := range []string{fields.code, fields.typ} {
+			switch code {
+			case "insufficient_user_quota", "insufficient_quota":
+				evidence.Category = "insufficient_balance"
+			case "invalid_api_key", "authentication_error":
+				evidence.Category = "credential_invalid"
+			case "model_cooldown":
+				evidence.Category = "model_cooldown"
+			case "all_accounts_limited":
+				evidence.Category = "account_pool_exhausted"
+			case "overloaded_error", "capacity_exceeded":
+				evidence.Category = "capacity_unavailable"
+			case "unsupported_country_region_territory", "region_restricted":
+				evidence.Category = "region_restricted"
+			case "no_route":
+				evidence.Category = "protocol_no_route"
+			case "model_not_found":
+				evidence.Category = "model_unavailable"
+			case "invalid_request_error":
+				if upstream.statusCode == 400 {
+					evidence.Category = "invalid_request"
+				}
+			}
+			if evidence.Category != "" {
+				break
 			}
 		}
-		if evidence.Category != "" {
-			break
-		}
 	}
-	if validFields && (upstream.statusCode == http.StatusBadRequest || upstream.statusCode == http.StatusUnprocessableEntity) &&
+	if evidence.Category != "content_policy" && validFields &&
+		(upstream.statusCode == http.StatusBadRequest || upstream.statusCode == http.StatusUnprocessableEntity) &&
 		isReasoningCompatibilityError(upstream.body) {
 		evidence.Category = "reasoning_incompatible"
 	}
@@ -222,7 +240,7 @@ func recordUpstreamRecovery(channelID, keyID int, modelName string, decision Ret
 	}
 	if e := decision.UpstreamError; e != nil {
 		switch e.Category {
-		case "insufficient_balance", "protocol_no_route", "region_restricted", "model_unavailable", "invalid_request", "reasoning_incompatible":
+		case "insufficient_balance", "protocol_no_route", "region_restricted", "model_unavailable", "invalid_request", "reasoning_incompatible", "content_policy":
 			return
 		}
 	}

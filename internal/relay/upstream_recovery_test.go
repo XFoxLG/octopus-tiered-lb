@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/lingyuins/octopus/internal/relay/balancer"
+
+	dbmodel "github.com/lingyuins/octopus/internal/model"
 )
 
 func TestStructuredUpstreamRecovery(t *testing.T) {
@@ -39,6 +41,41 @@ func TestStructuredUpstreamRecovery(t *testing.T) {
 				if _, ok := rateLimitHoldWaitDuration(rateLimitHoldConfig{Enabled: true, Interval: 10 * time.Second, MaxWait: time.Minute}, d, 0); ok {
 					t.Fatal("long cooldown entered short hold")
 				}
+			}
+		})
+	}
+}
+
+func TestProviderContentPolicyErrorIsDeterministic(t *testing.T) {
+	for _, tc := range []struct {
+		name, field, code string
+		status            int
+		message           string
+	}{
+		{"content filter code", "code", "content_filter", http.StatusBadRequest, "request was blocked"},
+		{"content policy violation code", "code", "content_policy_violation", http.StatusBadRequest, "request was blocked"},
+		{"content filter type", "type", "content_filter", http.StatusBadRequest, "request was blocked"},
+		{"unprocessable policy with reasoning text", "code", "content_policy_violation", http.StatusUnprocessableEntity, "Thinking level EXTRA_HIGH is not supported for this model"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"error":{"message":"` + tc.message + `","` + tc.field + `":"` + tc.code + `"}}`
+			err := readUpstreamHTTPError(&http.Response{StatusCode: tc.status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, 1024)
+			decision := ClassifyRelayError(tc.status, err, false)
+			if decision.Scope != ScopeNone || !decision.SkipFailureAccounting || decision.UpstreamError == nil || decision.UpstreamError.Category != "content_policy" {
+				t.Fatalf("policy failure classification = %+v", decision)
+			}
+			if shouldRecordChannelFailure(decision) {
+				t.Fatal("content-policy rejection counted as channel failure")
+			}
+			if got := applyErrorPolicy(decision, &dbmodel.Channel{RetryableStatusCodes: "400,422", RetryableKeywords: "thinking level"}, tc.status, err.Error()); got.Scope != ScopeNone || !got.SkipFailureAccounting {
+				t.Fatalf("channel retry policy reopened content-policy rejection: %+v", got)
+			}
+			if got := ClassifyRelayError(tc.status, err, true); got.Scope != ScopeAbortAll {
+				t.Fatalf("committed stream decision = %+v, want abort", got)
+			}
+			recordUpstreamRecovery(91031, 91031, "policy-model", decision)
+			if balancer.IsKeyOnCooldown(91031, 91031, "policy-model") {
+				t.Fatal("content-policy rejection placed key on cooldown")
 			}
 		})
 	}
