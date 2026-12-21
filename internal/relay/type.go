@@ -201,6 +201,9 @@ func messageHasVisibleContent(msg *model.Message) bool {
 	if msg.Content.Content != nil && strings.TrimSpace(*msg.Content.Content) != "" {
 		return true
 	}
+	if msg.Refusal != "" {
+		return true
+	}
 	if len(msg.Content.MultipleContent) > 0 {
 		return true
 	}
@@ -354,6 +357,7 @@ func streamChunkVisibleBytes(resp *model.InternalLLMResponse) int {
 		if choice.Delta.Content.Content != nil {
 			total += len([]byte(*choice.Delta.Content.Content))
 		}
+		total += len([]byte(choice.Delta.Refusal))
 		for _, part := range choice.Delta.Content.MultipleContent {
 			if (part.Type == "text" || part.Type == "output_text") && part.Text != nil {
 				total += len([]byte(*part.Text))

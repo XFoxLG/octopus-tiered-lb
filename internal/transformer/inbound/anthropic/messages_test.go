@@ -160,6 +160,101 @@ func TestMessagesInboundTransformResponsePreservesStopSequence(t *testing.T) {
 	}
 }
 
+func TestMessagesInboundTransformResponseMapsRefusal(t *testing.T) {
+	finishReason := "stop"
+	inbound := &MessagesInbound{}
+	responsePayload, err := inbound.TransformResponse(context.Background(), &model.InternalLLMResponse{
+		Object: "chat.completion",
+		Choices: []model.Choice{{
+			Index:        0,
+			Message:      &model.Message{Role: "assistant", Refusal: "I cannot help with that request."},
+			FinishReason: &finishReason,
+		}},
+		Usage: &model.Usage{PromptTokens: 12, CompletionTokens: 7, TotalTokens: 19},
+	})
+	if err != nil {
+		t.Fatalf("TransformResponse() error = %v", err)
+	}
+
+	var response Message
+	if err := transformer.Unmarshal(responsePayload, &response); err != nil {
+		t.Fatalf("decode response payload: %v", err)
+	}
+	if len(response.Content) != 1 || response.Content[0].Type != "text" ||
+		response.Content[0].Text == nil || *response.Content[0].Text != "I cannot help with that request." {
+		t.Fatalf("response content = %#v, want refusal text block", response.Content)
+	}
+	if response.StopReason == nil || *response.StopReason != "refusal" {
+		t.Fatalf("stop reason = %v, want refusal", response.StopReason)
+	}
+	if response.Usage == nil || response.Usage.InputTokens != 12 || response.Usage.OutputTokens != 7 {
+		t.Fatalf("usage = %#v, want input 12 and output 7", response.Usage)
+	}
+}
+
+func TestMessagesInboundTransformStreamAggregatesRefusalAndPreservesUsage(t *testing.T) {
+	inbound := &MessagesInbound{}
+	finishReason := "stop"
+	chunks := []*model.InternalLLMResponse{
+		{
+			Object: "chat.completion.chunk",
+			Choices: []model.Choice{{
+				Index: 0,
+				Delta: &model.Message{Role: "assistant", Refusal: "I cannot "},
+			}},
+			Usage: &model.Usage{PromptTokens: 12, CompletionTokens: 2, TotalTokens: 14},
+		},
+		{
+			Object: "chat.completion.chunk",
+			Choices: []model.Choice{{
+				Index: 0,
+				Delta: &model.Message{Refusal: "help with that request."},
+			}},
+		},
+		{
+			Object: "chat.completion.chunk",
+			Choices: []model.Choice{{
+				Index:        0,
+				FinishReason: &finishReason,
+				Termination:  model.TerminationMetadata{Cause: model.TerminationCauseComplete},
+			}},
+		},
+	}
+
+	var streamText strings.Builder
+	for _, chunk := range chunks {
+		payload, err := inbound.TransformStream(context.Background(), chunk)
+		if err != nil {
+			t.Fatalf("TransformStream() error = %v", err)
+		}
+		streamText.Write(payload)
+	}
+	payload := streamText.String()
+
+	if !strings.Contains(payload, `"type":"text_delta","text":"I cannot "`) ||
+		!strings.Contains(payload, `"type":"text_delta","text":"help with that request."`) {
+		t.Fatalf("stream payload missing refusal text deltas: %s", payload)
+	}
+	if !strings.Contains(payload, `"stop_reason":"refusal"`) {
+		t.Fatalf("stream payload missing refusal terminal reason: %s", payload)
+	}
+	if !strings.Contains(payload, `"type":"message_stop"`) {
+		t.Fatalf("stream payload missing message_stop: %s", payload)
+	}
+	if !strings.Contains(payload, `"input_tokens":12`) || !strings.Contains(payload, `"output_tokens":2`) {
+		t.Fatalf("stream payload did not preserve observed usage: %s", payload)
+	}
+
+	response, err := inbound.GetInternalResponse(context.Background())
+	if err != nil {
+		t.Fatalf("GetInternalResponse() error = %v", err)
+	}
+	if len(response.Choices) != 1 || response.Choices[0].Message == nil ||
+		response.Choices[0].Message.Refusal != "I cannot help with that request." {
+		t.Fatalf("aggregated refusal = %#v, want concatenated refusal", response.Choices)
+	}
+}
+
 func TestMessagesInboundPromptBlockUsesEmptyContentArray(t *testing.T) {
 	inbound := &MessagesInbound{}
 	responsePayload, err := inbound.TransformResponse(context.Background(), &model.InternalLLMResponse{
