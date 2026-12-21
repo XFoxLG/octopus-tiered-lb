@@ -1,10 +1,13 @@
 """Exercise the release command with tool stubs in a temporary Git checkout."""
+import hashlib
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
+
+from test_catie_tasks_http import startup_commit_matches
 
 
 SCRIPT = Path(__file__).with_name('build.sh')
@@ -13,6 +16,41 @@ if BASH is None and os.name == 'nt':
     candidate = Path('C:/Program Files/Git/bin/bash.exe')
     if candidate.is_file():
         BASH = str(candidate)
+
+
+class StartupCommitIdentityTests(unittest.TestCase):
+    def setUp(self):
+        self.expected_commit = hashlib.sha256(b"release-source-fixture").hexdigest()
+
+    def test_accepts_exact_commit_banner_value(self):
+        self.assertTrue(startup_commit_matches(
+            f"\x1b[2mCommit:\x1b[0m \x1b[33m{self.expected_commit[:8]}\x1b[0m\n",
+            self.expected_commit,
+        ))
+
+    def test_rejects_mismatched_commit_banner_value(self):
+        self.assertFalse(startup_commit_matches(
+            "Commit: deadbeef\n",
+            self.expected_commit,
+        ))
+
+    def test_rejects_expected_sha_appearing_outside_commit_field(self):
+        self.assertFalse(startup_commit_matches(
+            f"Release commit: {self.expected_commit[:8]}\nCommit: deadbeef\n",
+            self.expected_commit,
+        ))
+
+    def test_rejects_commit_prefix_embedded_in_another_value(self):
+        self.assertFalse(startup_commit_matches(
+            f"Commit: {self.expected_commit[:8]}-extra\n",
+            self.expected_commit,
+        ))
+
+    def test_rejects_ANSI_styled_mismatched_commit(self):
+        self.assertFalse(startup_commit_matches(
+            "\x1b[2mCommit:\x1b[0m \x1b[33mdeadbeef\x1b[0m\n",
+            self.expected_commit,
+        ))
 
 
 @unittest.skipUnless(BASH and shutil.which('git'), 'Bash and Git are required')
