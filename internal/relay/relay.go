@@ -1139,6 +1139,10 @@ func writeClientTerminalError(c *gin.Context, channel *dbmodel.Channel, channelT
 		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": gin.H{"message": termination.Detail, "type": "invalid_request_error", "code": code}})
 		return
 	}
+	contentPolicyFailure := false
+	if evidence := upstreamErrorEvidence(err); evidence != nil {
+		contentPolicyFailure = evidence.Category == "content_policy" || evidence.Category == "misalignment_policy_violation"
+	}
 	if statusCode < 400 {
 		if code := catietasks.ErrorCode(err); code != "" {
 			c.AbortWithStatusJSON(http.StatusBadGateway, gin.H{"error": gin.H{"message": err.Error(), "type": "api_error", "code": code}})
@@ -1148,6 +1152,7 @@ func writeClientTerminalError(c *gin.Context, channel *dbmodel.Channel, channelT
 		return
 	}
 	if channel != nil && channel.EffectiveErrorPresentationMode() == dbmodel.ChannelErrorPresentationPassthrough &&
+		!contentPolicyFailure &&
 		classifyErrorForClient(statusCode, extractUpstreamErrorDetail(err)) != ErrorClassRequest {
 		if upstream := upstreamHTTPErrorFromError(err); upstream != nil && upstream.statusCode >= 400 && upstream.cause == nil {
 			c.Data(upstream.statusCode, upstream.contentType, []byte(upstream.body))
@@ -1168,15 +1173,17 @@ func writeClientTerminalError(c *gin.Context, channel *dbmodel.Channel, channelT
 	// Channel-level message template wins over the global rules; it only rewrites
 	// the message (status stays upstream) and skips caller-side deterministic
 	// signals internally so downstream auto-compaction keeps working.
-	if message, ok := applyChannelErrorMessageTemplate(channelErrorMessageTemplate(channel), statusCode, detail); ok {
-		writeCustomErrorPresentation(c, statusCode, message)
-		return
-	}
-
-	if rule := matchCustomErrorRule(getCustomErrorRules(), channelType, statusCode, detail); rule != nil {
-		if outStatus, outMessage, ok := resolveCustomErrorPresentation(rule, statusCode, detail); ok {
-			writeCustomErrorPresentation(c, outStatus, outMessage)
+	if !contentPolicyFailure {
+		if message, ok := applyChannelErrorMessageTemplate(channelErrorMessageTemplate(channel), statusCode, detail); ok {
+			writeCustomErrorPresentation(c, statusCode, message)
 			return
+		}
+
+		if rule := matchCustomErrorRule(getCustomErrorRules(), channelType, statusCode, detail); rule != nil {
+			if outStatus, outMessage, ok := resolveCustomErrorPresentation(rule, statusCode, detail); ok {
+				writeCustomErrorPresentation(c, outStatus, outMessage)
+				return
+			}
 		}
 	}
 

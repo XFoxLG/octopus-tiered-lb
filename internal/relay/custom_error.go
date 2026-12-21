@@ -161,8 +161,11 @@ func applyErrorPolicy(decision RetryDecision, ch *dbmodel.Channel, statusCode in
 			IsError: true,
 		}
 	}
-	if decision.UpstreamError != nil && decision.UpstreamError.Category == "content_policy" {
-		return decision
+	if decision.UpstreamError != nil {
+		switch decision.UpstreamError.Category {
+		case "content_policy", "misalignment_policy_violation":
+			return decision
+		}
 	}
 
 	// 渠道级配置:用户说得很明确,命中即换渠道。

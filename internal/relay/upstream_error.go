@@ -178,6 +178,11 @@ func isProviderContentPolicyError(status int, fields providerErrorFields) bool {
 	return false
 }
 
+func isProviderMisalignmentPolicyViolation(status int, fields providerErrorFields) bool {
+	return status == http.StatusForbidden &&
+		strings.EqualFold(strings.TrimSpace(fields.code), "misalignment_policy_violation")
+}
+
 func upstreamErrorEvidence(err error) *model.RelayUpstreamError {
 	var upstream *upstreamHTTPError
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || !errors.As(err, &upstream) {
@@ -185,7 +190,9 @@ func upstreamErrorEvidence(err error) *model.RelayUpstreamError {
 	}
 	fields, validFields := upstreamErrorFields(upstream)
 	evidence := &model.RelayUpstreamError{StatusCode: upstream.statusCode, Code: fields.code, Type: fields.typ, Source: "upstream_http_error"}
-	if validFields && isProviderContentPolicyError(upstream.statusCode, fields) {
+	if validFields && isProviderMisalignmentPolicyViolation(upstream.statusCode, fields) {
+		evidence.Category = "misalignment_policy_violation"
+	} else if validFields && isProviderContentPolicyError(upstream.statusCode, fields) {
 		evidence.Category = "content_policy"
 	} else {
 		for _, code := range []string{fields.code, fields.typ} {
@@ -216,7 +223,7 @@ func upstreamErrorEvidence(err error) *model.RelayUpstreamError {
 			}
 		}
 	}
-	if evidence.Category != "content_policy" && validFields &&
+	if evidence.Category != "content_policy" && evidence.Category != "misalignment_policy_violation" && validFields &&
 		(upstream.statusCode == http.StatusBadRequest || upstream.statusCode == http.StatusUnprocessableEntity) &&
 		isReasoningCompatibilityError(upstream.body) {
 		evidence.Category = "reasoning_incompatible"
@@ -240,7 +247,7 @@ func recordUpstreamRecovery(channelID, keyID int, modelName string, decision Ret
 	}
 	if e := decision.UpstreamError; e != nil {
 		switch e.Category {
-		case "insufficient_balance", "protocol_no_route", "region_restricted", "model_unavailable", "invalid_request", "reasoning_incompatible", "content_policy":
+		case "insufficient_balance", "protocol_no_route", "region_restricted", "model_unavailable", "invalid_request", "reasoning_incompatible", "content_policy", "misalignment_policy_violation":
 			return
 		}
 	}
@@ -272,6 +279,8 @@ func classifyStructuredUpstreamError(status int, err error) (RetryDecision, bool
 		d.Scope = ScopeNextChannel
 	case "reasoning_incompatible":
 		d.Scope = ScopeNextChannel
+	case "content_policy", "misalignment_policy_violation":
+		d.Scope = ScopeNone
 	case "invalid_request":
 		d.Scope = ScopeNone
 	}
