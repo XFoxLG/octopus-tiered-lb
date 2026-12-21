@@ -8,6 +8,7 @@ from email.parser import BytesParser
 from email.policy import default
 import os
 from pathlib import Path
+import re
 import secrets
 import socket
 import struct
@@ -63,6 +64,17 @@ def fixture_png(size):
                        for x in range(size * 3)) for y in range(size))
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack("!IIBBBBB", size, size, 8, 2, 0, 0, 0))
             + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
+
+
+def startup_commit_matches(log_text, expected_commit):
+    """Match the exact abbreviated Commit banner field for the candidate SHA."""
+    expected = expected_commit[:8]
+    plain_text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", log_text)
+    return any(
+        line.strip().startswith("Commit:")
+        and line.strip().split(":", 1)[1].strip() == expected
+        for line in plain_text.splitlines()
+    )
 
 
 def main():
@@ -391,9 +403,11 @@ def main():
                 raise AssertionError("candidate did not start")
             token = api("/api/v1/user/login", {"username": "acceptance", "password": admin_password})["token"]
             assert api("/api/v1/update/now-version") == args.expected_version
-            # The startup banner intentionally abbreviates the commit. The image
-            # workflow separately validates the full immutable OCI revision.
-            assert args.expected_commit[:8] in log_path.read_text(errors="replace"), "startup commit does not match candidate"
+            # The startup banner intentionally abbreviates the commit. Match its
+            # exact Commit field so the SHA cannot be satisfied by another log line.
+            assert startup_commit_matches(
+                log_path.read_text(errors="replace"), args.expected_commit
+            ), "startup commit does not match candidate"
             checks.append("source_identity")
             for key, value in {"relay_log_keep_enabled": "true", "relay_log_content_enabled": "false",
                                "retry_empty_output": "true", "relay_retry_count": "3", "relay_route_retries": "3"}.items():
