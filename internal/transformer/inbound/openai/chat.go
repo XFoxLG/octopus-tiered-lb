@@ -53,7 +53,9 @@ func (i *ChatInbound) TransformResponse(ctx context.Context, response *model.Int
 	// Store the response for later retrieval
 	i.storedResponse = response
 
-	responseForWire := materializeResponseTerminationForChat(response, false)
+	responseForWire := normalizeChatRefusalFinishReasons(
+		materializeResponseTerminationForChat(response, false),
+	)
 	body, err := transformer.Marshal(responseForWire)
 	if err != nil {
 		return nil, err
@@ -68,7 +70,9 @@ func (i *ChatInbound) TransformStream(ctx context.Context, stream *model.Interna
 
 	// Store the chunk for aggregation
 	i.streamChunks = append(i.streamChunks, stream)
-	streamForWire := materializeResponseTerminationForChat(stream, true)
+	streamForWire := normalizeChatRefusalFinishReasons(
+		materializeResponseTerminationForChat(stream, true),
+	)
 
 	var body []byte
 	var err error
@@ -114,6 +118,37 @@ func materializeResponseTerminationForChat(response *model.InternalLLMResponse, 
 	}
 	responseForWire.Choices = []model.Choice{choice}
 	return &responseForWire
+}
+
+func normalizeChatRefusalFinishReasons(response *model.InternalLLMResponse) *model.InternalLLMResponse {
+	if response == nil || len(response.Choices) == 0 {
+		return response
+	}
+
+	var normalized *model.InternalLLMResponse
+	for index, choice := range response.Choices {
+		termination := choice.Termination
+		if !termination.HasCause() && choice.FinishReason != nil {
+			termination = model.TerminationFromOpenAICompatFinishReason(choice.FinishReason)
+		}
+		if termination.Cause != model.TerminationCauseRefusal || choice.FinishReason == nil {
+			continue
+		}
+		if choice.Delta != nil && choice.Delta.Refusal != "" {
+			continue
+		}
+		if normalized == nil {
+			copy := *response
+			copy.Choices = append([]model.Choice(nil), response.Choices...)
+			normalized = &copy
+		}
+		finishReason := "stop"
+		normalized.Choices[index].FinishReason = &finishReason
+	}
+	if normalized != nil {
+		return normalized
+	}
+	return response
 }
 
 func chatFinishReasonForTermination(cause model.TerminationCause) string {
@@ -282,7 +317,7 @@ func (i *ChatInbound) GetInternalResponse(ctx context.Context) (*model.InternalL
 
 				// Set refusal if present
 				if delta.Refusal != "" {
-					existingChoice.Message.Refusal = delta.Refusal
+					existingChoice.Message.Refusal += delta.Refusal
 				}
 			}
 

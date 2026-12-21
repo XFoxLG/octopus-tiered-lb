@@ -2,10 +2,12 @@ package openai
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/lingyuins/octopus/internal/transformer/model"
 	crossThinking "github.com/lingyuins/octopus/internal/transformer/thinking"
+	"github.com/samber/lo"
 )
 
 func normalizeOpenAICompatEffortForTest(effort string) string {
@@ -201,6 +203,57 @@ func TestResponseOutboundTransformStreamPreservesFailure(t *testing.T) {
 	}
 	if internalResponse.Termination.Detail != "upstream failed" {
 		t.Fatalf("failure detail = %q, want upstream failed", internalResponse.Termination.Detail)
+	}
+}
+
+func TestResponseOutboundDecodesRefusalOutputItemAndStream(t *testing.T) {
+	response := convertToLLMResponseFromResponses(&ResponsesResponse{
+		ID:     "resp_refusal",
+		Model:  "gpt-test",
+		Status: lo.ToPtr("completed"),
+		Output: []ResponsesItem{{
+			ID:     "msg_refusal",
+			Type:   "message",
+			Role:   "assistant",
+			Status: lo.ToPtr("completed"),
+			Content: &ResponsesInput{Items: []ResponsesItem{{
+				Type:    "refusal",
+				Refusal: "I cannot help with that request.",
+			}}},
+		}},
+	})
+	if response.Termination.Cause != model.TerminationCauseRefusal ||
+		len(response.Choices) != 1 || response.Choices[0].Message.Refusal != "I cannot help with that request." ||
+		response.Choices[0].FinishReason == nil || *response.Choices[0].FinishReason != "stop" {
+		t.Fatalf("decoded non-stream refusal = %#v", response)
+	}
+
+	outbound := &ResponseOutbound{}
+	var visibleRefusal string
+	for _, event := range []string{
+		`{"type":"response.refusal.delta","delta":"I cannot "}`,
+		`{"type":"response.refusal.delta","delta":"help with that."}`,
+		`{"type":"response.refusal.done","refusal":"I cannot help with that."}`,
+		`{"type":"response.output_item.done","output_index":0,"item":{"type":"message","role":"assistant","content":[{"type":"refusal","refusal":"I cannot help with that."}]}}`,
+		`{"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"refusal","refusal":"I cannot help with that."}]}],"usage":{"input_tokens":2,"output_tokens":5,"total_tokens":7}}}`,
+	} {
+		chunk, err := outbound.TransformStream(context.Background(), []byte(event))
+		if err != nil {
+			t.Fatalf("decode Responses event %s: %v", event, err)
+		}
+		for _, choice := range chunk.Choices {
+			if choice.Delta != nil {
+				visibleRefusal += choice.Delta.Refusal
+			}
+		}
+		if strings.Contains(event, `"type":"response.completed"`) &&
+			(chunk.Termination.Cause != model.TerminationCauseRefusal || !chunk.SawTerminalEvent ||
+				chunk.Usage == nil || chunk.Usage.TotalTokens != 7) {
+			t.Fatalf("completed refusal terminal = %#v", chunk)
+		}
+	}
+	if visibleRefusal != "I cannot help with that." {
+		t.Fatalf("stream refusal = %q", visibleRefusal)
 	}
 }
 

@@ -244,6 +244,155 @@ func TestResponseProviderFailureDistinguishesFailureFromRefusal(t *testing.T) {
 	}
 }
 
+type refusalResponseOutbound struct {
+	response *model.InternalLLMResponse
+}
+
+func (adapter refusalResponseOutbound) TransformRequest(context.Context, *model.InternalLLMRequest, string, string) (*http.Request, error) {
+	return nil, nil
+}
+
+func (adapter refusalResponseOutbound) TransformResponse(context.Context, *http.Response) (*model.InternalLLMResponse, error) {
+	return adapter.response, nil
+}
+
+func (adapter refusalResponseOutbound) TransformStream(context.Context, []byte) (*model.InternalLLMResponse, error) {
+	return nil, nil
+}
+
+func TestResponseRefusalIsPreservedAndAccountedAsDeterministicFailure(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	ginContext, _ := gin.CreateTestContext(recorder)
+	ginContext.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	refusal := "I cannot help with that request."
+	response := &model.InternalLLMResponse{
+		ID:    "resp_refusal",
+		Model: "gpt-test",
+		Usage: &model.Usage{PromptTokens: 4, CompletionTokens: 6, TotalTokens: 10},
+		Choices: []model.Choice{{
+			Message: &model.Message{Role: "assistant", Refusal: refusal},
+			Termination: model.TerminationMetadata{
+				Cause:          model.TerminationCauseRefusal,
+				ProviderReason: "refusal",
+				Detail:         refusal,
+			},
+		}},
+	}
+	metrics := &RelayMetrics{}
+	attempt := &relayAttempt{
+		relayRequest: &relayRequest{
+			c:               ginContext,
+			operationCtx:    context.Background(),
+			internalRequest: &model.InternalLLMRequest{Model: "gpt-test"},
+			metrics:         metrics,
+			inAdapter:       inbound.Get(inbound.InboundTypeOpenAIChat),
+		},
+		outAdapter: refusalResponseOutbound{response: response},
+		channel:    &dbmodel.Channel{ErrorPresentationMode: dbmodel.ChannelErrorPresentationPassthrough},
+	}
+
+	err := attempt.handleResponse(context.Background(), &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(`{}`)),
+	})
+	termination, found := terminalCauseFromError(err)
+	if !found || termination.Cause != model.TerminationCauseRefusal {
+		t.Fatalf("handleResponse() error = %v, want typed refusal terminal", err)
+	}
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"refusal":"`+refusal+`"`) {
+		t.Fatalf("client response lost native refusal or HTTP 200 semantics: status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	if metrics.InternalResponse == nil || metrics.InternalResponse.Termination.Cause != model.TerminationCauseRefusal ||
+		metrics.Stats.InputToken != 4 || metrics.Stats.OutputToken != 6 {
+		t.Fatalf("refusal failure accounting or usage was lost: response=%#v stats=%#v", metrics.InternalResponse, metrics.Stats)
+	}
+	decision := RetryDecision{
+		Scope:                 ScopeNone,
+		IsError:               true,
+		SkipFailureAccounting: true,
+	}
+	if customErrorIsDeterministicFailure(termination) == false || shouldRecordChannelFailure(decision) {
+		t.Fatalf("refusal accounting = deterministic:%t channelFailure:%t", customErrorIsDeterministicFailure(termination), shouldRecordChannelFailure(decision))
+	}
+	clientRecorder := httptest.NewRecorder()
+	clientContext, _ := gin.CreateTestContext(clientRecorder)
+	clientContext.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	writeClientTerminalError(clientContext, attempt.channel, 0, http.StatusOK, err)
+	if clientRecorder.Code != http.StatusBadRequest ||
+		!strings.Contains(clientRecorder.Body.String(), `"code":"refusal"`) ||
+		!strings.Contains(clientRecorder.Body.String(), refusal) {
+		t.Fatalf("refusal terminal presentation = status:%d body:%s", clientRecorder.Code, clientRecorder.Body.String())
+	}
+}
+
+func TestResponseRefusalCollectorRequiresTerminalForRefusalTextAlone(t *testing.T) {
+	refusalDelta := &model.InternalLLMResponse{Choices: []model.Choice{{
+		Index: 0, Delta: &model.Message{Refusal: "partial refusal"},
+	}}}
+	if _, found := responseRefusal(refusalDelta); found {
+		t.Fatal("non-terminal refusal text alone must not be recorded as a final refusal")
+	}
+
+	finish := "stop"
+	terminal := &model.InternalLLMResponse{Choices: []model.Choice{{
+		Index: 0, FinishReason: &finish, Message: &model.Message{Refusal: "complete refusal"},
+	}}}
+	termination, found := responseRefusal(terminal)
+	if !found || termination.Cause != model.TerminationCauseRefusal ||
+		termination.Detail != "complete refusal" {
+		t.Fatalf("terminal refusal = (%#v, %t)", termination, found)
+	}
+}
+
+func TestStreamRefusalTerminalIsDeliveredAndReturnedAsFailure(t *testing.T) {
+	attempt, recorder := newStreamTestAttempt(t, context.Background())
+	attempt.adapterType = outbound.OutboundTypeOpenAIChat
+	attempt.outAdapter = outbound.Get(attempt.adapterType)
+	attempt.inAdapter = inbound.Get(inbound.InboundTypeOpenAIChat)
+	attempt.group = &dbmodel.Group{ReasoningBufferStrategy: "immediate"}
+	upstream := strings.Join([]string{
+		`data: {"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"refusal":"I cannot "}}]}`,
+		`data: {"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"refusal":"help with that request."}}]}`,
+		`data: {"object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":6,"total_tokens":10}}`,
+		`data: [DONE]`,
+		"",
+	}, "\n\n")
+	err := attempt.handleStreamResponse(context.Background(), &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader(upstream)),
+	})
+	termination, found := terminalCauseFromError(err)
+	if !found || termination.Cause != model.TerminationCauseRefusal {
+		t.Fatalf("stream refusal result = %v, want typed refusal failure", err)
+	}
+	wire := recorder.Body.String()
+	if !strings.Contains(wire, `"refusal":"I cannot "`) ||
+		!strings.Contains(wire, `"refusal":"help with that request."`) ||
+		!strings.Contains(wire, `"finish_reason":"stop"`) ||
+		strings.Count(wire, "data: [DONE]") != 1 ||
+		strings.Contains(wire, "event: error") {
+		t.Fatalf("stream refusal was not delivered as one native terminal: %s", wire)
+	}
+	if attempt.metrics.InternalResponse == nil ||
+		attempt.metrics.InternalResponse.Termination.Cause != model.TerminationCauseRefusal ||
+		attempt.metrics.Stats.InputToken != 4 || attempt.metrics.Stats.OutputToken != 6 {
+		t.Fatalf("stream refusal accounting lost terminal or usage: response=%#v stats=%#v",
+			attempt.metrics.InternalResponse, attempt.metrics.Stats)
+	}
+	decision := RetryDecision{
+		Scope:                 ScopeNone,
+		Reason:                "deterministic provider failure, no retry",
+		IsError:               true,
+		SkipFailureAccounting: true,
+	}
+	if decision.Scope != ScopeNone || !decision.SkipFailureAccounting ||
+		shouldRecordChannelFailure(decision) {
+		t.Fatalf("stream refusal decision = %+v", decision)
+	}
+}
+
 func TestIsTruncatedOutputUsesCanonicalTermination(t *testing.T) {
 	response := &model.InternalLLMResponse{
 		Choices: []model.Choice{{

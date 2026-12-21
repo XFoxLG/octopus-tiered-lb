@@ -1132,7 +1132,11 @@ func writeClientTerminalError(c *gin.Context, channel *dbmodel.Channel, channelT
 		return
 	}
 	if termination, ok := terminalCauseFromError(err); ok && termination.Cause.IsProviderRefusal() {
-		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": gin.H{"message": termination.Detail, "type": "invalid_request_error", "code": "content_filter"}})
+		code := "content_filter"
+		if termination.Cause == model.TerminationCauseRefusal {
+			code = "refusal"
+		}
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": gin.H{"message": termination.Detail, "type": "invalid_request_error", "code": code}})
 		return
 	}
 	if statusCode < 400 {
@@ -1817,6 +1821,14 @@ func (ra *relayAttempt) handleStreamResponse(ctx context.Context, response *http
 		} else if len(payload) > 0 {
 			writeReasoningBuffer(ra, [][]byte{payload}, &clientDisconnected, markClientDisconnected, logClientDisconnected)
 		}
+		ra.collectResponse()
+		if ra.metrics != nil {
+			if termination, refused := responseRefusal(ra.metrics.InternalResponse); refused {
+				ra.streamTermination = termination
+				recordResponseRefusal(ra.metrics.InternalResponse, termination)
+				ra.metrics.SetInternalResponse(ra.metrics.InternalResponse, ra.internalRequest.Model)
+			}
+		}
 		// Native protocols have their own final event. Chat consumers also need
 		// exactly one [DONE], including conversions from message_stop/completed.
 		if !sawDoneMarker && !ra.canPassthroughStream() {
@@ -1849,7 +1861,7 @@ func (ra *relayAttempt) handleStreamResponse(ctx context.Context, response *http
 			present := false
 			ra.streamOutputTextPresent = &present
 		}
-		if ra.streamTermination.Cause == model.TerminationCauseContentFilter ||
+		if ra.streamTermination.Cause.IsProviderRefusal() ||
 			(!ra.canPassthroughStream() && acceptedTokenLimit) {
 			ra.collectResponse()
 			return providerTerminalFailureError(ra.streamTermination)
@@ -2499,10 +2511,15 @@ func (ra *relayAttempt) transformStreamData(ctx context.Context, data string) ([
 		// or Anthropic refusal/message_stop). Preserve that converted frame;
 		// finishAcceptedTerminal turns the observed terminal into a typed
 		// generation failure without appending a second generic error.
-		if termination.Cause == model.TerminationCauseContentFilter {
+		if termination.Cause.IsProviderRefusal() {
 			return append(finishPayload, inStream...), hasVisible, nil
 		}
 		return nil, false, providerTerminalFailureError(termination)
+	}
+	if termination, refused := responseRefusal(internalStream); refused {
+		ra.streamTermination = termination
+		recordResponseRefusal(internalStream, termination)
+		return append(finishPayload, inStream...), hasVisible, nil
 	}
 	if ra.streamChunkControl {
 		return []byte(": upstream control\n\n"), false, nil
@@ -2661,6 +2678,17 @@ func (ra *relayAttempt) handleResponse(ctx context.Context, response *http.Respo
 	inlineReasoningExtracted := extractLeadingInlineReasoning(internalResponse)
 	if termination, blocked := responseContentBlock(internalResponse); blocked {
 		ra.metrics.SetInternalResponse(internalResponse, ra.internalRequest.Model)
+		return providerTerminalFailureError(termination)
+	}
+	if termination, refused := responseRefusal(internalResponse); refused {
+		recordResponseRefusal(internalResponse, termination)
+		ra.metrics.SetInternalResponse(internalResponse, ra.internalRequest.Model)
+		inResponse, err := ra.inAdapter.TransformResponse(ctx, internalResponse)
+		if err != nil {
+			logRelayErrorfByContext(err, "failed to transform refusal response: %v", err)
+			return fmt.Errorf("failed to transform refusal response: %w", err)
+		}
+		ra.c.Data(http.StatusOK, "application/json", inResponse)
 		return providerTerminalFailureError(termination)
 	}
 	if backgroundNotice {

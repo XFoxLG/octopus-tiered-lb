@@ -72,7 +72,9 @@ func responseContentBlock(response *model.InternalLLMResponse) (model.Terminatio
 	}
 	for _, termination := range terminations {
 		switch termination.Cause {
-		case model.TerminationCauseContentFilter, model.TerminationCausePromptBlocked, model.TerminationCauseRecitation:
+		case model.TerminationCauseContentFilter,
+			model.TerminationCausePromptBlocked,
+			model.TerminationCauseRecitation:
 			if termination.Detail == "" {
 				termination.Detail = "content_filter: " + termination.ProviderReason
 			}
@@ -80,6 +82,65 @@ func responseContentBlock(response *model.InternalLLMResponse) (model.Terminatio
 		}
 	}
 	return model.TerminationMetadata{}, false
+}
+
+func responseRefusal(response *model.InternalLLMResponse) (model.TerminationMetadata, bool) {
+	if response == nil {
+		return model.TerminationMetadata{}, false
+	}
+	for _, choice := range response.Choices {
+		termination := terminationForChoice(choice)
+		message := choice.Message
+		if message == nil {
+			message = choice.Delta
+		}
+		if termination.Cause == model.TerminationCauseRefusal {
+			if termination.Detail == "" && message != nil {
+				termination.Detail = message.Refusal
+			}
+			return termination, true
+		}
+		if termination.Cause != model.TerminationCauseUnspecified &&
+			termination.Cause != model.TerminationCauseComplete {
+			continue
+		}
+		if message == nil || message.Refusal == "" ||
+			(choice.FinishReason == nil && !response.SawTerminalEvent) {
+			continue
+		}
+		termination.Cause = model.TerminationCauseRefusal
+		termination.Detail = message.Refusal
+		return termination, true
+	}
+	if response.Termination.Cause == model.TerminationCauseRefusal {
+		return response.Termination, true
+	}
+	return model.TerminationMetadata{}, false
+}
+
+func recordResponseRefusal(response *model.InternalLLMResponse, termination model.TerminationMetadata) {
+	if response == nil {
+		return
+	}
+	if response.Termination.Cause == model.TerminationCauseUnspecified ||
+		response.Termination.Cause == model.TerminationCauseComplete {
+		response.Termination = termination
+	}
+	for index := range response.Choices {
+		choice := &response.Choices[index]
+		message := choice.Message
+		if message == nil {
+			message = choice.Delta
+		}
+		if message == nil || message.Refusal == "" {
+			continue
+		}
+		cause := terminationForChoice(*choice).Cause
+		if (cause == model.TerminationCauseUnspecified || cause == model.TerminationCauseComplete) &&
+			(choice.FinishReason != nil || response.SawTerminalEvent) {
+			choice.Termination = termination
+		}
+	}
 }
 
 type answerNoticeBuffer struct {

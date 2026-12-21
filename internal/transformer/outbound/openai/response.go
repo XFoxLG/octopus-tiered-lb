@@ -17,12 +17,13 @@ import (
 // ResponseOutbound implements the Outbound interface for OpenAI Responses API.
 type ResponseOutbound struct {
 	// Stream state tracking
-	streamID    string
-	streamModel string
-	initialized bool
-	imageItems  map[int]ResponsesItem
-	imageDone   map[int]bool
-	toolItems   map[int]ResponsesItem
+	streamID      string
+	streamModel   string
+	streamRefusal string
+	initialized   bool
+	imageItems    map[int]ResponsesItem
+	imageDone     map[int]bool
+	toolItems     map[int]ResponsesItem
 }
 
 func (o *ResponseOutbound) TransformRequest(ctx context.Context, request *model.InternalLLMRequest, baseUrl, key string) (*http.Request, error) {
@@ -173,6 +174,28 @@ func (o *ResponseOutbound) TransformStream(ctx context.Context, eventData []byte
 			},
 		}
 
+	case "response.refusal.delta":
+		o.streamRefusal += streamEvent.Delta
+		resp.Choices = []model.Choice{{
+			Index: 0,
+			Delta: &model.Message{
+				Role:    "assistant",
+				Refusal: streamEvent.Delta,
+			},
+		}}
+
+	case "response.refusal.done":
+		if o.streamRefusal == "" && streamEvent.Refusal != "" {
+			o.streamRefusal = streamEvent.Refusal
+			resp.Choices = []model.Choice{{
+				Index: 0,
+				Delta: &model.Message{
+					Role:    "assistant",
+					Refusal: streamEvent.Refusal,
+				},
+			}}
+		}
+
 	case "response.function_call_arguments.delta":
 		item := o.toolItems[streamEvent.OutputIndex]
 		name := ""
@@ -293,6 +316,16 @@ func (o *ResponseOutbound) TransformStream(ctx context.Context, eventData []byte
 			resp.Choices = []model.Choice{{Index: 0, Delta: &model.Message{Role: "assistant", ToolCalls: []model.ToolCall{tool}}}}
 			break
 		}
+		if streamEvent.Item != nil && streamEvent.Item.Type == "message" {
+			refusal := responsesRefusalText([]ResponsesItem{*streamEvent.Item})
+			if refusal != "" && o.streamRefusal == "" {
+				o.streamRefusal = refusal
+				resp.Choices = []model.Choice{{Index: 0, Delta: &model.Message{
+					Role: "assistant", Refusal: refusal,
+				}}}
+			}
+			break
+		}
 		if streamEvent.Item == nil || streamEvent.Item.Type != "image_generation_call" {
 			return nil, nil
 		}
@@ -329,6 +362,29 @@ func (o *ResponseOutbound) TransformStream(ctx context.Context, eventData []byte
 				streamEvent.Response.IncompleteDetails,
 				streamEvent.Response.Error,
 			)
+			refusal := responsesRefusalText(streamEvent.Response.Output)
+			if termination.Cause == model.TerminationCauseUnknown &&
+				strings.EqualFold(strings.TrimSpace(termination.ProviderReason), "incomplete") &&
+				streamEvent.Response.IncompleteDetails != nil &&
+				(strings.EqualFold(strings.TrimSpace(streamEvent.Response.IncompleteDetails.Reason), "completed") ||
+					strings.EqualFold(strings.TrimSpace(streamEvent.Response.IncompleteDetails.Reason), "refusal")) {
+				refusal = streamEvent.Response.IncompleteDetails.Reason
+			}
+			if refusal == "" {
+				refusal = o.streamRefusal
+			}
+			if refusal != "" {
+				termination = model.TerminationMetadata{
+					Cause:          model.TerminationCauseRefusal,
+					ProviderReason: "completed",
+				}
+				if o.streamRefusal == "" {
+					resp.Choices = []model.Choice{{Index: 0, Delta: &model.Message{
+						Role: "assistant", Refusal: refusal,
+					}}}
+					o.streamRefusal = refusal
+				}
+			}
 			if !termination.HasCause() {
 				termination = model.TerminationMetadata{
 					Cause:          model.TerminationCauseComplete,
@@ -435,6 +491,7 @@ type ResponsesItem struct {
 	Type     string          `json:"type,omitempty"`
 	Role     string          `json:"role,omitempty"`
 	Content  *ResponsesInput `json:"content,omitempty"`
+	Refusal  string          `json:"refusal,omitempty"`
 	Status   *string         `json:"status,omitempty"`
 	Text     *string         `json:"text,omitempty"`
 	ImageURL *string         `json:"image_url,omitempty"`
@@ -573,6 +630,7 @@ type ResponsesStreamEvent struct {
 	ItemID            *string            `json:"item_id,omitempty"`
 	ContentIndex      *int               `json:"content_index,omitempty"`
 	Delta             string             `json:"delta,omitempty"`
+	Refusal           string             `json:"refusal,omitempty"`
 	Text              string             `json:"text,omitempty"`
 	Name              string             `json:"name,omitempty"`
 	CallID            string             `json:"call_id,omitempty"`
@@ -900,6 +958,7 @@ func convertToLLMResponseFromResponses(resp *ResponsesResponse) *model.InternalL
 	var (
 		contentParts     []model.MessageContentPart
 		textContent      strings.Builder
+		refusalContent   strings.Builder
 		reasoningContent strings.Builder
 		toolCalls        []model.ToolCall
 	)
@@ -911,9 +970,13 @@ func convertToLLMResponseFromResponses(resp *ResponsesResponse) *model.InternalL
 				for _, item := range outputItem.Content.Items {
 					if item.Type == "output_text" && item.Text != nil {
 						textContent.WriteString(*item.Text)
+					} else if item.Type == "refusal" {
+						refusalContent.WriteString(item.Refusal)
 					}
 				}
 			}
+		case "refusal":
+			refusalContent.WriteString(outputItem.Refusal)
 		case "output_text":
 			if outputItem.Text != nil {
 				textContent.WriteString(*outputItem.Text)
@@ -948,6 +1011,19 @@ func convertToLLMResponseFromResponses(resp *ResponsesResponse) *model.InternalL
 			ToolCalls: toolCalls,
 		},
 		Termination: choiceTermination,
+	}
+	if refusalContent.Len() > 0 {
+		choice.Message.Refusal = refusalContent.String()
+		if result.Termination.Cause == model.TerminationCauseUnspecified ||
+			result.Termination.Cause == model.TerminationCauseComplete {
+			result.Termination = model.TerminationMetadata{
+				Cause:          model.TerminationCauseRefusal,
+				ProviderReason: "completed",
+			}
+			choice.Termination = result.Termination
+			choice.FinishReason = lo.ToPtr("stop")
+			choiceTermination = result.Termination
+		}
 	}
 	for index, item := range resp.Output {
 		if item.Type == "image_generation_call" && (item.Result == nil || *item.Result == "") {
@@ -1055,6 +1131,23 @@ func responsesTerminationForStatus(status *string, incompleteDetails *ResponsesI
 		message = responseError.Message
 	}
 	return model.TerminationFromResponsesStatus(status, reason, message)
+}
+
+func responsesRefusalText(output []ResponsesItem) string {
+	var refusal strings.Builder
+	for _, item := range output {
+		if item.Type == "refusal" {
+			refusal.WriteString(item.Refusal)
+		}
+		if item.Content != nil {
+			for _, content := range item.Content.Items {
+				if content.Type == "refusal" {
+					refusal.WriteString(content.Refusal)
+				}
+			}
+		}
+	}
+	return refusal.String()
 }
 
 func convertResponsesFinishReason(cause model.TerminationCause) *string {

@@ -63,6 +63,33 @@ func TestChatInboundTransformStreamFinishReasonChunkHasDelta(t *testing.T) {
 	}
 }
 
+func TestChatInboundPreservesRefusalWithStopFinishReason(t *testing.T) {
+	refusal := "I cannot help with that request."
+	finishReason := "stop"
+	inbound := &ChatInbound{}
+	response := &model.InternalLLMResponse{
+		Object: "chat.completion",
+		Choices: []model.Choice{{
+			Message:      &model.Message{Role: "assistant", Refusal: refusal},
+			FinishReason: &finishReason,
+			Termination: model.TerminationMetadata{
+				Cause: model.TerminationCauseRefusal,
+			},
+		}},
+	}
+	body, err := inbound.TransformResponse(context.Background(), response)
+	if err != nil {
+		t.Fatalf("TransformResponse() error = %v", err)
+	}
+	if !strings.Contains(string(body), `"refusal":"`+refusal+`"`) ||
+		!strings.Contains(string(body), `"finish_reason":"stop"`) {
+		t.Fatalf("chat refusal lost native message or stop finish reason: %s", body)
+	}
+	if response.Choices[0].FinishReason == nil || *response.Choices[0].FinishReason != "stop" {
+		t.Fatalf("internal response was mutated: %#v", response.Choices[0])
+	}
+}
+
 func TestChatInboundTransformStreamEmptyChoicesIsArray(t *testing.T) {
 	// Cherry Studio et al. require "choices" to always be present as an array.
 	inbound := &ChatInbound{}

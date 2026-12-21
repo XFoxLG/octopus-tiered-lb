@@ -20,6 +20,7 @@ type MessagesInbound struct {
 	hasTextContentStarted     bool
 	hasThinkingContentStarted bool
 	hasToolContentStarted     bool
+	hasRefusalContent         bool
 	hasFinished               bool
 	messageStopped            bool
 	messageID                 string
@@ -478,6 +479,13 @@ func (i *MessagesInbound) TransformResponse(ctx context.Context, response *model
 				}
 			}
 
+			if message.Refusal != "" {
+				contentBlocks = append(contentBlocks, MessageContentBlock{
+					Type: "text",
+					Text: lo.ToPtr(message.Refusal),
+				})
+			}
+
 			// Handle tool calls
 			if len(message.ToolCalls) > 0 {
 				for _, toolCall := range message.ToolCalls {
@@ -505,7 +513,11 @@ func (i *MessagesInbound) TransformResponse(ctx context.Context, response *model
 			resp.Content = contentBlocks
 		}
 
-		if stopReason, stopSequence, hasTermination := resolveAnthropicStopReason(choice.Termination, choice.FinishReason); hasTermination {
+		termination := choice.Termination
+		if message != nil && message.Refusal != "" && refusalSupersedesCompletion(termination, choice.FinishReason) {
+			termination.Cause = model.TerminationCauseRefusal
+		}
+		if stopReason, stopSequence, hasTermination := resolveAnthropicStopReason(termination, choice.FinishReason); hasTermination {
 			resp.StopReason = &stopReason
 			resp.StopSequence = stopSequence
 		}
@@ -737,6 +749,75 @@ func (i *MessagesInbound) TransformStream(ctx context.Context, stream *model.Int
 			events = append(events, formatSSEEvent("content_block_delta", data))
 		}
 
+		if choice.Delta != nil && choice.Delta.Refusal != "" {
+			i.hasRefusalContent = true
+
+			if i.hasThinkingContentStarted {
+				i.hasThinkingContentStarted = false
+
+				stopEvent := StreamEvent{
+					Type:  "content_block_stop",
+					Index: &i.contentIndex,
+				}
+				data, err := transformer.Marshal(stopEvent)
+				if err != nil {
+					return nil, fmt.Errorf("failed to marshal refusal thinking content_block_stop event: %w", err)
+				}
+				events = append(events, formatSSEEvent("content_block_stop", data))
+
+				i.contentIndex++
+			}
+
+			if i.hasToolContentStarted {
+				i.hasToolContentStarted = false
+
+				stopEvent := StreamEvent{
+					Type:  "content_block_stop",
+					Index: &i.contentIndex,
+				}
+				data, err := transformer.Marshal(stopEvent)
+				if err != nil {
+					return nil, fmt.Errorf("failed to marshal refusal tool content_block_stop event: %w", err)
+				}
+				events = append(events, formatSSEEvent("content_block_stop", data))
+
+				i.contentIndex++
+			}
+
+			if !i.hasTextContentStarted {
+				i.hasTextContentStarted = true
+
+				startEvent := StreamEvent{
+					Type:  "content_block_start",
+					Index: &i.contentIndex,
+					ContentBlock: &MessageContentBlock{
+						Type: "text",
+						Text: lo.ToPtr(""),
+					},
+				}
+				data, err := transformer.Marshal(startEvent)
+				if err != nil {
+					return nil, fmt.Errorf("failed to marshal refusal content_block_start event: %w", err)
+				}
+				events = append(events, formatSSEEvent("content_block_start", data))
+			}
+
+			refusal := choice.Delta.Refusal
+			deltaEvent := StreamEvent{
+				Type:  "content_block_delta",
+				Index: &i.contentIndex,
+				Delta: &StreamDelta{
+					Type: lo.ToPtr("text_delta"),
+					Text: &refusal,
+				},
+			}
+			data, err := transformer.Marshal(deltaEvent)
+			if err != nil {
+				return nil, fmt.Errorf("failed to marshal refusal content_block_delta event: %w", err)
+			}
+			events = append(events, formatSSEEvent("content_block_delta", data))
+		}
+
 		// Handle tool calls
 		if choice.Delta != nil && len(choice.Delta.ToolCalls) > 0 {
 			// If the thinking content has started before the tool content, we need to stop it
@@ -856,7 +937,11 @@ func (i *MessagesInbound) TransformStream(ctx context.Context, stream *model.Int
 		// over the OpenAI-shaped fallback so native Anthropic clients retain
 		// pause_turn, refusal, stop_sequence, and context-window semantics.
 		if (choice.FinishReason != nil || choice.Termination.HasCause()) && !i.hasFinished {
-			i.setStreamTermination(choice.Termination, choice.FinishReason)
+			termination := choice.Termination
+			if i.hasRefusalContent && refusalSupersedesCompletion(termination, choice.FinishReason) {
+				termination.Cause = model.TerminationCauseRefusal
+			}
+			i.setStreamTermination(termination, choice.FinishReason)
 
 			// Only emit content_block_stop if a content block is currently open
 			if i.hasTextContentStarted || i.hasThinkingContentStarted || i.hasToolContentStarted {
@@ -878,7 +963,11 @@ func (i *MessagesInbound) TransformStream(ctx context.Context, stream *model.Int
 	// It is still a terminal response and must not leave an Anthropic client
 	// waiting indefinitely for message_delta/message_stop.
 	if !i.hasFinished && stream.Termination.HasCause() {
-		i.setStreamTermination(stream.Termination, nil)
+		termination := stream.Termination
+		if i.hasRefusalContent && refusalSupersedesCompletion(termination, nil) {
+			termination.Cause = model.TerminationCauseRefusal
+		}
+		i.setStreamTermination(termination, nil)
 	}
 
 	// Emit terminal events as soon as a terminal reason arrives. Some proxy
@@ -1019,6 +1108,16 @@ func resolveAnthropicStopReason(termination model.TerminationMetadata, finishRea
 	default:
 		return "", nil, false
 	}
+}
+
+func refusalSupersedesCompletion(termination model.TerminationMetadata, finishReason *string) bool {
+	if termination.HasCause() {
+		return termination.Cause == model.TerminationCauseComplete
+	}
+	if finishReason == nil {
+		return true
+	}
+	return model.TerminationFromOpenAICompatFinishReason(finishReason).Cause == model.TerminationCauseComplete
 }
 
 func streamProviderFailure(stream *model.InternalLLMResponse) (model.TerminationMetadata, bool) {
@@ -1208,7 +1307,7 @@ func (i *MessagesInbound) GetInternalResponse(ctx context.Context) (*model.Inter
 
 				// Set refusal if present
 				if delta.Refusal != "" {
-					existingChoice.Message.Refusal = delta.Refusal
+					existingChoice.Message.Refusal += delta.Refusal
 				}
 			}
 

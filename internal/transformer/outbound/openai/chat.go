@@ -401,14 +401,31 @@ func normalizeOpenAICompatFinishReasons(resp *model.InternalLLMResponse) {
 	}
 	for i := range resp.Choices {
 		choice := &resp.Choices[i]
-		if choice.FinishReason == nil {
+		termination := choice.Termination
+		if !termination.HasCause() || termination.Cause == model.TerminationCauseUnknown ||
+			termination.Cause == model.TerminationCauseComplete {
+			if choice.FinishReason != nil {
+				termination = model.TerminationFromOpenAICompatFinishReason(choice.FinishReason)
+			}
+		}
+		message := choice.Message
+		if message == nil {
+			message = choice.Delta
+		}
+		if choice.FinishReason != nil && message != nil && message.Refusal != "" &&
+			(termination.Cause == model.TerminationCauseComplete ||
+				termination.Cause == model.TerminationCauseUnspecified) {
+			termination.Cause = model.TerminationCauseRefusal
+		}
+		if !termination.HasCause() {
 			continue
 		}
-		termination := model.TerminationFromOpenAICompatFinishReason(choice.FinishReason)
-		if !choice.Termination.HasCause() || choice.Termination.Cause == model.TerminationCauseUnknown {
+		if !choice.Termination.HasCause() || choice.Termination.Cause == model.TerminationCauseUnknown ||
+			(choice.Termination.Cause == model.TerminationCauseComplete &&
+				termination.Cause == model.TerminationCauseRefusal) {
 			choice.Termination = termination
 		}
-		if choice.Termination.Cause == model.TerminationCauseTokenLimit &&
+		if choice.Termination.Cause == model.TerminationCauseTokenLimit && choice.FinishReason != nil &&
 			!strings.EqualFold(strings.TrimSpace(*choice.FinishReason), "length") {
 			canonicalLength := "length"
 			choice.FinishReason = &canonicalLength

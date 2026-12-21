@@ -215,9 +215,10 @@ func OpenAICompatFinishReasonForTermination(cause TerminationCause) string {
 		return "tool_calls"
 	case TerminationCauseContentFilter,
 		TerminationCauseRecitation,
-		TerminationCausePromptBlocked,
-		TerminationCauseRefusal:
+		TerminationCausePromptBlocked:
 		return "content_filter"
+	case TerminationCauseRefusal:
+		return "stop"
 	default:
 		return "length"
 	}

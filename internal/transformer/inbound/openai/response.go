@@ -19,6 +19,7 @@ type ResponseInbound struct {
 	hasMessageItemStarted   bool
 	hasReasoningItemStarted bool
 	hasContentPartStarted   bool
+	hasRefusalItemStarted   bool
 	hasFinished             bool
 	responseCompleted       bool
 	termination             model.TerminationMetadata
@@ -29,14 +30,18 @@ type ResponseInbound struct {
 	createdAt  int64
 
 	// Content tracking
-	outputIndex    int
-	contentIndex   int
-	sequenceNumber int
-	currentItemID  string
+	outputIndex         int
+	contentIndex        int
+	sequenceNumber      int
+	currentItemID       string
+	refusalItemID       string
+	refusalOutputIndex  int
+	refusalContentIndex int
 
 	// Content accumulation
 	accumulatedText      strings.Builder
 	accumulatedReasoning strings.Builder
+	accumulatedRefusal   strings.Builder
 
 	// Tool call tracking
 	toolCalls           map[int]*model.ToolCall
@@ -169,6 +174,9 @@ func (i *ResponseInbound) TransformStream(ctx context.Context, stream *model.Int
 			events = append(events, i.handleTextContent(choice.Delta.Content.Content)...)
 		}
 		if choice.Delta != nil {
+			if choice.Delta.Refusal != "" {
+				events = append(events, i.handleRefusalContent(choice.Delta.Refusal)...)
+			}
 			itemEvents, err := i.handleNativeOutput(choice.Delta)
 			if err != nil {
 				return nil, err
@@ -210,7 +218,6 @@ func (i *ResponseInbound) TransformStream(ctx context.Context, stream *model.Int
 			Usage:             convertUsageToResponses(i.usage),
 			Error:             responseError,
 		}
-
 		events = append(events, i.enqueueEvent(&ResponsesStreamEvent{
 			Type:     terminalEventType,
 			Response: response,
@@ -230,6 +237,51 @@ func (i *ResponseInbound) TransformStream(ctx context.Context, stream *model.Int
 	}
 
 	return result, nil
+}
+
+func (i *ResponseInbound) handleRefusalContent(delta string) [][]byte {
+	if delta == "" {
+		return nil
+	}
+	var events [][]byte
+	if i.hasMessageItemStarted {
+		events = append(events, i.closeMessageItem()...)
+	}
+	if i.hasReasoningItemStarted {
+		events = append(events, i.closeReasoningItem()...)
+	}
+	if !i.hasRefusalItemStarted {
+		i.hasRefusalItemStarted = true
+		i.refusalItemID = generateItemID()
+		i.refusalOutputIndex = i.outputIndex
+		events = append(events, i.enqueueEvent(&ResponsesStreamEvent{
+			Type:        "response.output_item.added",
+			OutputIndex: lo.ToPtr(i.refusalOutputIndex),
+			Item: &ResponsesItem{
+				ID:      i.refusalItemID,
+				Type:    "message",
+				Status:  lo.ToPtr("in_progress"),
+				Role:    "assistant",
+				Content: &ResponsesInput{Items: []ResponsesItem{}},
+			},
+		}))
+		events = append(events, i.enqueueEvent(&ResponsesStreamEvent{
+			Type:         "response.content_part.added",
+			ItemID:       &i.refusalItemID,
+			OutputIndex:  lo.ToPtr(i.refusalOutputIndex),
+			ContentIndex: lo.ToPtr(i.refusalContentIndex),
+			Part:         &ResponsesContentPart{Type: "refusal"},
+		}))
+	}
+	i.accumulatedRefusal.WriteString(delta)
+	events = append(events, i.enqueueEvent(&ResponsesStreamEvent{
+		Type:         "response.refusal.delta",
+		ItemID:       &i.refusalItemID,
+		OutputIndex:  lo.ToPtr(i.refusalOutputIndex),
+		ContentIndex: lo.ToPtr(i.refusalContentIndex),
+		Delta:        delta,
+	}))
+	return events
 }
 
 func (i *ResponseInbound) enqueueEvent(ev *ResponsesStreamEvent) []byte {
@@ -646,6 +698,52 @@ func (i *ResponseInbound) closeCurrentOutputItem() [][]byte {
 		}
 	}
 
+	if i.hasRefusalItemStarted {
+		events = append(events, i.closeRefusalItem()...)
+	}
+
+	return events
+}
+
+func (i *ResponseInbound) closeRefusalItem() [][]byte {
+	if !i.hasRefusalItemStarted {
+		return nil
+	}
+	i.hasRefusalItemStarted = false
+	refusal := i.accumulatedRefusal.String()
+	item := ResponsesItem{
+		ID:     i.refusalItemID,
+		Type:   "message",
+		Status: lo.ToPtr("completed"),
+		Role:   "assistant",
+		Content: &ResponsesInput{Items: []ResponsesItem{{
+			Type:    "refusal",
+			Refusal: refusal,
+		}}},
+	}
+	i.rememberCompletedItem(i.refusalOutputIndex, item)
+	var events [][]byte
+	events = append(events, i.enqueueEvent(&ResponsesStreamEvent{
+		Type:         "response.refusal.done",
+		ItemID:       &i.refusalItemID,
+		OutputIndex:  lo.ToPtr(i.refusalOutputIndex),
+		ContentIndex: lo.ToPtr(i.refusalContentIndex),
+		Refusal:      refusal,
+	}))
+	events = append(events, i.enqueueEvent(&ResponsesStreamEvent{
+		Type:         "response.content_part.done",
+		ItemID:       &i.refusalItemID,
+		OutputIndex:  lo.ToPtr(i.refusalOutputIndex),
+		ContentIndex: lo.ToPtr(i.refusalContentIndex),
+		Part:         &ResponsesContentPart{Type: "refusal", Refusal: refusal},
+	}))
+	events = append(events, i.enqueueEvent(&ResponsesStreamEvent{
+		Type:        "response.output_item.done",
+		OutputIndex: lo.ToPtr(i.refusalOutputIndex),
+		Item:        &item,
+	}))
+	i.outputIndex = i.refusalOutputIndex + 1
+	i.accumulatedRefusal.Reset()
 	return events
 }
 
@@ -753,10 +851,9 @@ func (i *ResponseInbound) GetInternalResponse(ctx context.Context) (*model.Inter
 					existingChoice.Message.ToolCalls = mergeToolCallLinear(existingChoice.Message.ToolCalls, toolCall, toolBuilders[choice.Index])
 				}
 
-				// Set refusal if present
-				if delta.Refusal != "" {
-					existingChoice.Message.Refusal = delta.Refusal
-				}
+				// Append refusal deltas just like text and reasoning. Some
+				// providers split one refusal over multiple stream chunks.
+				existingChoice.Message.Refusal += delta.Refusal
 			}
 
 			// Capture finish reason
@@ -867,6 +964,7 @@ type ResponsesItem struct {
 	Type     string          `json:"type,omitempty"`
 	Role     string          `json:"role,omitempty"`
 	Content  *ResponsesInput `json:"content,omitempty"`
+	Refusal  string          `json:"refusal,omitempty"`
 	Status   *string         `json:"status,omitempty"`
 	Text     *string         `json:"text,omitempty"`
 	ImageURL *string         `json:"image_url,omitempty"`
@@ -1048,6 +1146,7 @@ type ResponsesStreamEvent struct {
 	ItemID            *string               `json:"item_id,omitempty"`
 	ContentIndex      *int                  `json:"content_index,omitempty"`
 	Delta             string                `json:"delta,omitempty"`
+	Refusal           string                `json:"refusal,omitempty"`
 	Text              string                `json:"text,omitempty"`
 	Name              string                `json:"name,omitempty"`
 	CallID            string                `json:"call_id,omitempty"`
@@ -1065,18 +1164,22 @@ type ResponsesStreamEvent struct {
 type ResponsesContentPart struct {
 	Type        string                `json:"type"`
 	Text        *string               `json:"text,omitempty"`
+	Refusal     string                `json:"refusal,omitempty"`
 	Annotations []ResponsesAnnotation `json:"annotations,omitempty"`
 }
 
 func (i *ResponseInbound) setStreamTermination(termination model.TerminationMetadata, finishReason *string) {
-	if termination.HasCause() {
-		i.termination = termination
-		i.hasFinished = true
-		return
+	if !termination.HasCause() {
+		termination = terminationForChatFinishReason(finishReason)
 	}
-
-	i.termination = terminationForChatFinishReason(finishReason)
-	i.hasFinished = i.termination.HasCause()
+	if i.accumulatedRefusal.Len() > 0 &&
+		(termination.Cause == model.TerminationCauseUnspecified ||
+			termination.Cause == model.TerminationCauseComplete) {
+		termination.Cause = model.TerminationCauseRefusal
+		termination.Detail = i.accumulatedRefusal.String()
+	}
+	i.termination = termination
+	i.hasFinished = termination.HasCause()
 }
 
 func terminationForChatFinishReason(finishReason *string) model.TerminationMetadata {
@@ -1466,6 +1569,18 @@ func convertToResponsesAPIResponse(resp *model.InternalLLMResponse) (*ResponsesR
 		if message == nil {
 			continue
 		}
+		if message.Refusal != "" {
+			result.Output = append(result.Output, ResponsesItem{
+				ID:     generateItemID(),
+				Type:   "message",
+				Role:   "assistant",
+				Status: lo.ToPtr("completed"),
+				Content: &ResponsesInput{Items: []ResponsesItem{{
+					Type:    "refusal",
+					Refusal: message.Refusal,
+				}}},
+			})
+		}
 
 		// Handle reasoning content
 		if message.ReasoningContent != nil && *message.ReasoningContent != "" {
@@ -1560,6 +1675,16 @@ func convertToResponsesAPIResponse(resp *model.InternalLLMResponse) (*ResponsesR
 			flushTextItems()
 		}
 		sortNativeResponseItems(result.Output[outputStart:], message)
+		if message.Refusal != "" {
+			sort.SliceStable(result.Output[outputStart:], func(left, right int) bool {
+				leftIndex, leftHasIndex := responseItemOrder(result.Output[outputStart+left], message)
+				rightIndex, rightHasIndex := responseItemOrder(result.Output[outputStart+right], message)
+				if leftHasIndex != rightHasIndex {
+					return leftHasIndex
+				}
+				return leftIndex < rightIndex
+			})
+		}
 	}
 
 	// Preserve a provider-level no-candidate terminal result as output: [].
@@ -1587,6 +1712,25 @@ func convertToResponsesAPIResponse(resp *model.InternalLLMResponse) (*ResponsesR
 	}
 
 	return result, nil
+}
+
+func responseItemOrder(item ResponsesItem, message *model.Message) (int, bool) {
+	for _, tool := range message.ToolCalls {
+		if tool.ResponseItem != nil && tool.ResponseItem.ID == item.ID {
+			return tool.Index, true
+		}
+	}
+	for _, image := range message.ImageGenerationCalls {
+		if image.ItemID == item.ID {
+			return image.OutputIndex, true
+		}
+	}
+	for _, part := range appendFinalContentParts(nil, message.Content.MultipleContent, message.Images) {
+		if part.GeneratedImage != nil && part.GeneratedImage.ItemID == item.ID {
+			return part.GeneratedImage.OutputIndex, true
+		}
+	}
+	return 0, false
 }
 
 func terminationForInternalResponse(response *model.InternalLLMResponse) model.TerminationMetadata {
