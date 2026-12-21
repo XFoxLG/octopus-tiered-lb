@@ -161,6 +161,9 @@ func applyErrorPolicy(decision RetryDecision, ch *dbmodel.Channel, statusCode in
 			IsError: true,
 		}
 	}
+	if decision.UpstreamError != nil && decision.UpstreamError.Category == "content_policy" {
+		return decision
+	}
 
 	// 渠道级配置:用户说得很明确,命中即换渠道。
 	if policy.matchesRetryable(statusCode, upstreamText) {
