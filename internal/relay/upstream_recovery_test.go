@@ -81,6 +81,31 @@ func TestProviderContentPolicyErrorIsDeterministic(t *testing.T) {
 	}
 }
 
+func TestMisalignmentPolicyViolationIsDeterministic(t *testing.T) {
+	body := `{"error":{"message":"The request was blocked by misalignment monitoring.","type":"invalid_request_error","code":"misalignment_policy_violation"}}`
+	err := readUpstreamHTTPError(&http.Response{StatusCode: http.StatusForbidden, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, 1024)
+	decision := ClassifyRelayError(http.StatusForbidden, err, false)
+	if decision.Scope != ScopeNone || !decision.SkipFailureAccounting || decision.UpstreamError == nil || decision.UpstreamError.Category != "misalignment_policy_violation" {
+		t.Fatalf("misalignment policy classification = %+v", decision)
+	}
+	if shouldRecordChannelFailure(decision) {
+		t.Fatal("misalignment policy rejection counted as channel failure")
+	}
+
+	retry := applyErrorPolicy(decision, &dbmodel.Channel{
+		RetryableStatusCodes: "403",
+		RetryableKeywords:    "misalignment",
+	}, http.StatusForbidden, err.Error())
+	if retry.Scope != ScopeNone || !retry.SkipFailureAccounting {
+		t.Fatalf("channel retry policy reopened misalignment policy rejection: %+v", retry)
+	}
+
+	recordUpstreamRecovery(91032, 91032, "policy-model", decision)
+	if balancer.IsKeyOnCooldown(91032, 91032, "policy-model") {
+		t.Fatal("misalignment policy rejection placed key on cooldown")
+	}
+}
+
 func TestRecoveryClassificationDoesNotMatchArbitraryErrors(t *testing.T) {
 	for _, err := range []error{errors.New("all accounts exhausted model_cooldown"), context.Canceled, context.DeadlineExceeded} {
 		if evidence := upstreamErrorEvidence(err); evidence != nil {

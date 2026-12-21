@@ -649,18 +649,30 @@ func TestWriteClientTerminalErrorPassthroughKeepsDeterministicRequestErrorGatewa
 
 func TestWriteClientTerminalErrorPassthroughKeepsContentPolicyErrorGatewayPresentation(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	for _, code := range []string{"content_filter", "content_policy_violation"} {
-		t.Run(code, func(t *testing.T) {
+	for _, tc := range []struct {
+		code    string
+		message string
+		status  int
+	}{
+		{code: "content_filter", message: "request was blocked", status: http.StatusBadRequest},
+		{code: "content_policy_violation", message: "request was blocked", status: http.StatusBadRequest},
+		{code: "misalignment_policy_violation", message: "Request was stopped by misalignment monitoring.", status: http.StatusForbidden},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(recorder)
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
-			body := `{"error":{"message":"request was blocked","code":"` + code + `"}}`
-			err := &upstreamHTTPError{statusCode: http.StatusBadRequest, body: body, contentType: "application/json"}
+			body := `{"error":{"message":"` + tc.message + `","code":"` + tc.code + `"}}`
+			err := &upstreamHTTPError{statusCode: tc.status, body: body, contentType: "application/problem+json"}
 			writeClientTerminalError(c, &dbmodel.Channel{
 				ErrorPresentationMode: dbmodel.ChannelErrorPresentationPassthrough,
+				ErrorMessageTemplate:  "rewritten policy response",
 			}, outbound.OutboundTypeOpenAIChat, err.statusCode, err)
-			if recorder.Code != http.StatusBadRequest || recorder.Body.String() != body {
+			if recorder.Code != tc.status || recorder.Body.String() != body {
 				t.Fatalf("policy error presentation = %d %q, want gateway HTTP 400 body %q", recorder.Code, recorder.Body.String(), body)
+			}
+			if got := recorder.Header().Get("Content-Type"); got == err.contentType {
+				t.Fatalf("policy error Content-Type = %q, unexpectedly preserved upstream presentation", got)
 			}
 		})
 	}
