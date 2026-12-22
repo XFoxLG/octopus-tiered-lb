@@ -150,13 +150,11 @@ func normalizeRelayRequestHashBody(rawRequest []byte) []byte {
 		return nil
 	}
 
-	var payload any
-	if err := jsonAPI.Unmarshal(rawRequest, &payload); err != nil {
+	var root map[string]RawMessage
+	if err := jsonAPI.Unmarshal(rawRequest, &root); err != nil {
 		return rawRequest
 	}
-
-	root, ok := payload.(map[string]any)
-	if !ok {
+	if root == nil {
 		return rawRequest
 	}
 
