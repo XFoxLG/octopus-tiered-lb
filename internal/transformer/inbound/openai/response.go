@@ -1211,6 +1211,7 @@ func responsesTerminalEventForTermination(termination model.TerminationMetadata)
 			message = "upstream response failed before completion"
 		}
 		return "response.failed", "failed", nil, &ResponsesError{
+			Code:    termination.ProviderCode,
 			Message: message,
 		}
 	}

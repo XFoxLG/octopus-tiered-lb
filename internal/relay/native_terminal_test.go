@@ -3,16 +3,19 @@ package relay
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
 	appmodel "github.com/lingyuins/octopus/internal/model"
 	"github.com/lingyuins/octopus/internal/transformer/inbound"
 	tm "github.com/lingyuins/octopus/internal/transformer/model"
 	"github.com/lingyuins/octopus/internal/transformer/outbound"
-	"io"
-	"net/http"
-	"strings"
-	"testing"
-	"testing/synctest"
-	"time"
 )
 
 func TestNativeTerminalEndsWithoutSocketEOF(t *testing.T) {
@@ -111,6 +114,130 @@ func TestResponsesBareErrorFrameIsAProviderFailure(t *testing.T) {
 	}
 	if strings.Contains(recorder.Body.String(), "data: [DONE]") {
 		t.Fatalf("Responses failure leaked Chat [DONE]: %s", recorder.Body.String())
+	}
+}
+
+func TestResponsesPolicyCodesAreHedgeTerminalFrames(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code string
+	}{
+		{name: "content_filter", code: "content_filter"},
+		{name: "content_policy_violation", code: "content_policy_violation"},
+		{name: "moderation_blocked", code: "moderation_blocked"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			attempt, recorder := newStreamTestAttempt(t, context.Background())
+			attempt.adapterType = outbound.OutboundTypeOpenAIResponse
+			attempt.outAdapter = outbound.Get(attempt.adapterType)
+			attempt.inAdapter = inbound.Get(inbound.InboundTypeOpenAIResponse)
+			attempt.group = &appmodel.Group{ReasoningBufferStrategy: "buffer"}
+			err := attempt.handleStreamResponse(context.Background(), &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body: io.NopCloser(strings.NewReader(
+					fmt.Sprintf(`data: {"type":"response.failed","response":{"id":"r","status":"failed","error":{"code":%q,"message":"fixture failure"}}}`+"\n\n", tc.code),
+				)),
+			})
+			if err == nil {
+				t.Fatal("provider terminal returned nil")
+			}
+			termination, ok := terminalCauseFromError(err)
+			if !ok || !termination.NoRetry || !customErrorIsDeterministicFailure(termination) {
+				t.Fatalf("policy termination = (%#v, %t), err=%v", termination, ok, err)
+			}
+			if !attempt.hedgeTerminalChunk() {
+				t.Fatal("buffered policy terminal must be eligible to finish its hedge lane")
+			}
+			if got := hedgeMustStop(attempt, http.StatusOK, err); !got {
+				t.Fatal("policy terminal must stop speculative retry")
+			}
+			if body := recorder.Body.String(); !strings.Contains(body, `"code":"`+tc.code+`"`) {
+				t.Fatalf("client Responses terminal lost provider code: %s", body)
+			}
+		})
+	}
+}
+
+func TestResponsesServerErrorCanFailOverThroughHedgeCoordinator(t *testing.T) {
+	var backupStarts atomic.Int32
+	serverErr := errors.New("ordinary upstream failure")
+	backup := func(_ context.Context, emit func(relayHedgeFrame) error) error {
+		return emit(relayHedgeFrame{Payload: []byte("backup"), Visible: true})
+	}
+	primary := func(context.Context, func(relayHedgeFrame) error) error {
+		return serverErr
+	}
+	outcome, hedgeErr := coordinateRelayHedge(context.Background(), time.Hour, primary, func() relayHedgeLane {
+		backupStarts.Add(1)
+		return backup
+	}, func(_ int, frame relayHedgeFrame) error {
+		if string(frame.Payload) != "backup" {
+			t.Fatalf("winner payload = %q", frame.Payload)
+		}
+		return nil
+	})
+	if !outcome.BackupStarted || backupStarts.Load() != 1 || outcome.Winner != 1 || hedgeErr != nil {
+		t.Fatalf("server error did not fail over: outcome=%+v starts=%d err=%v", outcome, backupStarts.Load(), hedgeErr)
+	}
+}
+
+func TestResponsesPolicyFailureDoesNotStartHedgeBackup(t *testing.T) {
+	for _, code := range []string{"content_filter", "content_policy_violation", "moderation_blocked"} {
+		t.Run(code, func(t *testing.T) {
+			var backupStarts atomic.Int32
+			termination := tm.TerminationMetadata{
+				Cause:        tm.TerminationCauseError,
+				ProviderCode: code,
+				NoRetry:      true,
+				Detail:       "blocked",
+			}
+			policyErr := providerTerminalFailureError(termination)
+			responseAdapter := inbound.Get(inbound.InboundTypeOpenAIResponse)
+			finishReason := "error"
+			primary := func(ctx context.Context, emit func(relayHedgeFrame) error) error {
+				payload, err := responseAdapter.TransformStream(ctx, &tm.InternalLLMResponse{
+					ID:     "resp_policy",
+					Model:  "gpt-test",
+					Object: "chat.completion.chunk",
+					Choices: []tm.Choice{{
+						Index:        0,
+						FinishReason: &finishReason,
+						Termination:  termination,
+					}},
+				})
+				if err != nil {
+					return err
+				}
+				if !strings.Contains(string(payload), `"code":"`+code+`"`) {
+					return fmt.Errorf("Responses terminal omitted provider code %q", code)
+				}
+				if err := emit(relayHedgeFrame{Payload: payload, Terminal: true}); err != nil {
+					return err
+				}
+				return &hedgeTerminalError{policyErr}
+			}
+			var delivered string
+			outcome, hedgeErr := coordinateRelayHedge(context.Background(), time.Hour, primary, func() relayHedgeLane {
+				backupStarts.Add(1)
+				return func(context.Context, func(relayHedgeFrame) error) error {
+					t.Fatal("policy terminal must not run backup")
+					return nil
+				}
+			}, func(_ int, frame relayHedgeFrame) error {
+				delivered = string(frame.Payload)
+				return nil
+			})
+			if backupStarts.Load() != 0 || outcome.BackupStarted || outcome.Winner != 0 {
+				t.Fatalf("policy terminal started backup: outcome=%+v starts=%d", outcome, backupStarts.Load())
+			}
+			if !errors.Is(hedgeErr, policyErr) {
+				t.Fatalf("coordinator error = %v, want policy failure", hedgeErr)
+			}
+			if !strings.Contains(delivered, `"code":"`+code+`"`) {
+				t.Fatalf("policy terminal was not delivered before stopping hedge: %s", delivered)
+			}
+		})
 	}
 }
 
