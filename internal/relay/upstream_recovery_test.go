@@ -54,6 +54,7 @@ func TestProviderContentPolicyErrorIsDeterministic(t *testing.T) {
 	}{
 		{"content filter code", "code", "content_filter", http.StatusBadRequest, "request was blocked"},
 		{"content policy violation code", "code", "content_policy_violation", http.StatusBadRequest, "request was blocked"},
+		{"image moderation blocked code", "code", "moderation_blocked", http.StatusBadRequest, "request was blocked"},
 		{"content filter type", "type", "content_filter", http.StatusBadRequest, "request was blocked"},
 		{"unprocessable policy with reasoning text", "code", "content_policy_violation", http.StatusUnprocessableEntity, "Thinking level EXTRA_HIGH is not supported for this model"},
 	} {

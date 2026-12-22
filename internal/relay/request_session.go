@@ -1,6 +1,9 @@
 package relay
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
 	"strconv"
 	"strings"
 
@@ -150,8 +153,14 @@ func normalizeRelayRequestHashBody(rawRequest []byte) []byte {
 		return nil
 	}
 
+	decoder := json.NewDecoder(bytes.NewReader(rawRequest))
+	decoder.UseNumber()
+
 	var payload any
-	if err := jsonAPI.Unmarshal(rawRequest, &payload); err != nil {
+	if err := decoder.Decode(&payload); err != nil {
+		return rawRequest
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
 		return rawRequest
 	}
 
@@ -164,7 +173,7 @@ func normalizeRelayRequestHashBody(rawRequest []byte) []byte {
 	delete(root, "last_event_id")
 	delete(root, "resume_from_sequence")
 
-	normalized, err := jsonAPI.Marshal(root)
+	normalized, err := json.Marshal(root)
 	if err != nil {
 		return rawRequest
 	}
