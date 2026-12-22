@@ -206,6 +206,102 @@ func TestResponseOutboundTransformStreamPreservesFailure(t *testing.T) {
 	}
 }
 
+func TestResponseOutboundPolicyFailuresAreNoRetryMetadata(t *testing.T) {
+	for _, code := range []string{"content_filter", "content_policy_violation", "moderation_blocked"} {
+		for _, tc := range []struct {
+			name   string
+			event  string
+			status string
+			error  string
+			code   string
+			nested bool
+		}{
+			{name: "failed_with_status", event: "response.failed", status: `"status":"failed"`, error: `"error":{"code":"` + code + `","message":"blocked"}`, nested: true},
+			{name: "failed_without_status", event: "response.failed", error: `"error":{"code":"` + code + `","message":"blocked"}`, nested: true},
+			{name: "failed_conflicting_completed_status", event: "response.failed", status: `"status":"completed"`, error: `"error":{"code":"` + code + `","message":"blocked"}`, nested: true},
+			{name: "failed_conflicting_incomplete_status", event: "response.failed", status: `"status":"incomplete"`, error: `"error":{"code":"` + code + `","message":"blocked"}`, nested: true},
+			{name: "error_event_with_top_level_code", event: "error", code: code},
+			{name: "error_event_with_response_status_and_top_level_code", event: "error", status: `"status":"failed"`, code: code, nested: true},
+		} {
+			t.Run(code+"/"+tc.name, func(t *testing.T) {
+				outbound := &ResponseOutbound{}
+				responseError := tc.error
+				if responseError == "" && tc.code != "" {
+					responseError = `"code":"` + tc.code + `","message":"blocked"`
+				}
+				response := `"id":"resp_1"`
+				if tc.status != "" {
+					response += "," + tc.status
+				}
+				if responseError != "" {
+					response += "," + responseError
+				}
+				eventPayload := `{"type":"` + tc.event + `"`
+				if tc.code != "" {
+					eventPayload += `,"code":"` + tc.code + `","message":"blocked"`
+				}
+				if tc.nested {
+					eventPayload += `,"response":{` + response + `}`
+				}
+				eventPayload += `}`
+				internalResponse, err := outbound.TransformStream(context.Background(), []byte(eventPayload))
+				if err != nil {
+					t.Fatalf("transform policy failure: %v", err)
+				}
+				if internalResponse == nil || !internalResponse.SawTerminalEvent {
+					t.Fatalf("policy failure = %#v, want terminal event", internalResponse)
+				}
+				if internalResponse.Termination.Cause != model.TerminationCauseError || !internalResponse.Termination.NoRetry {
+					t.Fatalf("policy termination = %#v, want provider error with NoRetry", internalResponse.Termination)
+				}
+				if internalResponse.Termination.ProviderCode != code {
+					t.Fatalf("provider code = %q, want %q", internalResponse.Termination.ProviderCode, code)
+				}
+			})
+		}
+	}
+
+	outbound := &ResponseOutbound{}
+	internalResponse, err := outbound.TransformStream(context.Background(), []byte(`{
+		"type":"response.failed",
+		"response":{
+			"id":"resp_1",
+			"status":"failed",
+			"error":{"code":"server_error","message":"upstream failed"}
+		}
+	}`))
+	if err != nil {
+		t.Fatalf("transform ordinary failure: %v", err)
+	}
+	if internalResponse == nil || internalResponse.Termination.NoRetry {
+		t.Fatalf("ordinary provider failure must remain retryable: %#v", internalResponse)
+	}
+}
+
+func TestResponseOutboundNonStreamingPolicyFailuresAreNoRetryMetadata(t *testing.T) {
+	for _, code := range []string{"content_filter", "content_policy_violation", "moderation_blocked"} {
+		t.Run(code, func(t *testing.T) {
+			internalResponse := convertToLLMResponseFromResponses(&ResponsesResponse{
+				Status: lo.ToPtr("failed"),
+				Error:  &ResponsesError{Code: code, Message: "blocked"},
+			})
+			if internalResponse.Termination.Cause != model.TerminationCauseError ||
+				internalResponse.Termination.ProviderCode != code ||
+				!internalResponse.Termination.NoRetry {
+				t.Fatalf("non-stream policy termination = %#v", internalResponse.Termination)
+			}
+		})
+	}
+
+	internalResponse := convertToLLMResponseFromResponses(&ResponsesResponse{
+		Status: lo.ToPtr("failed"),
+		Error:  &ResponsesError{Code: "server_error", Message: "upstream failed"},
+	})
+	if internalResponse.Termination.NoRetry {
+		t.Fatalf("ordinary non-stream provider failure must remain retryable: %#v", internalResponse.Termination)
+	}
+}
+
 func TestResponseOutboundDecodesRefusalOutputItemAndStream(t *testing.T) {
 	response := convertToLLMResponseFromResponses(&ResponsesResponse{
 		ID:     "resp_refusal",

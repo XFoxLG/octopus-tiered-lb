@@ -450,6 +450,9 @@ func matchCustomErrorRule(rules []CustomErrorRule, channelType outbound.Outbound
 // 这类失败对同一请求重发必然得到同一结果，重试只会浪费资源；自定义重试
 // 白名单不得覆盖它们（关键词不能凌驾于 TerminationCause 之上）。
 func customErrorIsDeterministicFailure(termination model.TerminationMetadata) bool {
+	if termination.NoRetry {
+		return true
+	}
 	switch termination.Cause {
 	case model.TerminationCauseContextExhausted,
 		model.TerminationCauseContentFilter,

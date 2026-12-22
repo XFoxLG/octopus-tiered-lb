@@ -145,9 +145,43 @@ func TestRawContentFilterTerminalPreservesWireAndReturnsTypedFailure(t *testing.
 			t.Fatal("passthrough protocol terminal was not marked as committed")
 		}
 		if !customErrorIsDeterministicFailure(termination) {
-			t.Fatal("content_filter must remain a deterministic provider terminal")
+			t.Fatal("raw content_filter must remain terminal for gateway retry policy")
 		}
 	})
+}
+
+func TestRawResponsesPolicyFailurePreservesWireAndRetryClassification(t *testing.T) {
+	attempt, recorder := newStreamTestAttempt(t, context.Background())
+	attempt.adapterType = outbound.OutboundTypePassthrough
+	attempt.outAdapter = outbound.Get(attempt.adapterType)
+	attempt.inAdapter = inbound.Get(inbound.InboundTypeOpenAIResponse)
+	attempt.internalRequest.RawAPIFormat = tmodel.APIFormatOpenAIResponse
+	attempt.internalRequest.RawRequest = []byte(`{"model":"stub-model","input":"fixture","stream":true}`)
+	if _, err := attempt.outAdapter.TransformRequest(
+		context.Background(),
+		attempt.internalRequest,
+		"https://upstream.example/v1",
+		"",
+	); err != nil {
+		t.Fatalf("initialize passthrough response delegate: %v", err)
+	}
+
+	wire := "data: {\"type\":\"response.failed\",\"response\":{\"id\":\"r\",\"status\":\"failed\",\"error\":{\"code\":\"content_policy_violation\",\"message\":\"blocked\"}}}\r\n\r\n"
+	err := attempt.handleStreamResponse(context.Background(), &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader(wire)),
+	})
+	termination, ok := terminalCauseFromError(err)
+	if !ok || !termination.NoRetry || !customErrorIsDeterministicFailure(termination) {
+		t.Fatalf("passthrough termination = (%#v, %t), err=%v", termination, ok, err)
+	}
+	if got := recorder.Body.String(); got != wire {
+		t.Fatalf("passthrough SSE changed:\n got: %q\nwant: %q", got, wire)
+	}
+	if !attempt.streamOutputWasCommitted() {
+		t.Fatal("raw provider terminal was not committed")
+	}
 }
 
 func TestResponsesContentFilterTerminalKeepsBodyAndIncompleteReason(t *testing.T) {

@@ -166,6 +166,13 @@ type TerminationMetadata struct {
 	// Detail is an optional provider-supplied elaboration, such as an OpenAI
 	// Responses incomplete_details reason or an error message.
 	Detail string `json:"-"`
+
+	// ProviderCode is a structured provider error code retained for the
+	// protocol-native client terminal. Relay classification uses NoRetry.
+	ProviderCode string `json:"-"`
+
+	// NoRetry marks a provider terminal that must not be retried.
+	NoRetry bool `json:"-"`
 }
 
 // HasCause reports whether a canonical cause was decoded.

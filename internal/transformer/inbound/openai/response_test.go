@@ -77,6 +77,46 @@ func TestResponseInboundTransformStreamEmitsFailedForError(t *testing.T) {
 	}
 }
 
+func TestResponseInboundPreservesProviderFailureCode(t *testing.T) {
+	inbound := &ResponseInbound{}
+	finishReason := "error"
+	streamPayload, err := inbound.TransformStream(context.Background(), &model.InternalLLMResponse{
+		ID:     "resp_1",
+		Model:  "gpt-test",
+		Object: "chat.completion.chunk",
+		Choices: []model.Choice{{
+			Index:        0,
+			FinishReason: &finishReason,
+			Termination: model.TerminationMetadata{
+				Cause:        model.TerminationCauseError,
+				ProviderCode: "content_policy_violation",
+				Detail:       "blocked",
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("transform stream: %v", err)
+	}
+	if !strings.Contains(string(streamPayload), `"code":"content_policy_violation"`) {
+		t.Fatalf("Responses terminal lost provider code: %s", streamPayload)
+	}
+
+	response, err := convertToResponsesAPIResponse(&model.InternalLLMResponse{
+		ID: "resp_1",
+		Termination: model.TerminationMetadata{
+			Cause:        model.TerminationCauseError,
+			ProviderCode: "content_policy_violation",
+			Detail:       "blocked",
+		},
+	})
+	if err != nil {
+		t.Fatalf("convert non-stream failure: %v", err)
+	}
+	if response.Error == nil || response.Error.Code != "content_policy_violation" {
+		t.Fatalf("Responses failure error = %#v, want provider code", response.Error)
+	}
+}
+
 func TestResponseInboundRendersTransportInterruptionAsErrorEvent(t *testing.T) {
 	inbound := &ResponseInbound{sequenceNumber: 4}
 	streamPayload, err := inbound.TransformStreamInterruption(context.Background(), context.DeadlineExceeded)

@@ -552,11 +552,15 @@ func (ra *relayAttempt) attempt() attemptResult {
 
 	// 检查是否已写入流式响应
 	written := ra.streamOutputWasCommitted()
+	deterministicFailure := false
+	if termination, ok := terminalCauseFromError(fwdErr); ok {
+		deterministicFailure = customErrorIsDeterministicFailure(termination)
+	}
 
 	// 确定性失败豁免（Sub2API #3857 语义）：上游已声明这是确定性失败
 	//（如 context_length_exceeded、content_filter、refusal），对同一请求重发
 	//必然得到同一结果。直接终态，不进入默认分类，更不被自定义重试白名单覆盖。
-	if termination, ok := terminalCauseFromError(fwdErr); ok && customErrorIsDeterministicFailure(termination) {
+	if deterministicFailure {
 		ra.collectResponse()
 		span.End(dbmodel.AttemptFailed, statusCode, "deterministic provider failure, no retry")
 		return attemptResult{
@@ -1797,12 +1801,12 @@ func (ra *relayAttempt) handleStreamResponse(ctx context.Context, response *http
 		}
 		flushBackground()
 		flushNotice()
-		// A provider refusal, prompt block, pause_turn, or context exhaustion
+		// A provider refusal, prompt block, pause_turn, content policy error, or context exhaustion
 		// must be delivered as-is rather than retried with the identical
 		// request. Other empty buffered streams remain eligible for the
 		// existing no-output retry policy.
 		acceptedTokenLimit := ra.streamTermination.Cause == model.TerminationCauseTokenLimit
-		canReplayEmptyOutput := !acceptedTokenLimit && (!ra.streamTermination.HasCause() ||
+		canReplayEmptyOutput := !acceptedTokenLimit && !ra.streamTermination.NoRetry && (!ra.streamTermination.HasCause() ||
 			(!ra.streamTermination.Cause.IsProviderFailure() &&
 				ra.streamTermination.Cause.AllowsIdenticalReplay() &&
 				!ra.streamTermination.Cause.IsProviderRefusal()))

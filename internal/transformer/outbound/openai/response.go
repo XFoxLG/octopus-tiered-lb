@@ -1090,6 +1090,23 @@ func terminationForResponsesStreamEvent(streamEvent *ResponsesStreamEvent) model
 			streamEvent.Response.IncompleteDetails,
 			streamEvent.Response.Error,
 		)
+		isFailureEvent := streamEvent.Type == "response.failed" || streamEvent.Type == "error"
+		if isFailureEvent {
+			termination.Cause = model.TerminationCauseError
+			termination.ProviderReason = streamEvent.Type
+			if streamEvent.Response.Error != nil {
+				termination.Detail = streamEvent.Response.Error.Message
+				termination.ProviderCode = streamEvent.Response.Error.Code
+			}
+			if termination.ProviderCode == "" {
+				termination.ProviderCode = streamEvent.Code
+			}
+			if termination.Detail == "" {
+				termination.Detail = streamEvent.Message
+			}
+		}
+		termination.NoRetry = (isFailureEvent || termination.Cause == model.TerminationCauseError) &&
+			isResponsesContentPolicyError(termination.ProviderCode)
 		if termination.HasCause() {
 			return termination
 		}
@@ -1097,6 +1114,8 @@ func terminationForResponsesStreamEvent(streamEvent *ResponsesStreamEvent) model
 			return model.TerminationMetadata{
 				Cause:          model.TerminationCauseError,
 				ProviderReason: streamEvent.Type,
+				ProviderCode:   streamEvent.Response.Error.Code,
+				NoRetry:        termination.NoRetry,
 				Detail:         streamEvent.Response.Error.Message,
 			}
 		}
@@ -1109,9 +1128,15 @@ func terminationForResponsesStreamEvent(streamEvent *ResponsesStreamEvent) model
 			ProviderReason: "incomplete",
 		}
 	case "response.failed", "error":
+		providerCode := streamEvent.Code
+		if providerCode == "" && streamEvent.Response != nil && streamEvent.Response.Error != nil {
+			providerCode = streamEvent.Response.Error.Code
+		}
 		return model.TerminationMetadata{
 			Cause:          model.TerminationCauseError,
 			ProviderReason: streamEvent.Type,
+			ProviderCode:   providerCode,
+			NoRetry:        isResponsesContentPolicyError(providerCode),
 			Detail:         streamEvent.Message,
 		}
 	default:
@@ -1130,7 +1155,22 @@ func responsesTerminationForStatus(status *string, incompleteDetails *ResponsesI
 	if responseError != nil {
 		message = responseError.Message
 	}
-	return model.TerminationFromResponsesStatus(status, reason, message)
+	termination := model.TerminationFromResponsesStatus(status, reason, message)
+	if responseError != nil {
+		termination.ProviderCode = responseError.Code
+		termination.NoRetry = termination.Cause == model.TerminationCauseError &&
+			isResponsesContentPolicyError(responseError.Code)
+	}
+	return termination
+}
+
+func isResponsesContentPolicyError(code string) bool {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "content_filter", "content_policy_violation", "moderation_blocked":
+		return true
+	default:
+		return false
+	}
 }
 
 func responsesRefusalText(output []ResponsesItem) string {
