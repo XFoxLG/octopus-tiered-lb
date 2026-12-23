@@ -48,7 +48,7 @@ func TerminationFromGeminiFinishReason(providerReason string) (TerminationMetada
 	case "RECITATION", "IMAGE_RECITATION":
 		termination.Cause = TerminationCauseRecitation
 	case "LANGUAGE":
-		termination.Cause = TerminationCauseUnknown
+		termination.Cause = TerminationCauseContentFilter
 	case "MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL":
 		termination.Cause = TerminationCauseMalformedToolCall
 	case "NO_IMAGE":
