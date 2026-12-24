@@ -78,6 +78,9 @@ func formatChatStreamProviderError(termination model.TerminationMetadata) ([]byt
 	if code := strings.TrimSpace(termination.ProviderCode); code != "" {
 		errorPayload["code"] = code
 	}
+	if len(termination.ProviderDetails) > 0 {
+		errorPayload["details"] = termination.ProviderDetails
+	}
 	payload, err := transformer.Marshal(map[string]any{"error": errorPayload})
 	if err != nil {
 		return nil, err

@@ -13,6 +13,7 @@ import (
 
 	"github.com/lingyuins/octopus/internal/model"
 	"github.com/lingyuins/octopus/internal/relay/balancer"
+	transformermodel "github.com/lingyuins/octopus/internal/transformer/model"
 	"github.com/lingyuins/octopus/internal/utils/json"
 )
 
@@ -128,6 +129,7 @@ func retryAfterSeconds(seconds int64) time.Duration {
 type providerErrorFields struct {
 	code, typ, message string
 	resetSeconds       json.RawMessage
+	details            map[string]any
 }
 
 // Only real HTTP error objects are eligible. Local cancellation/timeouts and
@@ -149,6 +151,7 @@ func upstreamErrorFields(err *upstreamHTTPError) (providerErrorFields, bool) {
 	fields.code = errorScalar(root["code"])
 	_ = json.Unmarshal(root["type"], &fields.typ)
 	_ = json.Unmarshal(root["message"], &fields.message)
+	_ = stdjson.Unmarshal(root["details"], &fields.details)
 	fields.resetSeconds = root["reset_seconds"]
 	return fields, fields.code != "" || fields.typ != "" || fields.message != ""
 }
@@ -190,7 +193,10 @@ func upstreamErrorEvidence(err error) *model.RelayUpstreamError {
 	}
 	fields, validFields := upstreamErrorFields(upstream)
 	evidence := &model.RelayUpstreamError{StatusCode: upstream.statusCode, Code: fields.code, Type: fields.typ, Source: "upstream_http_error"}
-	if validFields && isProviderMisalignmentPolicyViolation(upstream.statusCode, fields) {
+	if validFields && upstream.statusCode == http.StatusTooManyRequests &&
+		transformermodel.IsAnthropicEnforcedSpendLimit(fields.typ, fields.details) {
+		evidence.Category = "enforced_spend_limit"
+	} else if validFields && isProviderMisalignmentPolicyViolation(upstream.statusCode, fields) {
 		evidence.Category = "misalignment_policy_violation"
 	} else if validFields && isProviderContentPolicyError(upstream.statusCode, fields) {
 		evidence.Category = "content_policy"
@@ -247,7 +253,7 @@ func recordUpstreamRecovery(channelID, keyID int, modelName string, decision Ret
 	}
 	if e := decision.UpstreamError; e != nil {
 		switch e.Category {
-		case "insufficient_balance", "protocol_no_route", "region_restricted", "model_unavailable", "invalid_request", "reasoning_incompatible", "content_policy", "misalignment_policy_violation":
+		case "insufficient_balance", "protocol_no_route", "region_restricted", "model_unavailable", "invalid_request", "reasoning_incompatible", "content_policy", "misalignment_policy_violation", "enforced_spend_limit":
 			return
 		}
 	}
@@ -279,7 +285,7 @@ func classifyStructuredUpstreamError(status int, err error) (RetryDecision, bool
 		d.Scope = ScopeNextChannel
 	case "reasoning_incompatible":
 		d.Scope = ScopeNextChannel
-	case "content_policy", "misalignment_policy_violation":
+	case "content_policy", "misalignment_policy_violation", "enforced_spend_limit":
 		d.Scope = ScopeNone
 	case "invalid_request":
 		d.Scope = ScopeNone

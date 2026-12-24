@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Relay**: preserve structured upstream `details` in Anthropic error events and OpenAI-compatible Chat/Responses error envelopes. Anthropic `rate_limit_error` with `details.error_code=enforced_spend_limit_reached` is treated as a deterministic organization spend-cap failure, so it stops retry and skips key/channel failure accounting. Other rate-limit codes keep the existing retry behavior.
 ## [v2.8.10] - 2026-10-14
 
 ### 🚀 Features

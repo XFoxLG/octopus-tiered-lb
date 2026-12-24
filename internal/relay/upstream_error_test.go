@@ -52,6 +52,18 @@ func TestClassifyRelayErrorDistinguishesChannelWide429(t *testing.T) {
 	}
 }
 
+func TestAnthropicEnforcedSpendLimitHTTPErrorSkipsRetryAndRecovery(t *testing.T) {
+	body := `{"type":"error","error":{"type":"rate_limit_error","message":"Spend cap reached","details":{"error_code":"enforced_spend_limit_reached"}}}`
+	err := &upstreamHTTPError{statusCode: http.StatusTooManyRequests, body: body}
+	decision := ClassifyRelayError(http.StatusTooManyRequests, err, false)
+	if decision.Scope != ScopeNone || !decision.SkipFailureAccounting {
+		t.Fatalf("enforced spend-limit decision = %+v, want no retry with skipped accounting", decision)
+	}
+	if evidence := decision.UpstreamError; evidence == nil || evidence.Category != "enforced_spend_limit" {
+		t.Fatalf("spend-limit evidence = %+v, want enforced_spend_limit", evidence)
+	}
+}
+
 func TestRateLimitHoldUsesProviderRetryAfterWithinBudget(t *testing.T) {
 	cfg := rateLimitHoldConfig{Enabled: true, Interval: 10 * time.Second, MaxWait: 60 * time.Second}
 	decision := RetryDecision{

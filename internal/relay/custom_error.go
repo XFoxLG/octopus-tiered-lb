@@ -163,7 +163,7 @@ func applyErrorPolicy(decision RetryDecision, ch *dbmodel.Channel, statusCode in
 	}
 	if decision.UpstreamError != nil {
 		switch decision.UpstreamError.Category {
-		case "content_policy", "misalignment_policy_violation":
+		case "content_policy", "misalignment_policy_violation", "enforced_spend_limit":
 			return decision
 		}
 	}
