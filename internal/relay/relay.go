@@ -439,6 +439,7 @@ func (ra *relayAttempt) attempt() attemptResult {
 
 	// 转发请求
 	statusCode, fwdErr, selectedSpan := ra.forwardWithOptionalHedge(span)
+	statusCode = providerHTTPStatusCode(statusCode, fwdErr)
 	span = selectedSpan
 	ra.metrics.SelectedAttempt = ra.logAttemptNumber
 	if trace := ra.metrics.RequestTrace; trace != nil {
@@ -552,10 +553,8 @@ func (ra *relayAttempt) attempt() attemptResult {
 
 	// 检查是否已写入流式响应
 	written := ra.streamOutputWasCommitted()
-	deterministicFailure := false
-	if termination, ok := terminalCauseFromError(fwdErr); ok {
-		deterministicFailure = customErrorIsDeterministicFailure(termination)
-	}
+	termination, hasTerminal := terminalCauseFromError(fwdErr)
+	deterministicFailure := hasTerminal && customErrorIsDeterministicFailure(termination)
 
 	// 确定性失败豁免（Sub2API #3857 语义）：上游已声明这是确定性失败
 	//（如 context_length_exceeded、content_filter、refusal），对同一请求重发
@@ -788,6 +787,21 @@ func parseRequest(inboundType inbound.InboundType, c *gin.Context) (*model.Inter
 }
 
 // forward 转发请求到上游服务
+func providerHTTPStatusCode(statusCode int, err error) int {
+	termination, ok := terminalCauseFromError(err)
+	if ok && termination.UpstreamStreamError && termination.ProviderHTTPStatus != 0 {
+		return termination.ProviderHTTPStatus
+	}
+	return statusCode
+}
+
+func recoveryProbeResult(statusCode int, err error) (int, bool) {
+	termination, providerTerminal := terminalCauseFromError(err)
+	statusCode = providerHTTPStatusCode(statusCode, err)
+	succeeded := err == nil || (statusCode >= 200 && statusCode < 300 && providerTerminal && !termination.UpstreamStreamError)
+	return statusCode, succeeded
+}
+
 func (ra *relayAttempt) forward() (statusCode int, resultErr error) {
 	ctx := ra.operationCtx
 
@@ -809,6 +823,7 @@ func (ra *relayAttempt) forward() (statusCode int, resultErr error) {
 	stopRecoveryCancel := context.AfterFunc(ctx, func() { finishRecovery(false) })
 	defer func() {
 		stopRecoveryCancel()
+		statusCode, recoverySucceeded := recoveryProbeResult(statusCode, resultErr)
 		decision := ClassifyRelayError(statusCode, resultErr, false)
 		if ra.taskState != nil && resultErr != nil {
 			decision = taskRetryDecision(statusCode, resultErr, false)
@@ -819,8 +834,7 @@ func (ra *relayAttempt) forward() (statusCode int, resultErr error) {
 		if trace := relayRequestTraceFromContext(ra.c); trace != nil {
 			trace.recordUpstreamError(ra.logAttemptNumber, resultErr)
 		}
-		_, providerTerminal := terminalCauseFromError(resultErr)
-		finishRecovery(resultErr == nil || (statusCode >= 200 && statusCode < 300 && providerTerminal))
+		finishRecovery(recoverySucceeded)
 	}()
 	requestForOutbound := ra.internalRequest
 	if trace := relayRequestTraceFromContext(ra.c); trace != nil {
@@ -2487,6 +2501,14 @@ func (ra *relayAttempt) transformStreamData(ctx context.Context, data string) ([
 	ra.recordStreamTermination(internalStream)
 	if !queueNoticePrefix {
 		ra.observeOutputText(streamChunkVisibleBytes(internalStream) > 0)
+	}
+	if termination, providerFailure := responseProviderFailure(internalStream); providerFailure &&
+		ra.adapterType == outbound.OutboundTypeAnthropic && termination.UpstreamStreamError &&
+		!termination.NoRetry && !ra.canPassthroughStream() && !ra.streamOutputWasCommitted() {
+		// A provider can send an error event after HTTP 200. When no semantic
+		// frame has reached the client or replay session, let the normal route
+		// loop recover before the inbound adapter renders a terminal error.
+		return nil, false, providerTerminalFailureError(termination)
 	}
 	if ra.canPassthroughStream() {
 		// Aggregation is observational; the inbound renderer cannot rewrite raw frames.

@@ -336,7 +336,7 @@ type ImageSource struct {
 // StreamEvent represents events in Anthropic streaming response.
 type StreamEvent struct {
 	// Any of "message_start", "message_delta", "message_stop", "content_block_start",
-	// "content_block_delta", "content_block_stop".
+	// "content_block_delta", "content_block_stop", "ping", or "error".
 	Type string `json:"type"`
 
 	// Message will be present if type is "message_start".
@@ -350,6 +350,9 @@ type StreamEvent struct {
 
 	// Delta will be present if type is "message_delta" or "content_block_delta".
 	Delta *StreamDelta `json:"delta,omitempty"`
+
+	// Error is present when type is "error".
+	Error *ErrorDetail `json:"error,omitempty"`
 
 	Usage *Usage `json:"usage,omitempty"`
 }

@@ -63,6 +63,28 @@ func (i *ChatInbound) TransformResponse(ctx context.Context, response *model.Int
 	return body, nil
 }
 
+func formatChatStreamProviderError(termination model.TerminationMetadata) ([]byte, error) {
+	message := strings.TrimSpace(termination.Detail)
+	if message == "" {
+		message = strings.TrimSpace(termination.ProviderReason)
+	}
+	if message == "" {
+		message = "upstream provider reported a terminal failure"
+	}
+	errorPayload := map[string]any{
+		"message": message,
+		"type":    "api_error",
+	}
+	if code := strings.TrimSpace(termination.ProviderCode); code != "" {
+		errorPayload["code"] = code
+	}
+	payload, err := transformer.Marshal(map[string]any{"error": errorPayload})
+	if err != nil {
+		return nil, err
+	}
+	return []byte("event: error\ndata: " + string(payload) + "\n\n"), nil
+}
+
 func (i *ChatInbound) TransformStream(ctx context.Context, stream *model.InternalLLMResponse) ([]byte, error) {
 	if stream.Object == "[DONE]" {
 		return []byte("data: [DONE]\n\n"), nil
@@ -70,6 +92,9 @@ func (i *ChatInbound) TransformStream(ctx context.Context, stream *model.Interna
 
 	// Store the chunk for aggregation
 	i.streamChunks = append(i.streamChunks, stream)
+	if stream.Termination.Cause == model.TerminationCauseError && stream.Termination.UpstreamStreamError {
+		return formatChatStreamProviderError(stream.Termination)
+	}
 	streamForWire := normalizeChatRefusalFinishReasons(
 		materializeResponseTerminationForChat(stream, true),
 	)
