@@ -1133,8 +1133,9 @@ type ResponsesUsage struct {
 }
 
 type ResponsesError struct {
-	Code    string `json:"code,omitempty"`
-	Message string `json:"message"`
+	Code    string         `json:"code,omitempty"`
+	Message string         `json:"message"`
+	Details map[string]any `json:"details,omitempty"`
 }
 
 type ResponsesStreamEvent struct {
@@ -1213,6 +1214,7 @@ func responsesTerminalEventForTermination(termination model.TerminationMetadata)
 		return "response.failed", "failed", nil, &ResponsesError{
 			Code:    termination.ProviderCode,
 			Message: message,
+			Details: termination.ProviderDetails,
 		}
 	}
 }

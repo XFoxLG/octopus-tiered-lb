@@ -167,9 +167,12 @@ type TerminationMetadata struct {
 	// Responses incomplete_details reason or an error message.
 	Detail string `json:"-"`
 
-	// ProviderCode is a structured provider error code retained for the
+	// ProviderCode is the provider's error type/code retained for the
 	// protocol-native client terminal. Relay classification uses NoRetry.
 	ProviderCode string `json:"-"`
+
+	// ProviderDetails retains structured provider-specific error details.
+	ProviderDetails map[string]any `json:"-"`
 
 	// NoRetry marks a provider terminal that must not be retried.
 	NoRetry bool `json:"-"`
@@ -179,6 +182,13 @@ type TerminationMetadata struct {
 
 	// ProviderHTTPStatus is the HTTP status associated with a typed provider error.
 	ProviderHTTPStatus int `json:"-"`
+}
+
+// IsAnthropicEnforcedSpendLimit identifies Anthropic's enforced spend-cap error
+// using the exact provider type and nested error code.
+func IsAnthropicEnforcedSpendLimit(errorType string, details map[string]any) bool {
+	code, _ := details["error_code"].(string)
+	return errorType == "rate_limit_error" && code == "enforced_spend_limit_reached"
 }
 
 // HasCause reports whether a canonical cause was decoded.

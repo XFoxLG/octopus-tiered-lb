@@ -1176,7 +1176,7 @@ func transformAnthropicStreamProviderFailure(termination model.TerminationMetada
 	if termination.UpstreamStreamError && strings.TrimSpace(termination.ProviderCode) != "" {
 		errorType = strings.TrimSpace(termination.ProviderCode)
 	}
-	return formatAnthropicStreamErrorWithType(errorType, message)
+	return formatAnthropicStreamErrorWithDetails(errorType, message, termination.ProviderDetails)
 }
 
 // TransformStreamInterruption renders a relay-owned interruption using the
@@ -1195,6 +1195,10 @@ func formatAnthropicStreamError(message string) ([]byte, error) {
 }
 
 func formatAnthropicStreamErrorWithType(errorType, message string) ([]byte, error) {
+	return formatAnthropicStreamErrorWithDetails(errorType, message, nil)
+}
+
+func formatAnthropicStreamErrorWithDetails(errorType, message string, details map[string]any) ([]byte, error) {
 	payload := struct {
 		Type      string      `json:"type"`
 		Error     ErrorDetail `json:"error"`
@@ -1204,6 +1208,7 @@ func formatAnthropicStreamErrorWithType(errorType, message string) ([]byte, erro
 		Error: ErrorDetail{
 			Type:    errorType,
 			Message: message,
+			Details: details,
 		},
 	}
 	data, err := transformer.Marshal(payload)

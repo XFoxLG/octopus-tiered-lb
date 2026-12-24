@@ -322,10 +322,11 @@ func (o *MessageOutbound) TransformStream(ctx context.Context, eventData []byte)
 				Cause:               model.TerminationCauseError,
 				ProviderReason:      streamEvent.Type,
 				ProviderCode:        streamEvent.Error.Type,
+				ProviderDetails:     streamEvent.Error.Details,
 				Detail:              streamEvent.Error.Message,
 				UpstreamStreamError: true,
 				ProviderHTTPStatus:  anthropicStreamErrorHTTPStatus(streamEvent.Error.Type),
-				NoRetry:             anthropicStreamErrorMustNotRetry(streamEvent.Error.Type),
+				NoRetry:             anthropicStreamErrorMustNotRetry(streamEvent.Error.Type, streamEvent.Error.Details),
 			},
 		}, nil
 
@@ -367,7 +368,10 @@ func anthropicStreamErrorHTTPStatus(errorType string) int {
 	}
 }
 
-func anthropicStreamErrorMustNotRetry(errorType string) bool {
+func anthropicStreamErrorMustNotRetry(errorType string, details map[string]any) bool {
+	if model.IsAnthropicEnforcedSpendLimit(errorType, details) {
+		return true
+	}
 	switch strings.ToLower(strings.TrimSpace(errorType)) {
 	case "invalid_request_error", "content_filter", "content_policy_violation", "moderation_blocked":
 		return true
