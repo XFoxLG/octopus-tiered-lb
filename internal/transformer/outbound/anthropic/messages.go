@@ -309,11 +309,71 @@ func (o *MessageOutbound) TransformStream(ctx context.Context, eventData []byte)
 	case "content_block_stop", "ping":
 		return nil, nil
 
+	case "error":
+		if streamEvent.Error == nil || strings.TrimSpace(streamEvent.Error.Type) == "" || strings.TrimSpace(streamEvent.Error.Message) == "" {
+			return nil, fmt.Errorf("Anthropic stream error event is missing error type or message")
+		}
+		return &model.InternalLLMResponse{
+			ID:               o.streamID,
+			Model:            o.streamModel,
+			Object:           "chat.completion.chunk",
+			SawTerminalEvent: true,
+			Termination: model.TerminationMetadata{
+				Cause:               model.TerminationCauseError,
+				ProviderReason:      streamEvent.Type,
+				ProviderCode:        streamEvent.Error.Type,
+				Detail:              streamEvent.Error.Message,
+				UpstreamStreamError: true,
+				ProviderHTTPStatus:  anthropicStreamErrorHTTPStatus(streamEvent.Error.Type),
+				NoRetry:             anthropicStreamErrorMustNotRetry(streamEvent.Error.Type),
+			},
+		}, nil
+
 	default:
 		return nil, nil
 	}
 
 	return resp, nil
+}
+
+func anthropicStreamErrorHTTPStatus(errorType string) int {
+	switch strings.ToLower(strings.TrimSpace(errorType)) {
+	case "invalid_request_error":
+		return http.StatusBadRequest
+	case "authentication_error":
+		return http.StatusUnauthorized
+	case "billing_error":
+		return http.StatusPaymentRequired
+	case "permission_error":
+		return http.StatusForbidden
+	case "not_found_error":
+		return http.StatusNotFound
+	case "conflict_error":
+		return http.StatusConflict
+	case "request_too_large":
+		return http.StatusRequestEntityTooLarge
+	case "rate_limit_error":
+		return http.StatusTooManyRequests
+	case "api_error":
+		return http.StatusInternalServerError
+	case "timeout_error":
+		return http.StatusGatewayTimeout
+	case "overloaded_error":
+		return 529
+	case "content_filter", "content_policy_violation", "moderation_blocked":
+		return http.StatusBadRequest
+	default:
+		return 0
+	}
+}
+
+func anthropicStreamErrorMustNotRetry(errorType string) bool {
+	switch strings.ToLower(strings.TrimSpace(errorType)) {
+	case "invalid_request_error", "content_filter", "content_policy_violation", "moderation_blocked":
+		return true
+	default:
+		return false
+	}
 }
 
 // convertToAnthropicRequest converts internal LLM request to Anthropic format

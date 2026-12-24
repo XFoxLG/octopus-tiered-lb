@@ -173,6 +173,12 @@ type TerminationMetadata struct {
 
 	// NoRetry marks a provider terminal that must not be retried.
 	NoRetry bool `json:"-"`
+
+	// UpstreamStreamError marks an error decoded from a provider SSE error event.
+	UpstreamStreamError bool `json:"-"`
+
+	// ProviderHTTPStatus is the HTTP status associated with a typed provider error.
+	ProviderHTTPStatus int `json:"-"`
 }
 
 // HasCause reports whether a canonical cause was decoded.

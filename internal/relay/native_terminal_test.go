@@ -94,6 +94,115 @@ func TestMessagesDeltaWithoutStopRemainsMissingTerminal(t *testing.T) {
 	}
 }
 
+func TestAnthropicStreamErrorTypesUseExistingRelayClassification(t *testing.T) {
+	for _, testCase := range []struct {
+		providerCode string
+		wantStatus   int
+		wantScope    RetryScope
+	}{
+		{providerCode: "invalid_request_error", wantStatus: http.StatusBadRequest, wantScope: ScopeNone},
+		{providerCode: "authentication_error", wantStatus: http.StatusUnauthorized, wantScope: ScopeSameChannel},
+		{providerCode: "billing_error", wantStatus: http.StatusPaymentRequired, wantScope: ScopeNextChannel},
+		{providerCode: "permission_error", wantStatus: http.StatusForbidden, wantScope: ScopeSameChannel},
+		{providerCode: "not_found_error", wantStatus: http.StatusNotFound, wantScope: ScopeNextChannel},
+		{providerCode: "conflict_error", wantStatus: http.StatusConflict, wantScope: ScopeNextChannel},
+		{providerCode: "request_too_large", wantStatus: http.StatusRequestEntityTooLarge, wantScope: ScopeNextChannel},
+		{providerCode: "rate_limit_error", wantStatus: http.StatusTooManyRequests, wantScope: ScopeSameChannel},
+		{providerCode: "api_error", wantStatus: http.StatusInternalServerError, wantScope: ScopeNextChannel},
+		{providerCode: "timeout_error", wantStatus: http.StatusGatewayTimeout, wantScope: ScopeNextChannel},
+		{providerCode: "overloaded_error", wantStatus: 529, wantScope: ScopeNextChannel},
+		{providerCode: "future_error", wantStatus: 0, wantScope: ScopeNextChannel},
+	} {
+		termination := tm.TerminationMetadata{
+			Cause:               tm.TerminationCauseError,
+			ProviderCode:        testCase.providerCode,
+			UpstreamStreamError: true,
+			ProviderHTTPStatus:  testCase.wantStatus,
+		}
+		decision := ClassifyRelayError(testCase.wantStatus, providerTerminalFailureError(termination), false)
+		if decision.Scope != testCase.wantScope {
+			t.Errorf("provider code %q status %d classified as %s, want %s", testCase.providerCode, testCase.wantStatus, decision.Scope, testCase.wantScope)
+		}
+	}
+}
+
+func TestAnthropicErrorEventRetriesBeforeAnySemanticOutput(t *testing.T) {
+	attempt, recorder := newStreamTestAttempt(t, context.Background())
+	attempt.adapterType = outbound.OutboundTypeAnthropic
+	attempt.outAdapter = outbound.Get(attempt.adapterType)
+	attempt.inAdapter = inbound.Get(inbound.InboundTypeAnthropic)
+	attempt.group = &appmodel.Group{ReasoningBufferStrategy: "immediate"}
+
+	err := attempt.handleStreamResponse(context.Background(), &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader("event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n")),
+	})
+	termination, ok := terminalCauseFromError(err)
+	if !ok || termination.ProviderCode != "overloaded_error" || termination.ProviderHTTPStatus != 529 {
+		t.Fatalf("terminal outcome = (%#v, %t), err=%v", termination, ok, err)
+	}
+	if recorder.Body.Len() != 0 || attempt.streamOutputWasCommitted() {
+		t.Fatalf("error was committed before recovery: body=%s committed=%t", recorder.Body.String(), attempt.streamOutputWasCommitted())
+	}
+	if decision := ClassifyRelayError(termination.ProviderHTTPStatus, err, false); decision.Scope != ScopeNextChannel {
+		t.Fatalf("pre-output provider error scope = %s, want next candidate", decision.Scope)
+	}
+}
+
+func TestAnthropicErrorEventAfterOutputPreservesProviderType(t *testing.T) {
+	attempt, recorder := newStreamTestAttempt(t, context.Background())
+	attempt.adapterType = outbound.OutboundTypeAnthropic
+	attempt.outAdapter = outbound.Get(attempt.adapterType)
+	attempt.inAdapter = inbound.Get(inbound.InboundTypeAnthropic)
+	attempt.group = &appmodel.Group{ReasoningBufferStrategy: "immediate"}
+	body := "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"partial\"}}\n\nevent: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n"
+
+	err := attempt.handleStreamResponse(context.Background(), &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+	})
+	termination, ok := terminalCauseFromError(err)
+	if !ok || termination.ProviderCode != "overloaded_error" {
+		t.Fatalf("terminal outcome = (%#v, %t), err=%v", termination, ok, err)
+	}
+	got := recorder.Body.String()
+	if !strings.Contains(got, "partial") || !strings.Contains(got, `"type":"overloaded_error"`) || !strings.Contains(got, "Overloaded") {
+		t.Fatalf("partial output or provider error type missing: %s", got)
+	}
+	if strings.Contains(got, "message_stop") || strings.Contains(got, "[DONE]") {
+		t.Fatalf("provider error became successful completion: %s", got)
+	}
+	if decision := ClassifyRelayError(termination.ProviderHTTPStatus, err, attempt.streamOutputWasCommitted()); decision.Scope != ScopeAbortAll {
+		t.Fatalf("post-output provider error scope = %s, want abort", decision.Scope)
+	}
+}
+
+func TestAnthropicErrorEventPassthroughPreservesWire(t *testing.T) {
+	attempt, recorder := newStreamTestAttempt(t, context.Background())
+	attempt.adapterType = outbound.OutboundTypePassthrough
+	attempt.outAdapter = outbound.Get(attempt.adapterType)
+	attempt.inAdapter = inbound.Get(inbound.InboundTypeAnthropic)
+	attempt.internalRequest.RawAPIFormat = tm.APIFormatAnthropicMessage
+	attempt.internalRequest.RawRequest = []byte(`{"model":"stub-model","max_tokens":32,"messages":[],"stream":true}`)
+	if _, err := attempt.outAdapter.TransformRequest(context.Background(), attempt.internalRequest, "https://upstream.example", ""); err != nil {
+		t.Fatalf("initialize passthrough delegate: %v", err)
+	}
+	wire := "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n"
+	err := attempt.handleStreamResponse(context.Background(), &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader(wire)),
+	})
+	if _, ok := terminalCauseFromError(err); !ok {
+		t.Fatalf("passthrough error lost terminal classification: %v", err)
+	}
+	if got := recorder.Body.String(); got != wire {
+		t.Fatalf("passthrough changed upstream frame:\n got: %q\nwant: %q", got, wire)
+	}
+}
+
 func TestResponsesBareErrorFrameIsAProviderFailure(t *testing.T) {
 	attempt, recorder := newStreamTestAttempt(t, context.Background())
 	attempt.adapterType = outbound.OutboundTypeOpenAIResponse

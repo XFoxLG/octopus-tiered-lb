@@ -325,6 +325,21 @@ func TestMessagesInboundStreamRendersProviderFailureAsErrorEvent(t *testing.T) {
 	if !strings.Contains(streamText, `"type":"error"`) || !strings.Contains(streamText, `"type":"api_error"`) {
 		t.Fatalf("provider failure has invalid Anthropic error payload: %s", streamText)
 	}
+
+	providerCodePayload, err := inbound.TransformStream(context.Background(), &model.InternalLLMResponse{
+		Termination: model.TerminationMetadata{
+			Cause:               model.TerminationCauseError,
+			ProviderCode:        "overloaded_error",
+			Detail:              "Overloaded",
+			UpstreamStreamError: true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("TransformStream() provider code error = %v", err)
+	}
+	if !strings.Contains(string(providerCodePayload), `"type":"overloaded_error"`) {
+		t.Fatalf("provider error type was not preserved: %s", providerCodePayload)
+	}
 	if strings.Contains(streamText, `"stop_reason":"refusal"`) || strings.Contains(streamText, `"type":"message_stop"`) {
 		t.Fatalf("provider failure was incorrectly rendered as a model refusal: %s", streamText)
 	}

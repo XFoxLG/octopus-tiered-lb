@@ -82,6 +82,48 @@ func TestAnthropicTerminationForStopReason(t *testing.T) {
 	}
 }
 
+func TestAnthropicStreamErrorEventPreservesProviderFailure(t *testing.T) {
+	outbound := &MessageOutbound{}
+	internalResponse, err := outbound.TransformStream(context.Background(), []byte(`{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`))
+	if err != nil {
+		t.Fatalf("transform stream error: %v", err)
+	}
+	if internalResponse == nil {
+		t.Fatal("stream error returned no internal response")
+	}
+	termination := internalResponse.Termination
+	if !internalResponse.SawTerminalEvent || termination.Cause != model.TerminationCauseError {
+		t.Fatalf("terminal response = %#v, want a provider error terminal", internalResponse)
+	}
+	if termination.ProviderReason != "error" || termination.ProviderCode != "overloaded_error" || termination.Detail != "Overloaded" || !termination.UpstreamStreamError {
+		t.Fatalf("provider error details = %#v", termination)
+	}
+	if termination.NoRetry {
+		t.Fatal("overloaded errors must remain eligible for gateway recovery")
+	}
+}
+
+func TestAnthropicStreamErrorEventValidatesRequiredErrorFields(t *testing.T) {
+	for _, payload := range []string{
+		`{"type":"error"}`,
+		`{"type":"error","error":{"type":"api_error"}}`,
+	} {
+		if _, err := (&MessageOutbound{}).TransformStream(context.Background(), []byte(payload)); err == nil {
+			t.Fatalf("TransformStream(%s) unexpectedly accepted an incomplete error event", payload)
+		}
+	}
+}
+
+func TestAnthropicStreamErrorEventMarksDeterministicPolicyFailure(t *testing.T) {
+	internalResponse, err := (&MessageOutbound{}).TransformStream(context.Background(), []byte(`{"type":"error","error":{"type":"content_filter","message":"Blocked"}}`))
+	if err != nil {
+		t.Fatalf("transform policy error: %v", err)
+	}
+	if !internalResponse.Termination.NoRetry {
+		t.Fatalf("content filter error must not be retried: %#v", internalResponse.Termination)
+	}
+}
+
 // message_delta 只承载 stop_reason / usage，不是 Anthropic 的消息终态。这里断言
 // 它仍保留 pause_turn 终止元数据，但不得置 SawTerminalEvent——否则
 // 「message_delta 之后上游被截断、message_stop 未到达」会被误判为正常完成。

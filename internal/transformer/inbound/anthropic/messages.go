@@ -1172,7 +1172,11 @@ func transformAnthropicStreamProviderFailure(termination model.TerminationMetada
 	if message == "" {
 		message = "upstream response failed before completion"
 	}
-	return formatAnthropicStreamError(message)
+	errorType := "api_error"
+	if termination.UpstreamStreamError && strings.TrimSpace(termination.ProviderCode) != "" {
+		errorType = strings.TrimSpace(termination.ProviderCode)
+	}
+	return formatAnthropicStreamErrorWithType(errorType, message)
 }
 
 // TransformStreamInterruption renders a relay-owned interruption using the
@@ -1187,6 +1191,10 @@ func (i *MessagesInbound) TransformStreamInterruption(ctx context.Context, strea
 }
 
 func formatAnthropicStreamError(message string) ([]byte, error) {
+	return formatAnthropicStreamErrorWithType("api_error", message)
+}
+
+func formatAnthropicStreamErrorWithType(errorType, message string) ([]byte, error) {
 	payload := struct {
 		Type      string      `json:"type"`
 		Error     ErrorDetail `json:"error"`
@@ -1194,7 +1202,7 @@ func formatAnthropicStreamError(message string) ([]byte, error) {
 	}{
 		Type: "error",
 		Error: ErrorDetail{
-			Type:    "api_error",
+			Type:    errorType,
 			Message: message,
 		},
 	}

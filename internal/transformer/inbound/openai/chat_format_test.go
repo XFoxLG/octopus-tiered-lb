@@ -176,6 +176,34 @@ func TestChatInboundAggregationPreservesResponseTermination(t *testing.T) {
 	}
 }
 
+func TestChatInboundTransformStreamProviderFailureUsesErrorEvent(t *testing.T) {
+	inbound := &ChatInbound{}
+	payload, err := inbound.TransformStream(context.Background(), &model.InternalLLMResponse{
+		Object: "chat.completion.chunk",
+		Termination: model.TerminationMetadata{
+			Cause:               model.TerminationCauseError,
+			ProviderReason:      "error",
+			ProviderCode:        "overloaded_error",
+			Detail:              "Overloaded",
+			UpstreamStreamError: true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("TransformStream() error = %v", err)
+	}
+	streamText := string(payload)
+	if !strings.HasPrefix(streamText, "event: error\ndata: ") || !strings.Contains(streamText, `"type":"api_error"`) ||
+		!strings.Contains(streamText, `"code":"overloaded_error"`) || !strings.Contains(streamText, `"message":"Overloaded"`) {
+		t.Fatalf("provider failure event lost its type or detail: %s", streamText)
+	}
+	if strings.Contains(streamText, `"finish_reason":"length"`) || strings.Contains(streamText, "[DONE]") {
+		t.Fatalf("provider failure became a token-limit or successful terminal: %s", streamText)
+	}
+	if len(inbound.streamChunks) != 1 {
+		t.Fatalf("provider failure aggregation retained %d chunks, want 1", len(inbound.streamChunks))
+	}
+}
+
 func TestChatInboundTransformStreamDeltaChunkPreserved(t *testing.T) {
 	// A normal content delta chunk must still serialize its delta payload.
 	inbound := &ChatInbound{}
