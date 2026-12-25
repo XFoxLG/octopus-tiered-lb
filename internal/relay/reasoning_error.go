@@ -17,6 +17,7 @@ import (
 var reasoningCompatibilityPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\breasoning_effort\b\s+is\s+(?:not enabled|not supported)\s+(?:for|with)\s+this model`),
 	regexp.MustCompile(`(?i)\bthinking level\b.{0,64}\bis not supported for this model\b`),
+	regexp.MustCompile(`(?i)^thinking level is unsupported:\s*THINKING_LEVEL_(?:EXTRA_HIGH|XHIGH)$`),
 	regexp.MustCompile(`(?is)\bunexpected reasoning effort\b.{0,96}\bsupported (?:types|values|levels)\b`),
 	regexp.MustCompile(`(?i)\b(?:unsupported (?:parameter|value)|unrecognized request argument supplied):\s*["']?reasoning_effort\b`),
 	// Pydantic errors are returned as either JSON or Python dict strings by
@@ -24,7 +25,10 @@ var reasoningCompatibilityPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)["']loc["']\s*:\s*[\[(]\s*["']body["']\s*,\s*["']reasoning_effort["']\s*[\])]\s*,\s*["']msg["']\s*:\s*["'](?:input should be|extra inputs are not permitted)`),
 }
 
-var geminiXHighRejectionPattern = regexp.MustCompile(`(?i)^thinking level (?:EXTRA_HIGH|XHIGH) is not supported for this model\. Please retry with other thinking level\.$`)
+var geminiXHighRejectionPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)^thinking level (?:EXTRA_HIGH|XHIGH) is not supported for this model\. Please retry with other thinking level\.$`),
+	regexp.MustCompile(`(?i)^thinking level is unsupported:\s*THINKING_LEVEL_(?:EXTRA_HIGH|XHIGH)$`),
+}
 
 // A same-target downgrade is authorized only by a complete HTTP parameter
 // rejection of the level actually emitted by this converted request.
@@ -54,7 +58,16 @@ func (ra *relayAttempt) canRetryGeminiThinkingHigh(result attemptResult) bool {
 		return false
 	}
 	fields, valid := upstreamErrorFields(upstream)
-	return valid && geminiXHighRejectionPattern.MatchString(strings.TrimSpace(fields.message))
+	if !valid {
+		return false
+	}
+	message := strings.TrimSpace(fields.message)
+	for _, pattern := range geminiXHighRejectionPatterns {
+		if pattern.MatchString(message) {
+			return true
+		}
+	}
+	return false
 }
 
 func isReasoningCompatibilityError(upstreamText string) bool {
