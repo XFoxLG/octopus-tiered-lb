@@ -11,7 +11,8 @@ export function newConnectionConfig(): ConnectionConfig {
 export function normalizeConnectionConfig(config: ConnectionConfig): ConnectionConfig {
     const mediaFeature = config.endpoints.some((endpoint) =>
         endpoint.protocol === 'image_generation' || endpoint.protocol === 'image_edit' || endpoint.background_replay
-        || endpoint.transport === 'lupi_image_tasks' || endpoint.transport === 'pipi_image_tasks');
+        || endpoint.transport === 'lupi_image_tasks' || endpoint.transport === 'pipi_image_tasks'
+        || endpoint.transport === 'sub2api_image_tasks');
     return {
         ...config,
         version: mediaFeature ? 3 : config.endpoints.some((endpoint) => endpoint.transport === 'catie_tasks') ? 2 : 1,
@@ -23,7 +24,7 @@ export function canUseTaskTransport(endpoint: ChannelEndpoint): boolean {
         && !endpoint.compatibility && ['default', 'bearer'].includes(endpoint.auth);
 }
 
-export function canUseImageTaskTransport(endpoint: ChannelEndpoint, transport: 'lupi_image_tasks' | 'pipi_image_tasks'): boolean {
+export function canUseImageTaskTransport(endpoint: ChannelEndpoint, transport: 'lupi_image_tasks' | 'pipi_image_tasks' | 'sub2api_image_tasks'): boolean {
     if (!['image_generation', 'image_edit'].includes(endpoint.protocol)) return false;
     if (transport === 'lupi_image_tasks' && endpoint.protocol !== 'image_generation') return false;
     return (!endpoint.forward_mode || endpoint.forward_mode === 'convert') && !endpoint.compatibility
@@ -66,12 +67,28 @@ export function catalogFormatForEndpointProtocol(protocol: ChannelEndpoint['prot
 }
 
 export function imageTaskTransportPreviews(endpoint: ChannelEndpoint): { submit: string; query: string } | null {
-    if (!['lupi_image_tasks', 'pipi_image_tasks'].includes(endpoint.transport || '')) return null;
+    if (!['lupi_image_tasks', 'pipi_image_tasks', 'sub2api_image_tasks'].includes(endpoint.transport || '')) return null;
     try {
         const base = new URL(endpoint.url);
         if (!['http:', 'https:'].includes(base.protocol)) return null;
-        const submit = connectionURLPreview(endpoint);
+        let submit: string;
+        if (endpoint.transport === 'sub2api_image_tasks') {
+            const root = base.pathname.replace(/\/+$/, '') || '/v1';
+            const operation = endpoint.protocol === 'image_edit' ? 'edits' : 'generations';
+            const submitURL = new URL(base);
+            submitURL.pathname = `${root}/images/${operation}/async`;
+            submit = safePreview(submitURL);
+        } else {
+            submit = connectionURLPreview(endpoint);
+        }
         const origin = safePreview(new URL(base.origin));
+        if (endpoint.transport === 'sub2api_image_tasks') {
+            const root = base.pathname.replace(/\/+$/, '') || '/v1';
+            const queryURL = new URL(base);
+            queryURL.pathname = `${root}/images/tasks/{task_id}`;
+            const query = safePreview(queryURL).replace(/%7Btask_id%7D/gi, '{task_id}');
+            return { submit, query };
+        }
         const query = endpoint.transport === 'lupi_image_tasks'
             ? `${origin}api/image-tasks?ids={task_id}`
             : `${origin}api/v1/tasks/{task_id}`;
@@ -106,7 +123,8 @@ export function connectionURLPreview(endpoint: ChannelEndpoint, model = 'MODEL',
         } else {
             const root = url.pathname.replace(/\/+$/, '') || (endpoint.protocol === 'gemini' ? '/v1beta' : endpoint.protocol === 'cloudflare' ? '' : '/v1');
             const suffix = { chat: '/chat/completions', responses: '/responses', messages: '/messages', embeddings: '/embeddings', rerank: '/rerank', image_generation: '/images/generations', image_edit: '/images/edits', gemini: `/models/${model.replace(/^models\//, '')}:generateContent`, cloudflare: `/ai/run/${model}`, volcengine: '/responses', codex: '/responses' }[endpoint.protocol];
-            url.pathname = root + suffix;
+            const taskSuffix = endpoint.transport === 'sub2api_image_tasks' && (endpoint.protocol === 'image_generation' || endpoint.protocol === 'image_edit') ? '/async' : '';
+            url.pathname = root + suffix + taskSuffix;
         }
         if (endpoint.protocol === 'gemini' && stream) {
             url.pathname = url.pathname.replace(/:(streamGenerateContent|generateContent)$/, '') + ':streamGenerateContent';

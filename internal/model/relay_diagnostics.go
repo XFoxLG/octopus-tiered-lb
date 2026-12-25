@@ -125,6 +125,8 @@ type RelayTaskDiagnostics struct {
 	FirstChunkAt         int64  `json:"first_chunk_at,omitempty"`
 	LastObservedAt       int64  `json:"last_observed_at,omitempty"`
 	CancelledAt          int64  `json:"cancelled_at,omitempty"`
+	HTTPStatus           int    `json:"http_status,omitempty"`
+	RetryAfterMS         int64  `json:"retry_after_ms,omitempty"`
 	TimedOut             bool   `json:"timed_out,omitempty"`
 	TerminalReported     bool   `json:"terminal_reported,omitempty"`
 }
