@@ -25,6 +25,7 @@ import (
 )
 
 const geminiXHighRejectionBody = `{"error":{"message":"Thinking level EXTRA_HIGH is not supported for this model. Please retry with other thinking level.","type":"transient"}}`
+const geminiXHighOfficialRejectionBody = `{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"Thinking level is unsupported: THINKING_LEVEL_XHIGH"}}`
 
 func prepareGeminiThinkingRetryFixture(t *testing.T, protocol string, respond independentRequestTransport) int {
 	t.Helper()
@@ -273,6 +274,7 @@ func TestGeminiThinkingHighRetryRequiresExactCompleteEvidence(t *testing.T) {
 		mutate    func(*relayAttempt)
 	}{
 		{name: "exact", body: geminiXHighRejectionBody, status: 400},
+		{name: "official_xhigh", body: geminiXHighOfficialRejectionBody, status: 400},
 		{name: "echo", body: `{"error":{"message":"Invalid messages","input":` + geminiXHighRejectionBody + `}}`, status: 400},
 		{name: "truncated", body: geminiXHighRejectionBody, status: 400, readError: true},
 		{name: "server_error", body: geminiXHighRejectionBody, status: 500},
@@ -302,9 +304,27 @@ func TestGeminiThinkingHighRetryRequiresExactCompleteEvidence(t *testing.T) {
 			if testCase.readError {
 				err.cause = io.ErrUnexpectedEOF
 			}
-			if got := ra.canRetryGeminiThinkingHigh(attemptResult{Err: err, Decision: RetryDecision{Scope: ScopeNextChannel}}); got != (testCase.name == "exact") {
+			if got := ra.canRetryGeminiThinkingHigh(attemptResult{Err: err, Decision: RetryDecision{Scope: ScopeNextChannel}}); got != (testCase.name == "exact" || testCase.name == "official_xhigh") {
 				t.Fatalf("retry authorization=%t", got)
 			}
 		})
+	}
+}
+
+func TestGeminiThinkingHighOfficialRejectionUsesRetryClassification(t *testing.T) {
+	err := readUpstreamHTTPError(
+		&http.Response{
+			StatusCode: http.StatusBadRequest,
+			Header:     http.Header{},
+			Body:       io.NopCloser(strings.NewReader(geminiXHighOfficialRejectionBody)),
+		},
+		1024,
+	)
+	decision := ClassifyRelayError(http.StatusBadRequest, err, false)
+	if decision.Scope != ScopeNextChannel ||
+		decision.UpstreamError == nil ||
+		decision.UpstreamError.Category != "reasoning_incompatible" ||
+		!decision.SkipFailureAccounting {
+		t.Fatalf("official xhigh rejection classification = %+v", decision)
 	}
 }
