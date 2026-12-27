@@ -57,6 +57,7 @@ func TestProviderContentPolicyErrorIsDeterministic(t *testing.T) {
 		{"image moderation blocked code", "code", "moderation_blocked", http.StatusBadRequest, "request was blocked"},
 		{"content filter type", "type", "content_filter", http.StatusBadRequest, "request was blocked"},
 		{"unprocessable policy with reasoning text", "code", "content_policy_violation", http.StatusUnprocessableEntity, "Thinking level EXTRA_HIGH is not supported for this model"},
+		{"unprocessable policy with official xhigh text", "code", "content_policy_violation", http.StatusUnprocessableEntity, "Thinking level is unsupported: THINKING_LEVEL_XHIGH"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := `{"error":{"message":"` + tc.message + `","` + tc.field + `":"` + tc.code + `"}}`

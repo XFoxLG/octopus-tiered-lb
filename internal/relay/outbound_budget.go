@@ -47,6 +47,14 @@ func observeOutboundBudget(req *http.Request, internal *tm.InternalLLMRequest) o
 				ThinkingLevel string `json:"thinkingLevel"`
 			} `json:"thinkingConfig"`
 		} `json:"generationConfig"`
+		Request struct {
+			GenerationConfig struct {
+				MaxOutputTokens *int64 `json:"maxOutputTokens"`
+				ThinkingConfig  struct {
+					ThinkingLevel string `json:"thinkingLevel"`
+				} `json:"thinkingConfig"`
+			} `json:"generationConfig"`
+		} `json:"request"`
 	}
 	decoder := json.NewDecoder(body)
 	if err := decoder.Decode(&fields); err != nil {
@@ -58,6 +66,8 @@ func observeOutboundBudget(req *http.Request, internal *tm.InternalLLMRequest) o
 	}
 	result.ReasoningFromBudget = internal.ReasoningBudget != nil
 	switch {
+	case fields.Request.GenerationConfig.ThinkingConfig.ThinkingLevel != "":
+		result.ReasoningEffort, result.ReasoningField = fields.Request.GenerationConfig.ThinkingConfig.ThinkingLevel, "request.generationConfig.thinkingConfig.thinkingLevel"
 	case fields.GenerationConfig.ThinkingConfig.ThinkingLevel != "":
 		result.ReasoningEffort, result.ReasoningField = fields.GenerationConfig.ThinkingConfig.ThinkingLevel, "generationConfig.thinkingConfig.thinkingLevel"
 	case fields.Reasoning.Effort != "":
@@ -68,7 +78,13 @@ func observeOutboundBudget(req *http.Request, internal *tm.InternalLLMRequest) o
 	choices := []struct {
 		field string
 		value *int64
-	}{{"max_tokens", fields.MaxTokens}, {"max_completion_tokens", fields.MaxCompletionTokens}, {"max_output_tokens", fields.MaxOutputTokens}, {"generationConfig.maxOutputTokens", fields.GenerationConfig.MaxOutputTokens}}
+	}{
+		{"max_tokens", fields.MaxTokens},
+		{"max_completion_tokens", fields.MaxCompletionTokens},
+		{"max_output_tokens", fields.MaxOutputTokens},
+		{"generationConfig.maxOutputTokens", fields.GenerationConfig.MaxOutputTokens},
+		{"request.generationConfig.maxOutputTokens", fields.Request.GenerationConfig.MaxOutputTokens},
+	}
 	result.State = "not_set"
 	preferred := internal.TransformerMetadata[tm.TransformerMetadataOutboundMaxTokensField]
 	for _, item := range choices {
