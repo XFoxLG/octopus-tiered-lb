@@ -6,18 +6,42 @@ import type { RelayLogDetail, RelayNetworkDiagnostics, RelayTaskDiagnostics } fr
 
 const phases = ['preparation_at', 'dispatch_at', 'dns_start_at', 'dns_end_at', 'dial_start_at', 'dial_end_at', 'tls_start_at', 'tls_end_at', 'header_first_byte_at', 'response_headers_at', 'first_body_byte_at', 'first_reasoning_at', 'first_effective_output_at', 'terminal_at', 'cancelled_at'] as const;
 
+const taskTransportTitleKeys: Record<string, string> = {
+    catie_tasks: 'catieTasks',
+    lupi_image_tasks: 'lupiTasks',
+    pipi_image_tasks: 'pipiTasks',
+    sub2api_image_tasks: 'sub2apiTasks',
+};
+
 function TaskStatus({ task }: { task: RelayTaskDiagnostics }) {
     const t = useTranslations('log.card.forensics.transport');
+    const titleKey = taskTransportTitleKeys[task.transport] ?? 'taskTransport';
+    const statusKey = task.status ? `statuses.${task.status}` : null;
+    const submissionStateKey = `submissionStates.${task.submission_state || 'not_started'}`;
+    const cancelStateKey = `cancelStates.${task.cancel_state || 'not_requested'}`;
+    let statusLabel: string;
+    if (statusKey && t.has(statusKey)) {
+        statusLabel = t(statusKey);
+    } else if (statusKey) {
+        statusLabel = t('unknownStatus', {status: task.status ?? ''});
+    } else if (t.has(submissionStateKey)) {
+        statusLabel = t(submissionStateKey);
+    } else {
+        statusLabel = t('unknownStatus', {status: task.submission_state || 'not_started'});
+    }
+    const cancelLabel = t.has(cancelStateKey)
+        ? t(cancelStateKey)
+        : t('unknownStatus', {status: task.cancel_state || 'not_requested'});
     const metrics = [
-        [t('status'), task.status ? t(`statuses.${task.status}`) : t('submissionStates.' + (task.submission_state || 'not_started'))],
+        [t('status'), statusLabel],
         [t('cursor'), task.cursor ?? 0],
         [t('polls'), task.poll_count ?? 0],
         [t('retries'), task.query_retry_count ?? 0],
-        [t('cancel'), t('cancelStates.' + (task.cancel_state || 'not_requested'))],
+        [t('cancel'), cancelLabel],
         ...(task.deadline_at ? [[t('deadline'), new Date(task.deadline_at).toLocaleString()]] : []),
     ];
     return <div className="space-y-2">
-        <div className="flex items-center gap-2 text-sm font-medium text-violet-600 dark:text-violet-300"><Route className="size-4" aria-hidden="true" />Catie Tasks</div>
+        <div className="flex items-center gap-2 text-sm font-medium text-violet-600 dark:text-violet-300"><Route className="size-4" aria-hidden="true" />{t(titleKey)}</div>
         <dl className="flex flex-wrap gap-x-5 gap-y-2 text-xs">{metrics.map(([label, value]) => <div key={label} className="min-w-0"><dt className="text-muted-foreground">{label}</dt><dd className="break-words font-medium text-foreground">{value}</dd></div>)}</dl>
         <p className="text-xs text-muted-foreground">{t('taskHint')}</p>
     </div>;
