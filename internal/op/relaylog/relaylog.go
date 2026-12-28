@@ -144,12 +144,14 @@ func startUnavailableMetadataWorker(ctx context.Context) {
 			select {
 			case pendingWrite := <-unavailableMetadataCh:
 				if relayLogWasDiscardedByMaintenance(pendingWrite.relayLog) {
+					UpdateUnavailableRelayLogLiveState(pendingWrite.relayLog)
 					continue
 				}
 				writeMetadata := func(writeContext context.Context) error {
 					relayLogFlushLock.Lock()
 					defer relayLogFlushLock.Unlock()
 					if relayLogWasDiscardedByMaintenance(pendingWrite.relayLog) {
+						UpdateUnavailableRelayLogLiveState(pendingWrite.relayLog)
 						return nil
 					}
 					persistUnavailableRelayLogMetadata(writeContext, pendingWrite.relayLog, pendingWrite.reason)
@@ -171,17 +173,20 @@ func relayLogWasDiscardedByMaintenance(relayLog model.RelayLog) bool {
 	return relayLog.QueueSequence > 0 && relayLog.QueueSequence <= relayLogDiscardThroughSequence.Load()
 }
 
-func enqueueUnavailableRelayLogMetadata(relayLog model.RelayLog, reason string) {
+func enqueueUnavailableRelayLogMetadata(relayLog model.RelayLog, reason string) bool {
 	releaseRelayLogCapturedPayloads(&relayLog)
 	select {
 	case unavailableMetadataCh <- unavailableRelayLogMetadataWrite{
 		relayLog: relayLog,
 		reason:   reason,
 	}:
+		return true
 	default:
 		relayLogPersistenceFailures.Add(1)
 		relayLogLastPersistenceFailureAt.Store(time.Now().Unix())
 		relayLogLastPersistenceError.Store("unavailable metadata fallback queue is full")
+		UpdateUnavailableRelayLogLiveState(relayLog)
+		return false
 	}
 }
 
@@ -495,7 +500,17 @@ func relayLogFlushToDB(ctx context.Context) error {
 	for _, record := range batch {
 		record.PersistenceState = model.RelayLogPersistenceReady
 		if record.TraceID != "" {
-			UpdateLiveRequest(record.TraceID, func(entry *LiveRequest) { entry.State = "recorded"; entry.LogID = strconv.FormatInt(record.ID, 10) })
+			UpdateLiveRequest(record.TraceID, func(entry *LiveRequest) {
+				entry.State = "completed"
+				entry.LogID = strconv.FormatInt(record.ID, 10)
+				if record.GenerationOutcome != "" {
+					entry.GenerationOutcome = record.GenerationOutcome
+				}
+				if record.UpstreamOutcome != "" {
+					entry.UpstreamOutcome = record.UpstreamOutcome
+				}
+				entry.PersistenceState = model.RelayLogPersistenceReady
+			})
 		}
 		select {
 		case notifyCh <- record.ToListItem():
@@ -545,19 +560,43 @@ func relayLogFlushToDB(ctx context.Context) error {
 	return nil
 }
 
+func relayLogPersistenceStateAfterEnqueue(current string, persistenceExpected, persistenceQueued bool, addErr error) string {
+	if addErr != nil || !persistenceExpected || !persistenceQueued {
+		return model.RelayLogPersistenceUnavailable
+	}
+	if current == model.RelayLogPersistenceReady || current == model.RelayLogPersistenceUnavailable {
+		return current
+	}
+	return model.RelayLogPersistencePending
+}
+
+func completeRelayLogAddLiveState(traceID string, logID int64, generationOutcome, upstreamOutcome string, persistenceExpected, persistenceQueued bool, addErr error) {
+	UpdateLiveRequest(traceID, func(entry *LiveRequest) {
+		entry.State = "completed"
+		if logID != 0 {
+			entry.LogID = fmt.Sprintf("%d", logID)
+		}
+		if generationOutcome != "" {
+			entry.GenerationOutcome = generationOutcome
+		}
+		if upstreamOutcome != "" {
+			entry.UpstreamOutcome = upstreamOutcome
+		}
+		entry.PersistenceState = relayLogPersistenceStateAfterEnqueue(entry.PersistenceState, persistenceExpected, persistenceQueued, addErr)
+	})
+}
+
 func RelayLogAdd(ctx context.Context, relayLog model.RelayLog) (logID int64, addErr error) {
+	persistenceExpected := false
+	persistenceQueued := false
 	defer func() {
-		UpdateLiveRequest(relayLog.TraceID, func(entry *LiveRequest) {
-			entry.State = "unavailable"
-			if addErr == nil {
-				entry.State, entry.LogID = "recorded", fmt.Sprintf("%d", logID)
-			}
-		})
+		completeRelayLogAddLiveState(relayLog.TraceID, logID, relayLog.GenerationOutcome, relayLog.UpstreamOutcome, persistenceExpected, persistenceQueued, addErr)
 	}()
 	enabled, err := setting.GetBool(model.SettingKeyRelayLogKeepEnabled)
 	if err != nil {
 		return 0, err
 	}
+	persistenceExpected = enabled
 	maxSize := relayLogMaxSize
 	if !enabled {
 		maxSize = relayLogMaxSizeNoDB
@@ -568,7 +607,9 @@ func RelayLogAdd(ctx context.Context, relayLog model.RelayLog) (logID int64, add
 	if relayLog.QueueSequence == 0 {
 		relayLog.QueueSequence = relayLogEnqueueSequence.Add(1)
 	}
-	if relayLog.PersistenceState == "" {
+	if !persistenceExpected {
+		relayLog.PersistenceState = model.RelayLogPersistenceUnavailable
+	} else if relayLog.PersistenceState == "" {
 		relayLog.PersistenceState = model.RelayLogPersistencePending
 	}
 
@@ -642,9 +683,8 @@ func RelayLogAdd(ctx context.Context, relayLog model.RelayLog) (logID int64, add
 			if enabled {
 				relayLogCacheLock.Unlock()
 				triggerFlush()
-				releaseRelayLogCapturedPayloads(&relayLog)
 				relayLogDroppedRecords.Add(1)
-				enqueueUnavailableRelayLogMetadata(relayLog, relayLogQueueStayedFullDropReason)
+				persistenceQueued = enqueueUnavailableRelayLogMetadata(relayLog, relayLogQueueStayedFullDropReason)
 				return relayLog.ID, nil
 			}
 			// 不保存到数据库时，保留最近一半并重建底层数组，
@@ -665,9 +705,8 @@ func RelayLogAdd(ctx context.Context, relayLog model.RelayLog) (logID int64, add
 			// 丢弃最新日志（保留历史序列完整性，但可能丢失最新错误）
 			// 不追加新日志，直接返回
 			relayLogCacheLock.Unlock()
-			releaseRelayLogCapturedPayloads(&relayLog)
 			relayLogDroppedRecords.Add(1)
-			enqueueUnavailableRelayLogMetadata(relayLog, relayLogQueueStayedFullDropReason)
+			persistenceQueued = enqueueUnavailableRelayLogMetadata(relayLog, relayLogQueueStayedFullDropReason)
 			return relayLog.ID, nil
 		default:
 			// 未知策略，回退到丢弃最旧
@@ -682,6 +721,7 @@ func RelayLogAdd(ctx context.Context, relayLog model.RelayLog) (logID int64, add
 	}
 
 	relayLogCache = append(relayLogCache, relayLog)
+	persistenceQueued = true
 	relayLogPendingContentBytes += payloadBytes
 	if relayLogPendingContentBytes < 0 {
 		relayLogPendingContentBytes = 0
@@ -692,7 +732,7 @@ func RelayLogAdd(ctx context.Context, relayLog model.RelayLog) (logID int64, add
 		triggerFlush()
 	}
 	if enabled && droppedRelayLog != nil {
-		enqueueUnavailableRelayLogMetadata(*droppedRelayLog, droppedReason)
+		persistenceQueued = enqueueUnavailableRelayLogMetadata(*droppedRelayLog, droppedReason)
 	}
 
 	// Notifications contain list metadata only; request bodies, response bodies,
