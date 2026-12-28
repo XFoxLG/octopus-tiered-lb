@@ -275,3 +275,172 @@ func TestFetchModelsPerKeyShortTimeoutUsesSameSemantics(t *testing.T) {
 		t.Errorf("AllModels = %v, want the 3-model union", result.AllModels)
 	}
 }
+
+func strictCatalogUpstream(t *testing.T, body string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/models") {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func catalogRequest(baseURL string, channelType outbound.OutboundType) model.Channel {
+	return model.Channel{
+		Type:     channelType,
+		BaseUrls: []model.BaseUrl{{URL: baseURL}},
+		Keys:     []model.ChannelKey{{ID: 1, Enabled: true, ChannelKey: "sk-catalog-test"}},
+	}
+}
+
+func invalidCatalogBodies(field string) []struct {
+	name string
+	body string
+} {
+	return []struct {
+		name string
+		body string
+	}{
+		{name: "empty_object", body: `{}`},
+		{name: "null_field", body: `{"` + field + `":null}`},
+		{name: "error_envelope", body: `{"error":{"message":"upstream failure"},"` + field + `":[]}`},
+		{name: "truncated_json", body: `{"` + field + `":[]`},
+		{name: "trailing_json_value", body: `{"` + field + `":[]} {"extra":true}`},
+	}
+}
+
+func TestFetchModelsRejectsInvalidCatalogBodies(t *testing.T) {
+	xurl.SetSSRFAllowPrivateForTest(true)
+	t.Cleanup(func() { xurl.SetSSRFAllowPrivateForTest(false) })
+
+	catalogs := []struct {
+		name        string
+		channelType outbound.OutboundType
+		field       string
+	}{
+		{name: "openai", channelType: outbound.OutboundTypeOpenAIChat, field: "data"},
+		{name: "gemini", channelType: outbound.OutboundTypeGemini, field: "models"},
+		{name: "anthropic", channelType: outbound.OutboundTypeAnthropic, field: "data"},
+	}
+	for _, catalog := range catalogs {
+		catalog := catalog
+		for _, invalid := range invalidCatalogBodies(catalog.field) {
+			invalid := invalid
+			t.Run(catalog.name+"/"+invalid.name, func(t *testing.T) {
+				srv := strictCatalogUpstream(t, invalid.body)
+				models, err := FetchModels(context.Background(), catalogRequest(srv.URL, catalog.channelType))
+				if err == nil {
+					t.Fatalf("FetchModels() accepted invalid catalog body and returned %v", models)
+				}
+			})
+		}
+	}
+}
+
+func TestFetchModelsPerKeyRejectsInvalidCatalogBodies(t *testing.T) {
+	xurl.SetSSRFAllowPrivateForTest(true)
+	t.Cleanup(func() { xurl.SetSSRFAllowPrivateForTest(false) })
+
+	catalogs := []struct {
+		name        string
+		channelType outbound.OutboundType
+		field       string
+	}{
+		{name: "openai", channelType: outbound.OutboundTypeOpenAIChat, field: "data"},
+		{name: "gemini", channelType: outbound.OutboundTypeGemini, field: "models"},
+		{name: "anthropic", channelType: outbound.OutboundTypeAnthropic, field: "data"},
+	}
+	for _, catalog := range catalogs {
+		catalog := catalog
+		for _, invalid := range invalidCatalogBodies(catalog.field) {
+			invalid := invalid
+			t.Run(catalog.name+"/"+invalid.name, func(t *testing.T) {
+				srv := strictCatalogUpstream(t, invalid.body)
+				result, err := FetchModelsPerKey(context.Background(), catalogRequest(srv.URL, catalog.channelType))
+				if err != nil {
+					t.Fatalf("FetchModelsPerKey() error = %v", err)
+				}
+				if len(result.Results) != 1 {
+					t.Fatalf("results len = %d, want 1", len(result.Results))
+				}
+				got := result.Results[0]
+				if got.Passed {
+					t.Fatalf("FetchModelsPerKey() marked invalid catalog as passed: %+v", got)
+				}
+				if got.StatusCode != http.StatusOK {
+					t.Errorf("status code = %d, want %d", got.StatusCode, http.StatusOK)
+				}
+				if got.Message == "" {
+					t.Error("failed catalog result has empty message")
+				}
+			})
+		}
+	}
+}
+
+func TestFetchModelsPreservesValidEmptyCatalogs(t *testing.T) {
+	xurl.SetSSRFAllowPrivateForTest(true)
+	t.Cleanup(func() { xurl.SetSSRFAllowPrivateForTest(false) })
+
+	catalogs := []struct {
+		name        string
+		channelType outbound.OutboundType
+		body        string
+	}{
+		{name: "openai", channelType: outbound.OutboundTypeOpenAIChat, body: `{"data":[]}`},
+		{name: "gemini", channelType: outbound.OutboundTypeGemini, body: `{"models":[]}`},
+		{name: "anthropic", channelType: outbound.OutboundTypeAnthropic, body: `{"data":[]}`},
+	}
+	for _, catalog := range catalogs {
+		catalog := catalog
+		t.Run(catalog.name, func(t *testing.T) {
+			srv := strictCatalogUpstream(t, catalog.body)
+			models, err := FetchModels(context.Background(), catalogRequest(srv.URL, catalog.channelType))
+			if err != nil {
+				t.Fatalf("FetchModels() error = %v", err)
+			}
+			if len(models) != 0 {
+				t.Fatalf("FetchModels() returned %v, want an empty catalog", models)
+			}
+		})
+	}
+}
+
+func TestFetchModelsPerKeyPreservesValidEmptyCatalogs(t *testing.T) {
+	xurl.SetSSRFAllowPrivateForTest(true)
+	t.Cleanup(func() { xurl.SetSSRFAllowPrivateForTest(false) })
+
+	catalogs := []struct {
+		name        string
+		channelType outbound.OutboundType
+		body        string
+	}{
+		{name: "openai", channelType: outbound.OutboundTypeOpenAIChat, body: `{"data":[]}`},
+		{name: "gemini", channelType: outbound.OutboundTypeGemini, body: `{"models":[]}`},
+		{name: "anthropic", channelType: outbound.OutboundTypeAnthropic, body: `{"data":[]}`},
+	}
+	for _, catalog := range catalogs {
+		catalog := catalog
+		t.Run(catalog.name, func(t *testing.T) {
+			srv := strictCatalogUpstream(t, catalog.body)
+			result, err := FetchModelsPerKey(context.Background(), catalogRequest(srv.URL, catalog.channelType))
+			if err != nil {
+				t.Fatalf("FetchModelsPerKey() error = %v", err)
+			}
+			if len(result.Results) != 1 {
+				t.Fatalf("results len = %d, want 1", len(result.Results))
+			}
+			if !result.Results[0].Passed {
+				t.Fatalf("valid empty catalog was marked failed: %+v", result.Results[0])
+			}
+			if len(result.Results[0].Models) != 0 || len(result.AllModels) != 0 {
+				t.Fatalf("empty catalog returned models: result=%+v all=%v", result.Results[0], result.AllModels)
+			}
+		})
+	}
+}
