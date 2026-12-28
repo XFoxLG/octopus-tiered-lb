@@ -60,3 +60,179 @@ func TestHandlerConnectionFallbackDoesNotPoisonSharedKey(t *testing.T) {
 		t.Fatalf("unexpected attempts %v", paths)
 	}
 }
+
+func TestHandlerModelNotFoundDoesNotFallThroughToAnotherAdapter(t *testing.T) {
+	if runIndependentRequestTestInSubprocess(t) {
+		return
+	}
+	var paths []string
+	channelID := prepareIndependentRequestFixture(t, nil)
+	fixtureClient, err := client.GetHTTPClientSystemProxy(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixtureClient.Transport = independentRequestTransport(func(request *http.Request) (*http.Response, error) {
+		if request.Header.Get("Authorization") != "Bearer fixture-only-key" {
+			return nil, fmt.Errorf("unexpected fixture credentials")
+		}
+		paths = append(paths, request.URL.Host+request.URL.Path)
+		if request.URL.Host == "192.0.2.2" {
+			return newIndependentFixtureResponse(request, http.StatusOK, `{"id":"response-fixture","object":"chat.completion","model":"creative-fixture","choices":[{"index":0,"message":{"role":"assistant","content":"recovered by next channel"},"finish_reason":"stop"}]}`), nil
+		}
+		if request.URL.Host != "192.0.2.1" {
+			return nil, fmt.Errorf("unexpected fixture host %q", request.URL.Host)
+		}
+		return newIndependentFixtureResponse(request, http.StatusNotFound, `{"error":{"code":"model_not_found","type":"invalid_request_error","message":"fixture model is unavailable"}}`), nil
+	})
+
+	fixtureChannel, err := channel.Get(channelID, context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixtureChannel.OutboundFormatOverride = ""
+	fixtureChannel.UpstreamProtocols = []string{"chat", "responses"}
+	channel.GetCache().Set(channelID, *fixtureChannel)
+
+	fixtureGroup, ok := group.GetCache().Get(channelID)
+	if !ok {
+		t.Fatal("fixture group is missing")
+	}
+	fixtureGroup.OutboundFormat = ""
+	fixtureGroup.Items = append(fixtureGroup.Items, appmodel.GroupItem{ChannelID: channelID + 100, ModelName: "creative-fixture", Priority: 2, Weight: 1})
+	group.GetCache().Set(channelID, fixtureGroup)
+	group.RebuildIndexes()
+	secondChannel := appmodel.Channel{
+		ID: channelID + 100, Name: "independent-model-fixture", Type: fixtureChannel.Type, Enabled: true,
+		BaseUrls: []appmodel.BaseUrl{{URL: "http://192.0.2.2"}},
+		Keys:     []appmodel.ChannelKey{{ID: channelID + 100, ChannelID: channelID + 100, Enabled: true, ChannelKey: "fixture-only-key"}},
+	}
+	channel.GetCache().Set(channelID+100, secondChannel)
+	channel.GetKeyCache().Set(channelID+100, secondChannel.Keys[0])
+	if err := setting.SetString(appmodel.SettingKeyRelayMaxTotalAttempts, "4"); err != nil {
+		t.Fatalf("set relay max total attempts: %v", err)
+	}
+
+	recorder := serveIndependentFixtureRequest(`{"model":"creative-fixture","messages":[{"role":"user","content":"test"}]}`)
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "recovered by next channel") {
+		t.Fatalf("status=%d body=%s, want success from the independent route candidate", recorder.Code, recorder.Body.String())
+	}
+	wantPaths := []string{"192.0.2.1/v1/chat/completions", "192.0.2.2/v1/chat/completions"}
+	if fmt.Sprint(paths) != fmt.Sprint(wantPaths) {
+		t.Fatalf("upstream requests = %v, want one request to each independent route candidate", paths)
+	}
+}
+
+func TestHandlerModelNotFoundAllowsAnotherLegacyBaseURL(t *testing.T) {
+	if runIndependentRequestTestInSubprocess(t) {
+		return
+	}
+	var paths []string
+	channelID := prepareIndependentRequestFixture(t, nil)
+	fixtureClient, err := client.GetHTTPClientSystemProxy(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixtureClient.Transport = independentRequestTransport(func(request *http.Request) (*http.Response, error) {
+		if request.Header.Get("Authorization") != "Bearer fixture-only-key" {
+			return nil, fmt.Errorf("unexpected fixture credentials")
+		}
+		paths = append(paths, request.URL.Host+request.URL.Path)
+		if request.URL.Host == "192.0.2.1" {
+			return newIndependentFixtureResponse(request, http.StatusNotFound, `{"error":{"code":"model_not_found","type":"invalid_request_error","message":"fixture model is unavailable"}}`), nil
+		}
+		if request.URL.Host != "192.0.2.3" {
+			return nil, fmt.Errorf("unexpected fixture host %q", request.URL.Host)
+		}
+		return newIndependentFixtureResponse(request, http.StatusOK, `{"id":"response-fixture","object":"response","status":"completed","model":"creative-fixture","output":[{"id":"message-fixture","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"recovered by distinct legacy base URL","annotations":[]}]}],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}`), nil
+	})
+
+	fixtureChannel, err := channel.Get(channelID, context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixtureChannel.OutboundFormatOverride = ""
+	fixtureChannel.UpstreamProtocols = []string{"chat", "responses"}
+	fixtureChannel.BaseUrls = []appmodel.BaseUrl{
+		{URL: "http://192.0.2.1", Protocol: "chat"},
+		{URL: "http://192.0.2.3", Protocol: "responses"},
+	}
+	channel.GetCache().Set(channelID, *fixtureChannel)
+	fixtureGroup, ok := group.GetCache().Get(channelID)
+	if !ok {
+		t.Fatal("fixture group is missing")
+	}
+	fixtureGroup.OutboundFormat = ""
+	group.GetCache().Set(channelID, fixtureGroup)
+	group.RebuildIndexes()
+	if err := setting.SetString(appmodel.SettingKeyRelayMaxTotalAttempts, "4"); err != nil {
+		t.Fatalf("set relay max total attempts: %v", err)
+	}
+
+	recorder := serveIndependentFixtureRequest(`{"model":"creative-fixture","messages":[{"role":"user","content":"test"}]}`)
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "recovered by distinct legacy base URL") {
+		t.Fatalf("status=%d body=%s, want success from the distinct legacy target", recorder.Code, recorder.Body.String())
+	}
+	wantPaths := []string{"192.0.2.1/v1/chat/completions", "192.0.2.3/v1/responses"}
+	if fmt.Sprint(paths) != fmt.Sprint(wantPaths) {
+		t.Fatalf("upstream requests = %v, want both protocol-specific legacy targets tried in order", paths)
+	}
+}
+
+func TestHandlerModelNotFoundAllowsAnotherConfiguredEndpoint(t *testing.T) {
+	if runIndependentRequestTestInSubprocess(t) {
+		return
+	}
+	var paths []string
+	channelID := prepareIndependentRequestFixture(t, nil)
+	fixtureClient, err := client.GetHTTPClientSystemProxy(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixtureClient.Transport = independentRequestTransport(func(request *http.Request) (*http.Response, error) {
+		if request.Header.Get("Authorization") != "Bearer fixture-only-key" {
+			return nil, fmt.Errorf("unexpected fixture credentials")
+		}
+		paths = append(paths, request.URL.Host+request.URL.Path)
+		if request.URL.Host == "192.0.2.1" {
+			return newIndependentFixtureResponse(request, http.StatusNotFound, `{"error":{"code":"model_not_found","type":"invalid_request_error","message":"fixture model is unavailable"}}`), nil
+		}
+		if request.URL.Host != "192.0.2.2" {
+			return nil, fmt.Errorf("unexpected fixture host %q", request.URL.Host)
+		}
+		return newIndependentFixtureResponse(request, http.StatusOK, `{"id":"response-fixture","object":"response","status":"completed","model":"creative-fixture","output":[{"id":"message-fixture","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"recovered by another configured endpoint","annotations":[]}]}],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}`), nil
+	})
+
+	fixtureChannel, err := channel.Get(channelID, context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixtureChannel.ConnectionConfig = &appmodel.ConnectionConfig{
+		Version:   appmodel.ConnectionConfigVersionDirect,
+		Selection: "configured",
+		Endpoints: []appmodel.ChannelEndpoint{
+			{ID: "primary", Protocol: "chat", URL: "http://192.0.2.1/v1", URLMode: "base", Auth: "bearer"},
+			{ID: "secondary", Protocol: "responses", URL: "http://192.0.2.2/v1", URLMode: "base", Auth: "bearer"},
+		},
+		Catalog: appmodel.ModelCatalog{Format: "manual"},
+	}
+	channel.GetCache().Set(channelID, *fixtureChannel)
+	fixtureGroup, ok := group.GetCache().Get(channelID)
+	if !ok {
+		t.Fatal("fixture group is missing")
+	}
+	fixtureGroup.OutboundFormat = ""
+	group.GetCache().Set(channelID, fixtureGroup)
+	group.RebuildIndexes()
+	if err := setting.SetString(appmodel.SettingKeyRelayMaxTotalAttempts, "4"); err != nil {
+		t.Fatalf("set relay max total attempts: %v", err)
+	}
+
+	recorder := serveIndependentFixtureRequest(`{"model":"creative-fixture","messages":[{"role":"user","content":"test"}]}`)
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "recovered by another configured endpoint") {
+		t.Fatalf("status=%d body=%s, want success from the second configured endpoint", recorder.Code, recorder.Body.String())
+	}
+	wantPaths := []string{"192.0.2.1/v1/chat/completions", "192.0.2.2/v1/responses"}
+	if fmt.Sprint(paths) != fmt.Sprint(wantPaths) {
+		t.Fatalf("upstream requests = %v, want both configured endpoints tried in order", paths)
+	}
+}

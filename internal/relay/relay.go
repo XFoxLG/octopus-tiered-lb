@@ -147,6 +147,17 @@ func shouldTryAdapterFallback(result attemptResult, adapterIndex, attemptCount i
 	// 后者换 adapter 只会用同一把 Key 多打一次，徒增延迟。
 	return result.Decision.Scope == ScopeNextChannel
 }
+
+// modelUnavailableTargetKey scopes a deterministic model rejection to the actual
+// configured target. ConnectionConfig endpoint IDs define target identity. Legacy
+// channels instead resolve a protocol-specific base URL for each adapter.
+func modelUnavailableTargetKey(channel *dbmodel.Channel, plan dbmodel.ConnectionPlan) string {
+	if plan.Endpoint != nil {
+		return "endpoint:" + plan.Endpoint.ID
+	}
+	protocol := outbound.EndpointProtocolForAdapter(plan.AdapterType)
+	return "legacy:" + channel.GetNormalizedBaseUrlForProtocol(protocol)
+}
 func isZenCandidateChannelAllowed(requestModel string, channelType outbound.OutboundType, isEmbeddingRequest bool) bool {
 	preferred := detectZenPreferredChannelTypes(requestModel, isEmbeddingRequest)
 	if len(preferred) == 0 {
@@ -3128,7 +3139,13 @@ func executeRelay(req *relayRequest, group dbmodel.Group, requestModel string, m
 					routeRound, keyRound, maxKeyRetriesPerRoute, routeIter.IsSticky())
 
 				var result attemptResult
+				rejectedEndpointIDs := make(map[string]struct{})
 				for adapterIndex, attemptType := range attemptTypes {
+					plan := plans[adapterIndex]
+					targetKey := modelUnavailableTargetKey(channel, plan)
+					if _, rejected := rejectedEndpointIDs[targetKey]; rejected {
+						continue
+					}
 					// Protocol fallback is another real HTTP request, not a free retry.
 					if budget.reachedMaxForwarded(routeIter) {
 						lastErr = fmt.Errorf("reached relay max total attempts: %d", maxTotalAttempts)
@@ -3141,7 +3158,6 @@ func executeRelay(req *relayRequest, group dbmodel.Group, requestModel string, m
 						lastErr = err
 						goto exhausted
 					}
-					plan := plans[adapterIndex]
 					if firstVisibleRecoveryAppliesToPlan(req, plan) && req.firstVisibleRecoveryExpired() {
 						lastErr = errFirstVisibleOutputTimeout
 						goto exhausted
@@ -3211,6 +3227,10 @@ func executeRelay(req *relayRequest, group dbmodel.Group, requestModel string, m
 								req.internalRequest.RawAPIFormat, channel.Name, attemptTypes[0], attemptType)
 						}
 						break
+					}
+					if result.Decision.UpstreamError != nil && result.Decision.UpstreamError.Category == "model_unavailable" {
+						rejectedEndpointIDs[modelUnavailableTargetKey(channel, plan)] = struct{}{}
+						continue
 					}
 					if !shouldTryAdapterFallback(result, adapterIndex, len(attemptTypes)) {
 						break
