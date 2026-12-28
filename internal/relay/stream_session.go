@@ -358,7 +358,7 @@ func (s *relayStreamSessionStore) cleanupLocked(now time.Time) {
 	}
 }
 
-func (s *relayStreamSessionStore) removeIfExpired(key string, conversationScope string) {
+func (s *relayStreamSessionStore) removeIfExpired(key string, conversationScope string, retention time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -374,7 +374,7 @@ func (s *relayStreamSessionStore) removeIfExpired(key string, conversationScope 
 	sessionScope := session.conversationScope
 	session.mu.RUnlock()
 
-	if !done || sessionScope != conversationScope || time.Since(updatedAt) < doneSessionRetention() {
+	if !done || sessionScope != conversationScope || time.Since(updatedAt) < retention {
 		return
 	}
 
@@ -673,7 +673,7 @@ func (s *relayStreamSession) Finish(err error) {
 	}
 	if retention > 0 {
 		time.AfterFunc(retention, func() {
-			s.store.removeIfExpired(s.key, s.conversationScope)
+			s.store.removeIfExpired(s.key, s.conversationScope, retention)
 		})
 	}
 
