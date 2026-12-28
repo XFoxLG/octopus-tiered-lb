@@ -102,7 +102,6 @@ test('collapsed first-model names expose a bounded tooltip on keyboard focus', (
     const summary = list.slice(summaryStart, summaryEnd);
 
     assert.match(summary, /<TooltipTrigger asChild>[\s\S]*?<span[\s\S]*?tabIndex=\{0\}/);
-    assert.match(summary, /title=\{firstModelName\}/);
     assert.match(summary, /focus-visible:ring-2/);
     assert.match(summary, /<TooltipContent key=\{firstModelName\} className="max-w-\[min\(24rem,calc\(100vw-2rem\)\)\] break-all">\s*\{firstModelName\}/);
     assert.match(summary, /<span className="shrink-0">\s*· \{t\('card\.modelCount'/);

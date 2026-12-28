@@ -900,7 +900,6 @@ export function GroupListItem({ group }: { group: Group }) {
                                     <TooltipTrigger asChild>
                                         <span
                                             tabIndex={0}
-                                            title={firstModelName}
                                             className="min-w-0 [overflow-wrap:anywhere] focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                         >
                                             · {firstModelName}
