@@ -318,6 +318,7 @@ func persistRelayLogBatch(ctx context.Context, connection *gorm.DB, relayLogs []
 func persistUnavailableRelayLogMetadata(ctx context.Context, relayLog model.RelayLog, reason string) {
 	connection := db.GetLogDB()
 	if connection == nil {
+		UpdateUnavailableRelayLogLiveState(relayLog)
 		return
 	}
 	relayLog.RequestContent = ""
@@ -327,11 +328,65 @@ func persistUnavailableRelayLogMetadata(ctx context.Context, relayLog model.Rela
 	relayLog.ContentUnavailableError = reason
 	relayLog.PersistenceState = model.RelayLogPersistenceUnavailable
 	escapeRelayLogRowText(&relayLog)
-	if err := connection.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&relayLog).Error; err != nil {
+	result := connection.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&relayLog)
+	if result.Error != nil {
 		relayLogPersistenceFailures.Add(1)
 		relayLogLastPersistenceFailureAt.Store(time.Now().Unix())
-		relayLogLastPersistenceError.Store(err.Error())
+		relayLogLastPersistenceError.Store(result.Error.Error())
+		UpdateUnavailableRelayLogLiveState(relayLog)
+		return
 	}
+	if result.RowsAffected == 0 {
+		var existing struct {
+			PersistenceState string
+		}
+		if err := connection.WithContext(ctx).Model(&model.RelayLog{}).Select("persistence_state").Where("id = ?", relayLog.ID).Take(&existing).Error; err != nil {
+			relayLogPersistenceFailures.Add(1)
+			relayLogLastPersistenceFailureAt.Store(time.Now().Unix())
+			relayLogLastPersistenceError.Store(err.Error())
+			UpdateUnavailableRelayLogLiveState(relayLog)
+			return
+		}
+		updatePersistedRelayLogLiveState(model.RelayLog{ID: relayLog.ID, TraceID: relayLog.TraceID, GenerationOutcome: relayLog.GenerationOutcome, UpstreamOutcome: relayLog.UpstreamOutcome, PersistenceState: existing.PersistenceState})
+		return
+	}
+	updatePersistedRelayLogLiveState(relayLog)
+	select {
+	case notifyCh <- relayLog.ToListItem():
+	default:
+		relayLogDroppedNotifications.Add(1)
+	}
+}
+
+func updatePersistedRelayLogLiveState(relayLog model.RelayLog) {
+	if relayLog.TraceID == "" {
+		return
+	}
+	UpdateLiveRequest(relayLog.TraceID, func(entry *LiveRequest) {
+		entry.State = "completed"
+		entry.LogID = fmt.Sprint(relayLog.ID)
+		if relayLog.GenerationOutcome != "" {
+			entry.GenerationOutcome = relayLog.GenerationOutcome
+		}
+		if relayLog.UpstreamOutcome != "" {
+			entry.UpstreamOutcome = relayLog.UpstreamOutcome
+		}
+		entry.PersistenceState = relayLog.PersistenceState
+	})
+}
+
+func UpdateUnavailableRelayLogLiveState(relayLog model.RelayLog) {
+	if relayLog.TraceID == "" {
+		return
+	}
+	UpdateLiveRequest(relayLog.TraceID, func(entry *LiveRequest) {
+		if entry.PersistenceState == model.RelayLogPersistenceReady {
+			return
+		}
+		entry.State = "completed"
+		entry.LogID = fmt.Sprint(relayLog.ID)
+		entry.PersistenceState = model.RelayLogPersistenceUnavailable
+	})
 }
 
 func buildRelayLogContentBlob(payload []byte, createdAt int64) (*model.RelayLogContentBlob, error) {
