@@ -39,6 +39,10 @@ type TooltipData = {
 
 type GlobalTooltipContextType = {
   showTooltip: (data: TooltipData) => void;
+  updateTooltip: (
+    id: string,
+    update: Pick<TooltipData, 'contentProps' | 'contentAsChild'>,
+  ) => void;
   hideTooltip: () => void;
   hideImmediate: () => void;
   currentTooltip: TooltipData | null;
@@ -102,28 +106,49 @@ function TooltipProvider({
   const [currentTooltip, setCurrentTooltip] =
     React.useState<TooltipData | null>(null);
   const timeoutRef = React.useRef<number | null>(null);
+  const scheduledTooltipRef = React.useRef<TooltipData | null>(null);
   const lastCloseTimeRef = React.useRef<number>(0);
   const referenceElRef = React.useRef<HTMLElement | null>(null);
 
   const showTooltip = React.useCallback(
     (data: TooltipData) => {
       if (timeoutRef.current) clearTimeout(timeoutRef.current);
+      scheduledTooltipRef.current = null;
       if (currentTooltip !== null) {
         setCurrentTooltip(data);
         return;
       }
       const now = Date.now();
       const delay = now - lastCloseTimeRef.current < closeDelay ? 0 : openDelay;
-      timeoutRef.current = window.setTimeout(
-        () => setCurrentTooltip(data),
-        delay,
-      );
+      scheduledTooltipRef.current = data;
+      timeoutRef.current = window.setTimeout(() => {
+        const scheduledTooltip = scheduledTooltipRef.current;
+        scheduledTooltipRef.current = null;
+        if (scheduledTooltip) setCurrentTooltip(scheduledTooltip);
+      }, delay);
     },
     [openDelay, closeDelay, currentTooltip],
   );
 
+  const updateTooltip = React.useCallback(
+    (
+      tooltipId: string,
+      update: Pick<TooltipData, 'contentProps' | 'contentAsChild'>,
+    ) => {
+      setCurrentTooltip((current) =>
+        current?.id === tooltipId ? { ...current, ...update } : current,
+      );
+      const scheduledTooltip = scheduledTooltipRef.current;
+      if (scheduledTooltip?.id === tooltipId) {
+        scheduledTooltipRef.current = { ...scheduledTooltip, ...update };
+      }
+    },
+    [],
+  );
+
   const hideTooltip = React.useCallback(() => {
     if (timeoutRef.current) clearTimeout(timeoutRef.current);
+    scheduledTooltipRef.current = null;
     timeoutRef.current = window.setTimeout(() => {
       setCurrentTooltip(null);
       lastCloseTimeRef.current = Date.now();
@@ -132,6 +157,7 @@ function TooltipProvider({
 
   const hideImmediate = React.useCallback(() => {
     if (timeoutRef.current) clearTimeout(timeoutRef.current);
+    scheduledTooltipRef.current = null;
     setCurrentTooltip(null);
     lastCloseTimeRef.current = Date.now();
   }, []);
@@ -158,6 +184,7 @@ function TooltipProvider({
     <GlobalTooltipProvider
       value={{
         showTooltip,
+        updateTooltip,
         hideTooltip,
         hideImmediate,
         currentTooltip,
@@ -410,22 +437,48 @@ function shallowEqualWithoutChildren(
   return true;
 }
 
-function TooltipContent({ asChild = false, ...props }: TooltipContentProps) {
-  const { setProps, setAsChild } = useTooltip();
-  const lastPropsRef = React.useRef<HTMLMotionProps<'div'> | undefined>(
-    undefined,
+function tooltipContentChanged(
+  previous: HTMLMotionProps<'div'> | undefined,
+  next: HTMLMotionProps<'div'>,
+  previousAsChild: boolean | undefined,
+  nextAsChild: boolean,
+) {
+  return (
+    !shallowEqualWithoutChildren(previous, next) ||
+    !Object.is(previous?.children, next.children) ||
+    previousAsChild !== nextAsChild
   );
+}
 
-  React.useEffect(() => {
-    if (!shallowEqualWithoutChildren(lastPropsRef.current, props)) {
-      lastPropsRef.current = props;
-      setProps(props);
+function TooltipContent({ asChild = false, ...props }: TooltipContentProps) {
+  const { id, setProps, setAsChild } = useTooltip();
+  const { updateTooltip } = useGlobalTooltip();
+  const lastContentRef = React.useRef<
+    | {
+        props: HTMLMotionProps<'div'>;
+        asChild: boolean;
+      }
+    | undefined
+  >(undefined);
+
+  React.useLayoutEffect(() => {
+    const previous = lastContentRef.current;
+    if (
+      !tooltipContentChanged(
+        previous?.props,
+        props,
+        previous?.asChild,
+        asChild,
+      )
+    ) {
+      return;
     }
-  }, [props, setProps]);
 
-  React.useEffect(() => {
+    lastContentRef.current = { props, asChild };
+    setProps(props);
     setAsChild(asChild);
-  }, [asChild, setAsChild]);
+    updateTooltip(id, { contentProps: props, contentAsChild: asChild });
+  }, [asChild, id, props, setAsChild, setProps, updateTooltip]);
 
   return null;
 }
