@@ -357,6 +357,15 @@ func clearLogContents(c *gin.Context) {
 	resp.Success(c, nil)
 }
 
+func excludedLiveRequest(entry relaylog.LiveRequest) relaylog.LiveRequest {
+	return relaylog.LiveRequest{
+		TraceID:    entry.TraceID,
+		InstanceID: entry.InstanceID,
+		Sequence:   entry.Sequence,
+		State:      "recorded",
+	}
+}
+
 func streamLog(c *gin.Context) {
 	c.Header("Content-Type", "text/event-stream")
 	c.Header("Cache-Control", "no-cache")
@@ -410,7 +419,7 @@ func streamLog(c *gin.Context) {
 				return
 			}
 			if relaylog.RelayLogStreamExcluded(entry.RequestModel) {
-				entry = relaylog.LiveRequest{TraceID: entry.TraceID, State: "recorded"}
+				entry = excludedLiveRequest(entry)
 			}
 			if !writeLive("request", entry) {
 				return
