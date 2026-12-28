@@ -340,6 +340,38 @@ func FetchModelsPerKeyShortTimeout(ctx context.Context, request model.Channel) (
 	return fetchModelsPerKeyWithClient(ctx, client, request)
 }
 
+// responseStatusRecorder records the latest upstream response status. It resets
+// the status before each request so a transport failure cannot retain a previous
+// page's success status.
+type responseStatusRecorder struct {
+	transport  http.RoundTripper
+	statusCode *int
+}
+
+func (recorder responseStatusRecorder) RoundTrip(request *http.Request) (*http.Response, error) {
+	*recorder.statusCode = 0
+	transport := recorder.transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	response, err := transport.RoundTrip(request)
+	if response != nil {
+		*recorder.statusCode = response.StatusCode
+	}
+	return response, err
+}
+
+func fetchModelsWithStatus(client *http.Client, ctx context.Context, request model.Channel) ([]string, int, error) {
+	statusCode := 0
+	observedClient := *client
+	observedClient.Transport = responseStatusRecorder{
+		transport:  client.Transport,
+		statusCode: &statusCode,
+	}
+	models, err := fetchModelsWithClient(&observedClient, ctx, request)
+	return models, statusCode, err
+}
+
 // fetchModelsPerKeyWithClient 是逐 key 抓取的共同实现：对每个启用且非空的 key
 // 构造只含该 key 的临时 channel 副本单独请求，因此结果里的 KeyID 与入参
 // request.Keys 的 ID 一一对应。单个 key 抓取失败不中断整体，只在结果里标
@@ -361,11 +393,12 @@ func fetchModelsPerKeyWithClient(ctx context.Context, client *http.Client, reque
 		ch := request
 		ch.Keys = []model.ChannelKey{key}
 
-		fetchModel, err := fetchModelsWithClient(client, ctx, ch)
+		fetchModel, statusCode, err := fetchModelsWithStatus(client, ctx, ch)
 		result := KeyModelResult{
-			KeyID:     key.ID,
-			KeyRemark: key.Remark,
-			KeyMasked: maskSecret(key.ChannelKey),
+			KeyID:      key.ID,
+			KeyRemark:  key.Remark,
+			KeyMasked:  maskSecret(key.ChannelKey),
+			StatusCode: statusCode,
 		}
 		if err != nil {
 			result.Passed = false

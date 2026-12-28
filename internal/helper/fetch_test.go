@@ -3,6 +3,8 @@ package helper
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -92,6 +94,9 @@ func TestFetchModelsPerKeyReturnsKeyID(t *testing.T) {
 		if !r.Passed {
 			t.Errorf("key 101 passed = false, want true (message=%q)", r.Message)
 		}
+		if r.StatusCode != http.StatusOK {
+			t.Errorf("key 101 status code = %d, want %d", r.StatusCode, http.StatusOK)
+		}
 		if len(r.Models) != 2 || r.Models[0] != "model-1a" || r.Models[1] != "model-1b" {
 			t.Errorf("key 101 models = %v, want [model-1a model-1b]", r.Models)
 		}
@@ -102,8 +107,8 @@ func TestFetchModelsPerKeyReturnsKeyID(t *testing.T) {
 
 	if r, ok := byKeyID[202]; !ok {
 		t.Error("KeyID 202 missing from results")
-	} else if !r.Passed || len(r.Models) != 1 || r.Models[0] != "model-2a" {
-		t.Errorf("key 202 = passed:%v models:%v, want passed:true [model-2a]", r.Passed, r.Models)
+	} else if !r.Passed || r.StatusCode != http.StatusOK || len(r.Models) != 1 || r.Models[0] != "model-2a" {
+		t.Errorf("key 202 = passed:%v status:%d models:%v, want passed:true status:%d [model-2a]", r.Passed, r.StatusCode, r.Models, http.StatusOK)
 	}
 
 	// 失败的 key 同样要带正确 KeyID，否则调用方无从判断「哪个 key 该保留旧值」。
@@ -112,6 +117,9 @@ func TestFetchModelsPerKeyReturnsKeyID(t *testing.T) {
 	} else {
 		if r.Passed {
 			t.Errorf("key 303 passed = true, want false (upstream returns 401)")
+		}
+		if r.StatusCode != http.StatusUnauthorized {
+			t.Errorf("key 303 status code = %d, want %d", r.StatusCode, http.StatusUnauthorized)
 		}
 		if r.Message == "" {
 			t.Error("key 303 message is empty; failed results should carry a reason")
@@ -124,6 +132,100 @@ func TestFetchModelsPerKeyReturnsKeyID(t *testing.T) {
 	// AllModels 是所有成功 key 的并集。
 	if len(result.AllModels) != 3 {
 		t.Errorf("AllModels = %v, want the union of the 3 models from the two passing keys", result.AllModels)
+	}
+}
+
+func TestFetchModelsPerKeyReportsRateLimitAndTransportStatus(t *testing.T) {
+	xurl.SetSSRFAllowPrivateForTest(true)
+	t.Cleanup(func() { xurl.SetSSRFAllowPrivateForTest(false) })
+
+	rateLimitedServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer sk-rate-limited" {
+			t.Errorf("unexpected Authorization header")
+		}
+		http.Error(w, `{"error":{"message":"rate limited"}}`, http.StatusTooManyRequests)
+	}))
+	t.Cleanup(rateLimitedServer.Close)
+
+	request := model.Channel{
+		ID:       89,
+		Type:     outbound.OutboundTypeOpenAIChat,
+		BaseUrls: []model.BaseUrl{{URL: rateLimitedServer.URL}},
+		Keys:     []model.ChannelKey{{ID: 901, Enabled: true, ChannelKey: "sk-rate-limited"}},
+	}
+	result, err := FetchModelsPerKey(context.Background(), request)
+	if err != nil {
+		t.Fatalf("FetchModelsPerKey() error = %v", err)
+	}
+	if len(result.Results) != 1 {
+		t.Fatalf("results len = %d, want 1", len(result.Results))
+	}
+	if got := result.Results[0]; got.Passed || got.StatusCode != http.StatusTooManyRequests {
+		t.Errorf("rate-limited result = passed:%t status:%d, want passed:false status:%d", got.Passed, got.StatusCode, http.StatusTooManyRequests)
+	}
+
+	rateLimitedServer.Close()
+	result, err = FetchModelsPerKey(context.Background(), request)
+	if err != nil {
+		t.Fatalf("FetchModelsPerKey() after server close error = %v", err)
+	}
+	if len(result.Results) != 1 {
+		t.Fatalf("transport failure results len = %d, want 1", len(result.Results))
+	}
+	if got := result.Results[0]; got.Passed || got.StatusCode != 0 {
+		t.Errorf("transport failure result = passed:%t status:%d, want passed:false status:0", got.Passed, got.StatusCode)
+	}
+}
+
+type fetchModelsRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (roundTrip fetchModelsRoundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
+	return roundTrip(request)
+}
+
+func TestFetchModelsPerKeyResetsStatusAfterPaginatedTransportFailure(t *testing.T) {
+	xurl.SetSSRFAllowPrivateForTest(true)
+	t.Cleanup(func() { xurl.SetSSRFAllowPrivateForTest(false) })
+
+	calls := 0
+	client := &http.Client{Transport: fetchModelsRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		calls++
+		if calls == 1 {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(`{"data":[{"id":"model-one"}],"has_more":true,"last_id":"page-one"}`)),
+				Request:    request,
+			}, nil
+		}
+		return nil, errors.New("fixture transport failure before response headers")
+	})}
+	request := model.Channel{
+		ID:       90,
+		Type:     outbound.OutboundTypeAnthropic,
+		BaseUrls: []model.BaseUrl{{URL: "http://models.fixture"}},
+		Keys:     []model.ChannelKey{{ID: 902, Enabled: true, ChannelKey: "sk-paginated"}},
+	}
+
+	result, err := fetchModelsPerKeyWithClient(context.Background(), client, request)
+	if err != nil {
+		t.Fatalf("fetchModelsPerKeyWithClient() error = %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("upstream calls = %d, want 2", calls)
+	}
+	if len(result.Results) != 1 {
+		t.Fatalf("results len = %d, want 1", len(result.Results))
+	}
+	got := result.Results[0]
+	if got.Passed {
+		t.Error("paginated transport failure passed, want false")
+	}
+	if got.StatusCode != 0 {
+		t.Errorf("status code = %d, want 0 because the failing page returned no HTTP response", got.StatusCode)
+	}
+	if got.Message == "" {
+		t.Error("transport failure message is empty")
 	}
 }
 
