@@ -57,6 +57,24 @@ func TestFailureHintRedisIsolationByKey(t *testing.T) {
 	}
 }
 
+func TestFailureHintRedisIsolationByEndpointScope(t *testing.T) {
+	newRelayTestRedis(t)
+	resetFailureHintCache()
+
+	recordFailureHint(1, 2, "gpt-4.1",
+		RetryDecision{Scope: ScopeSameChannel, Reason: "rate limited", Code: http.StatusTooManyRequests, IsError: true},
+		nil, 10, "primary")
+	if _, ok := globalFailureHintCache.get(1, 2, "gpt-4.1", "primary"); !ok {
+		t.Fatal("expected endpoint-scoped hint in redis")
+	}
+	if _, ok := globalFailureHintCache.get(1, 2, "gpt-4.1", "secondary"); ok {
+		t.Fatal("primary endpoint hint leaked into secondary redis key")
+	}
+	if _, ok := globalFailureHintCache.get(1, 2, "gpt-4.1"); ok {
+		t.Fatal("endpoint hint leaked into the legacy redis key")
+	}
+}
+
 func TestFailureHintRedisExpiry(t *testing.T) {
 	mr := newRelayTestRedis(t)
 	resetFailureHintCache()

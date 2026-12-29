@@ -244,7 +244,8 @@ var errRecoveryProbeUnavailable = errors.New("upstream target is cooling down or
 
 // Recovery is separate from health accounting. Request-specific quota and
 // routing errors do not quarantine a credential for smaller/different requests.
-func recordUpstreamRecovery(channelID, keyID int, modelName string, decision RetryDecision) {
+// scope 为空时保留旧的 channel/key/model 冷却键。
+func recordUpstreamRecovery(channelID, keyID int, modelName string, decision RetryDecision, scope ...string) {
 	if decision.Code < 400 {
 		return
 	}
@@ -257,9 +258,9 @@ func recordUpstreamRecovery(channelID, keyID int, modelName string, decision Ret
 			return
 		}
 	}
-	balancer.RecordKeyCooldownWithRetryAfter(channelID, keyID, modelName, decision.Code, decision.RetryAfter)
+	balancer.RecordKeyCooldownWithRetryAfter(channelID, keyID, modelName, decision.Code, decision.RetryAfter, scope...)
 	if decision.Code == http.StatusTooManyRequests || decision.RateLimitScope == RateLimitScopeChannel {
-		balancer.RecordChannelRateLimit(channelID, keyID, modelName, decision.RateLimitScope == RateLimitScopeChannel, decision.RetryAfter)
+		balancer.RecordChannelRateLimit(channelID, keyID, modelName, decision.RateLimitScope == RateLimitScopeChannel, decision.RetryAfter, scope...)
 	}
 }
 

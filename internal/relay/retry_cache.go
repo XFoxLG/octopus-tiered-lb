@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"encoding/base64"
 
 	"errors"
 	"fmt"
@@ -51,8 +52,15 @@ type failureHintCache struct {
 
 var globalFailureHintCache = &failureHintCache{entries: make(map[string]failureHintEntry)}
 
-func failureHintKey(channelID, keyID int, modelName string) string {
-	return buildFailureHintKey(channelID, keyID, modelName)
+const failureHintScopedKeyPrefix = "scoped:"
+
+func failureHintKey(channelID, keyID int, modelName string, scope ...string) string {
+	if len(scope) == 0 || scope[0] == "" {
+		return buildFailureHintKey(channelID, keyID, modelName)
+	}
+	encodedModel := base64.RawURLEncoding.EncodeToString([]byte(strings.TrimSpace(modelName)))
+	encodedScope := base64.RawURLEncoding.EncodeToString([]byte(scope[0]))
+	return failureHintScopedKeyPrefix + buildFailureHintKey(channelID, keyID, encodedModel+":"+encodedScope)
 }
 
 func shouldStoreFailureHint(statusCode int, err error) (time.Duration, bool) {
@@ -88,7 +96,7 @@ func minFailureHintTTL(ttl time.Duration, ratelimitCooldown int) time.Duration {
 	return ttl
 }
 
-func recordFailureHint(channelID, keyID int, modelName string, decision RetryDecision, err error, ratelimitCooldown int) {
+func recordFailureHint(channelID, keyID int, modelName string, decision RetryDecision, err error, ratelimitCooldown int, scope ...string) {
 	if decision.SkipFailureAccounting {
 		return
 	}
@@ -107,18 +115,18 @@ func recordFailureHint(channelID, keyID int, modelName string, decision RetryDec
 		reason:     decision.Reason,
 		expiresAt:  time.Now().Add(ttl),
 		statusCode: decision.Code,
-	})
+	}, scope...)
 }
 
 // failureHintKeyPrefix 是失败提示缓存在 KVStore 中的子系统前缀（追加到 store 统一前缀后）。
 // 完整 Redis key 形如 octopus:fhint:{channelID}:{keyID}:{modelName}。
 const failureHintKeyPrefix = "fhint:"
 
-func failureHintKVKey(channelID, keyID int, modelName string) string {
-	return failureHintKeyPrefix + failureHintKey(channelID, keyID, modelName)
+func failureHintKVKey(channelID, keyID int, modelName string, scope ...string) string {
+	return failureHintKeyPrefix + failureHintKey(channelID, keyID, modelName, scope...)
 }
 
-func (c *failureHintCache) set(channelID, keyID int, modelName string, entry failureHintEntry) {
+func (c *failureHintCache) set(channelID, keyID int, modelName string, entry failureHintEntry, scope ...string) {
 	// Redis 后端：序列化整条 entry 写入 KVStore，TTL 由 Redis 原生过期保证，
 	// 无需维护 expiresAt 与主动 purge。降级（Redis err）时回退内存。
 	if store.Enabled() {
@@ -127,7 +135,7 @@ func (c *failureHintCache) set(channelID, keyID int, modelName string, entry fai
 			ttl := time.Until(entry.expiresAt)
 			if ttl > 0 {
 				kv := store.GetKV()
-				if err := kv.Set(context.Background(), failureHintKVKey(channelID, keyID, modelName), data, ttl); err == nil {
+				if err := kv.Set(context.Background(), failureHintKVKey(channelID, keyID, modelName, scope...), data, ttl); err == nil {
 					return
 				}
 			}
@@ -137,14 +145,14 @@ func (c *failureHintCache) set(channelID, keyID int, modelName string, entry fai
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.entries[failureHintKey(channelID, keyID, modelName)] = entry
+	c.entries[failureHintKey(channelID, keyID, modelName, scope...)] = entry
 }
 
-func (c *failureHintCache) get(channelID, keyID int, modelName string) (failureHintEntry, bool) {
+func (c *failureHintCache) get(channelID, keyID int, modelName string, scope ...string) (failureHintEntry, bool) {
 	// Redis 后端：直接读 KVStore，TTL 过期由 Redis 保证。
 	if store.Enabled() {
 		kv := store.GetKV()
-		data, found, err := kv.Get(context.Background(), failureHintKVKey(channelID, keyID, modelName))
+		data, found, err := kv.Get(context.Background(), failureHintKVKey(channelID, keyID, modelName, scope...))
 		if err == nil && found {
 			var entry failureHintEntry
 			if jsonAPI.Unmarshal(data, &entry) == nil {
@@ -156,7 +164,7 @@ func (c *failureHintCache) get(channelID, keyID int, modelName string) (failureH
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	key := failureHintKey(channelID, keyID, modelName)
+	key := failureHintKey(channelID, keyID, modelName, scope...)
 	entry, ok := c.entries[key]
 	if !ok {
 		return failureHintEntry{}, false

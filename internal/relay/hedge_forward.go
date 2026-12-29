@@ -240,9 +240,6 @@ func (ra *relayAttempt) forwardWithOptionalHedge(primarySpan *balancer.AttemptSp
 		if strings.TrimSpace(modelName) == "" || !isZenCandidateChannelAllowed(req.requestModel, channel.Type, false) {
 			return nil
 		}
-		if limited, _ := balancer.IsChannelRateLimited(channel.ID, modelName); limited {
-			return nil
-		}
 		plans, conflicts := channel.ResolveRelayConnectionPlans(req.internalRequest, req.group.OutboundFormat, req.group.ForwardMode)
 		if trace := relayRequestTraceFromContext(req.c); trace != nil {
 			trace.recordRoutingConflicts(conflicts)
@@ -251,14 +248,30 @@ func (ra *relayAttempt) forwardWithOptionalHedge(primarySpan *balancer.AttemptSp
 			!hedgeEndpointEligible(plans[0].Endpoint) {
 			return nil
 		}
-		key := channel.GetChannelKeyWithCooldown(modelName, getRatelimitCooldown())
-		if key.ChannelKey == "" {
+		cooldownScopes := cooldownScopesForPlans(plans[:1])
+		if limited, _ := balancer.IsChannelRateLimitedForScopes(channel.ID, modelName, cooldownScopes...); limited {
 			return nil
 		}
-		if _, blocked := globalFailureHintCache.get(channel.ID, key.ID, modelName); blocked {
-			return nil
+		scope := cooldownScopeForPlan(plans[0])
+		excludedKeyIDs := make([]int, 0, len(channel.Keys))
+		var key dbmodel.ChannelKey
+		foundHealthyKey := false
+		for inspectedKeys := 0; inspectedKeys < len(channel.Keys); inspectedKeys++ {
+			key = balancer.SelectKeyForCooldownScopes(channel, excludedKeyIDs, modelName, getRatelimitCooldown(), cooldownScopes...)
+			if key.ChannelKey == "" {
+				return nil
+			}
+			excludedKeyIDs = append(excludedKeyIDs, key.ID)
+			if _, blocked := globalFailureHintCache.get(channel.ID, key.ID, modelName, scope); blocked {
+				continue
+			}
+			if tripped, _ := balancer.IsTripped(channel.ID, key.ID, modelName, scope); tripped {
+				continue
+			}
+			foundHealthyKey = true
+			break
 		}
-		if tripped, _ := balancer.IsTripped(channel.ID, key.ID, modelName); tripped {
+		if !foundHealthyKey {
 			return nil
 		}
 		backup, err := cloneHedgeAttempt(ra)
@@ -283,6 +296,7 @@ func (ra *relayAttempt) forwardWithOptionalHedge(primarySpan *balancer.AttemptSp
 		req.iter.Next()
 		backup.channel = channel.WithConnectionPlan(plans[0])
 		backup.usedKey = key
+		backup.endpointScope = scope
 		backup.adapterType = plans[0].AdapterType
 		backup.outAdapter = plans[0].Adapter()
 		backup.internalRequest.Model = modelName
@@ -411,13 +425,13 @@ func recordUnselectedHedgeFailure(lane *relayAttempt, status int, err error, dur
 
 	balancer.RecordKeyAvailability(lane.channel.ID, lane.usedKey.ID, lane.internalRequest.Model, status, false)
 	if shouldRecordChannelFailure(decision) {
-		balancer.RecordFailure(lane.channel.ID, lane.usedKey.ID, lane.internalRequest.Model)
+		balancer.RecordFailure(lane.channel.ID, lane.usedKey.ID, lane.internalRequest.Model, lane.endpointScope)
 		balancer.RecordAutoFailure(lane.channel.ID, lane.internalRequest.Model)
 		balancer.OutlierReport(lane.channel.ID, false, status, time.Now())
 	}
 	st.ChannelUpdate(lane.channel.ID, dbmodel.StatsMetrics{WaitTime: duration.Milliseconds(), RequestFailed: 1})
 	st.ModelRecord(lane.channel.ID, lane.internalRequest.Model, dbmodel.StatsMetrics{WaitTime: duration.Milliseconds(), RequestFailed: 1})
-	recordFailureHint(lane.channel.ID, lane.usedKey.ID, lane.internalRequest.Model, decision, err, getRatelimitCooldown())
+	recordFailureHint(lane.channel.ID, lane.usedKey.ID, lane.internalRequest.Model, decision, err, getRatelimitCooldown(), lane.endpointScope)
 }
 
 // Protocol-native refusals and policy terminals must reach the client even

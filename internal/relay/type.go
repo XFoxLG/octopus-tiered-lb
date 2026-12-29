@@ -439,6 +439,7 @@ type relayAttempt struct {
 	adapterType                   outbound.OutboundType
 	channel                       *dbmodel.Channel
 	usedKey                       dbmodel.ChannelKey
+	endpointScope                 string
 	firstTokenTimeOutSec          int
 	firstVisibleCandidateDeadline time.Time
 	firstVisibleParent            context.Context
@@ -562,10 +563,11 @@ func providerTerminalFailureError(termination model.TerminationMetadata) error {
 
 // attemptResult 封装单次尝试的结果
 type attemptResult struct {
-	Success  bool          // 是否成功
-	Written  bool          // 流式响应是否已开始写入（不可重试）
-	Err      error         // 失败时的错误
-	Decision RetryDecision // 重试决策（新增）
+	Success       bool          // 是否成功
+	Written       bool          // 流式响应是否已开始写入（不可重试）
+	Err           error         // 失败时的错误
+	Decision      RetryDecision // 重试决策（新增）
+	EndpointScope string        // 产生此结果的连接 endpoint；空值表示旧渠道路径
 }
 
 // RetryScope 重试范围，明确四种行为边界

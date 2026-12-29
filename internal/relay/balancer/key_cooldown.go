@@ -2,6 +2,7 @@ package balancer
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"strings"
 	"sync"
@@ -13,12 +14,12 @@ import (
 	"github.com/lingyuins/octopus/internal/store"
 )
 
-// keyCooldownEntry 记录某个 (channelID, keyID, modelName) 维度的冷却状态。
+// keyCooldownEntry 记录某个 (channelID, keyID, modelName, scope) 维度的冷却状态。
 //
 // 背景：原 ChannelKey.StatusCode / LastUseTimeStamp 是整 key 共享字段，某 key 对
 // model A 触发 429 后会连带冷却 model B/C——即使其他模型在该 key 上完全正常
 // （见 issue #94 公益站部分模型出问题、其他模型没问题的场景）。
-// 这里改成与熔断器、失败提示缓存同维度的内存 map，按模型独立冷却。
+// 这里改成与熔断器、失败提示缓存同维度的内存 map，按模型和 endpoint scope 独立冷却。
 type keyCooldownEntry struct {
 	statusCode int       // 触发冷却的错误码（>= 400）
 	expiresAt  time.Time // 冷却到期时间 = 记录时刻 + cooldown
@@ -27,21 +28,35 @@ type keyCooldownEntry struct {
 	expired    bool // Redis TTL is authoritative; not serialized.
 }
 
-// globalKeyCooldown 全局 key 冷却存储，key: "channelID:keyID:modelName"。
+// globalKeyCooldown 全局 key 冷却存储，空 scope 时保持旧的
+// "channelID:keyID:modelName" 格式，非空 scope 使用独立命名空间及编码后的模型、endpoint ID。
 // 与 globalBreaker / globalFailureHintCache 同维度，便于复用清理与日志。
 // Redis 启用时冷却记录写入 store.KVStore（TTL 原生过期），此 map 仅作内存回退。
 var globalKeyCooldown sync.Map // key: string -> *keyCooldownEntry
 
-func cooldownKey(channelID, keyID int, modelName string) string {
-	return buildKey3(channelID, keyID, strings.TrimSpace(modelName))
+const cooldownScopeKeyPrefix = "scoped:"
+
+func cooldownKey(channelID, keyID int, modelName string, scope ...string) string {
+	modelName = strings.TrimSpace(modelName)
+	if len(scope) == 0 || scope[0] == "" {
+		return buildKey3(channelID, keyID, modelName)
+	}
+	encodedModel := base64.RawURLEncoding.EncodeToString([]byte(modelName))
+	encodedScope := base64.RawURLEncoding.EncodeToString([]byte(scope[0]))
+	return cooldownScopeKeyPrefix + buildKey2(channelID, fmt.Sprintf("key=%d:%s.%s", keyID, encodedModel, encodedScope))
 }
 
 // cooldownKVKeyPrefix 是 key 冷却在 KVStore 中的子系统前缀。
-// 完整 Redis key 形如 octopus:cooldown:{channelID}:{keyID}:{modelName}。
+// 空 scope 的完整 Redis key 仍为 octopus:cooldown:{channelID}:{keyID}:{modelName}。
 const cooldownKVKeyPrefix = "cooldown:"
+const cooldownScopedKVKeyPrefix = "endpoint-cooldown:"
 
-func cooldownKVKey(channelID, keyID int, modelName string) string {
-	return cooldownKVKeyPrefix + cooldownKey(channelID, keyID, modelName)
+func cooldownKVKey(channelID, keyID int, modelName string, scope ...string) string {
+	key := cooldownKey(channelID, keyID, modelName, scope...)
+	if len(scope) > 0 && scope[0] != "" {
+		return cooldownScopedKVKeyPrefix + strings.TrimPrefix(key, cooldownScopeKeyPrefix)
+	}
+	return cooldownKVKeyPrefix + key
 }
 
 // getRatelimitCooldown 读取 key 错误冷却配置（秒），与 relay.getRatelimitCooldown 一致。
@@ -120,27 +135,34 @@ func keyCooldownDurationForChannel(channelID, statusCode int, retryAfter time.Du
 }
 
 // IsKeyOnCooldown 检查某个 (channelID, keyID, modelName) 是否处于冷却中。
+// 空 scope 保持旧的 (channelID, keyID, modelName) 存储键。
 // 冷却时长来自 SettingKeyRatelimitCooldown（默认 300s）。
 // modelName 为空时直接放行——后台任务（拉模型/探测）不携带模型语义，不应被冷却。
 func IsKeyOnCooldown(channelID, keyID int, modelName string) bool {
+	return IsKeyOnCooldownScoped(channelID, keyID, modelName, "")
+}
+
+// IsKeyOnCooldownScoped checks one endpoint scope without changing the legacy
+// three-argument KeyCooldownFunc contract used by internal/model.
+func IsKeyOnCooldownScoped(channelID, keyID int, modelName, scope string) bool {
 	if strings.TrimSpace(modelName) == "" {
 		return false
 	}
-	blocked, _ := cooldownStatus(channelID, keyID, modelName)
+	blocked, _ := cooldownStatus(channelID, keyID, modelName, scope)
 	return blocked
 }
 
 // RecordKeyCooldown 记录某 (channelID, keyID, modelName) 的冷却。
 // 保留此签名供后台/测试调用；需要尊重 Retry-After 时使用
-// RecordKeyCooldownWithRetryAfter。
-func RecordKeyCooldown(channelID, keyID int, modelName string, statusCode int) {
-	RecordKeyCooldownWithRetryAfter(channelID, keyID, modelName, statusCode, 0)
+// RecordKeyCooldownWithRetryAfter。scope 为空时写入旧的兼容键。
+func RecordKeyCooldown(channelID, keyID int, modelName string, statusCode int, scope ...string) {
+	RecordKeyCooldownWithRetryAfter(channelID, keyID, modelName, statusCode, 0, scope...)
 }
 
 // RecordKeyCooldownWithRetryAfter records only status classes that represent a
 // reusable credential/upstream failure. 400/404 and other request-specific
-// errors do not quarantine a key.
-func RecordKeyCooldownWithRetryAfter(channelID, keyID int, modelName string, statusCode int, retryAfter time.Duration) {
+// errors do not quarantine a key. scope 为空时写入旧的兼容键。
+func RecordKeyCooldownWithRetryAfter(channelID, keyID int, modelName string, statusCode int, retryAfter time.Duration, scope ...string) {
 	if strings.TrimSpace(modelName) == "" || keyID == 0 {
 		return
 	}
@@ -148,20 +170,140 @@ func RecordKeyCooldownWithRetryAfter(channelID, keyID int, modelName string, sta
 	if cooldown <= 0 {
 		return
 	}
-	storeCooldown(channelID, keyID, modelName, statusCode, time.Now().Add(cooldown))
+	storeCooldown(channelID, keyID, modelName, statusCode, time.Now().Add(cooldown), scope...)
 }
 
-// ClearKeyCooldown 清除指定 (channelID, keyID, modelName) 的冷却。
+// ClearKeyCooldown 清除指定 (channelID, keyID, modelName, scope) 的冷却。
 // 用于「429 渠道内延时重试」：等待间隔到期后允许再次选中同一 Key。
-func ClearKeyCooldown(channelID, keyID int, modelName string) {
+func ClearKeyCooldown(channelID, keyID int, modelName string, scope ...string) {
 	if keyID == 0 || strings.TrimSpace(modelName) == "" {
 		return
 	}
 	if store.Enabled() {
-		_ = store.GetKV().Del(context.Background(), cooldownKVKey(channelID, keyID, modelName))
-		_ = store.GetKV().Del(context.Background(), recoveryKVKey(channelID, keyID, modelName))
+		_ = store.GetKV().Del(context.Background(), cooldownKVKey(channelID, keyID, modelName, scope...))
+		_ = store.GetKV().Del(context.Background(), recoveryKVKey(channelID, keyID, modelName, scope...))
 	}
-	globalKeyCooldown.Delete(cooldownKey(channelID, keyID, modelName))
+	globalKeyCooldown.Delete(cooldownKey(channelID, keyID, modelName, scope...))
+}
+
+// SelectKeyForCooldownScopes mirrors channel key selection while treating a key
+// as eligible when any configured endpoint scope is ready. Empty scopes use the
+// legacy model-level cooldown key.
+func SelectKeyForCooldownScopes(c *model.Channel, excludeKeyIDs []int, modelName string, ratelimitCooldownSec int, scopes ...string) model.ChannelKey {
+	if c == nil || len(c.Keys) == 0 {
+		return model.ChannelKey{}
+	}
+	if !hasCooldownScope(scopes) {
+		return c.GetChannelKeyExcludingWithCooldown(excludeKeyIDs, modelName, ratelimitCooldownSec)
+	}
+
+	excludeSet := make(map[int]struct{}, len(excludeKeyIDs))
+	for _, id := range excludeKeyIDs {
+		excludeSet[id] = struct{}{}
+	}
+	modelName = strings.TrimSpace(modelName)
+	candidates := make([]model.ChannelKey, 0, len(c.Keys))
+	for _, key := range c.Keys {
+		if !key.Enabled {
+			continue
+		}
+		if _, excluded := excludeSet[key.ID]; excluded {
+			continue
+		}
+		matchesModel := modelName == "" || model.ModelMatches(key.SupportedModels, modelName)
+		if modelName != "" && !matchesModel && !c.AutoSyncKeyModels {
+			continue
+		}
+		if modelName != "" && keyCoolingAcrossScopes(c.ID, key.ID, modelName, scopes) {
+			continue
+		}
+		candidates = append(candidates, key)
+	}
+	if c.AutoSyncKeyModels && modelName != "" {
+		matched := make([]model.ChannelKey, 0, len(candidates))
+		for _, key := range candidates {
+			if strings.TrimSpace(key.SupportedModels) != "" && model.ModelMatches(key.SupportedModels, modelName) {
+				matched = append(matched, key)
+			}
+		}
+		if len(matched) > 0 {
+			candidates = matched
+		}
+	}
+	if len(candidates) == 0 {
+		return model.ChannelKey{}
+	}
+
+	strategy := strings.TrimSpace(c.KeySelectionStrategy)
+	if strategy == "" && model.GlobalKeySelectionStrategyFunc != nil {
+		strategy = strings.TrimSpace(model.GlobalKeySelectionStrategyFunc())
+	}
+	switch strategy {
+	case "priority":
+		best := candidates[0]
+		for _, candidate := range candidates[1:] {
+			if candidate.Priority > best.Priority || (candidate.Priority == best.Priority && candidate.TotalCost < best.TotalCost) {
+				best = candidate
+			}
+		}
+		return best
+	case "availability":
+		if model.KeyAvailabilityScoreFunc != nil && modelName != "" {
+			best := model.ChannelKey{}
+			bestScore := 0.0
+			found := false
+			for _, candidate := range candidates {
+				score := model.KeyAvailabilityScoreFunc(c.ID, candidate.ID, modelName)
+				if score > 0 && (!found || score > bestScore) {
+					best, bestScore, found = candidate, score, true
+				}
+			}
+			if found {
+				return best
+			}
+		}
+	case "speed":
+		if model.KeySpeedTPSFunc != nil && modelName != "" {
+			best := model.ChannelKey{}
+			bestTPS := 0.0
+			found := false
+			for _, candidate := range candidates {
+				tps := model.KeySpeedTPSFunc(c.ID, candidate.ID, modelName)
+				if tps > 0 && (!found || tps > bestTPS) {
+					best, bestTPS, found = candidate, tps, true
+				}
+			}
+			if found {
+				return best
+			}
+		}
+	}
+	best := candidates[0]
+	for _, candidate := range candidates[1:] {
+		if candidate.TotalCost < best.TotalCost {
+			best = candidate
+		}
+	}
+	return best
+}
+
+func hasCooldownScope(scopes []string) bool {
+	for _, scope := range scopes {
+		if scope != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func keyCoolingAcrossScopes(channelID, keyID int, modelName string, scopes []string) bool {
+	for _, scope := range scopes {
+		channelCooling, _ := IsChannelRateLimited(channelID, modelName, scope)
+		if !channelCooling && !IsKeyOnCooldownScoped(channelID, keyID, modelName, scope) {
+			return false
+		}
+	}
+	return true
 }
 
 // PurgeExpiredKeyCooldowns 清理所有已过期的冷却条目，防止 map 无界增长。
@@ -198,11 +340,13 @@ func RemoveChannelKeyCooldowns(channelID int) {
 		_ = store.GetKV().DelByPrefix(context.Background(),
 			fmt.Sprintf("%s%d:", cooldownKVKeyPrefix, channelID))
 		_ = store.GetKV().DelByPrefix(context.Background(), fmt.Sprintf("recovery:%s%d:", cooldownKVKeyPrefix, channelID))
+		_ = store.GetKV().DelByPrefix(context.Background(), fmt.Sprintf("%s%d:", cooldownScopedKVKeyPrefix, channelID))
+		_ = store.GetKV().DelByPrefix(context.Background(), fmt.Sprintf("recovery:%s%d:", cooldownScopedKVKeyPrefix, channelID))
 		return
 	}
 	prefix := buildKeyPrefix(channelID)
 	globalKeyCooldown.Range(func(key, _ any) bool {
-		if k, ok := key.(string); ok && strings.HasPrefix(k, prefix) {
+		if k, ok := key.(string); ok && (strings.HasPrefix(k, prefix) || strings.HasPrefix(k, cooldownScopeKeyPrefix+prefix)) {
 			globalKeyCooldown.Delete(key)
 		}
 		return true
@@ -218,10 +362,13 @@ func RemoveKeyCooldowns(keyID int) {
 		return
 	}
 	needle := buildKeyNeedle(keyID)
+	scopedNeedle := fmt.Sprintf(":key=%d:", keyID)
 	if store.Enabled() {
 		// 在 cooldown 命名空间下按子串删除（KVStore.DelBySubstring 内部 SCAN + 客户端过滤）。
 		_ = store.GetKV().DelBySubstring(context.Background(), cooldownKVKeyPrefix, needle)
 		_ = store.GetKV().DelBySubstring(context.Background(), "recovery:"+cooldownKVKeyPrefix, needle)
+		_ = store.GetKV().DelBySubstring(context.Background(), cooldownScopedKVKeyPrefix, scopedNeedle)
+		_ = store.GetKV().DelBySubstring(context.Background(), "recovery:"+cooldownScopedKVKeyPrefix, scopedNeedle)
 		return
 	}
 	globalKeyCooldown.Range(func(key, _ any) bool {
@@ -229,7 +376,11 @@ func RemoveKeyCooldowns(keyID int) {
 		if !ok {
 			return true
 		}
-		if strings.Contains(k, needle) {
+		match := strings.Contains(k, needle)
+		if strings.HasPrefix(k, cooldownScopeKeyPrefix) {
+			match = strings.Contains(k, scopedNeedle)
+		}
+		if match {
 			globalKeyCooldown.Delete(key)
 		}
 		return true

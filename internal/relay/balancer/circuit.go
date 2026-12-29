@@ -2,6 +2,7 @@ package balancer
 
 import (
 	"context"
+	"encoding/base64"
 	"math/bits"
 	"strings"
 	"sync"
@@ -40,9 +41,18 @@ type circuitEntry struct {
 // 全局熔断器存储
 var globalBreaker sync.Map // key: string -> value: *circuitEntry
 
-// circuitKey 生成熔断器键：channelID:channelKeyID:modelName
-func circuitKey(channelID, keyID int, modelName string) string {
-	return buildKey3(channelID, keyID, modelName)
+const circuitScopedKeyPrefix = "scoped:"
+
+// circuitKey 生成熔断器键。空 scope 保留历史格式，非空 scope 使用单独命名空间，
+// 并分别编码模型名和 endpoint scope，避免分隔符造成键冲突。
+func circuitKey(channelID, keyID int, modelName string, scope ...string) string {
+	if len(scope) == 0 || scope[0] == "" {
+		return buildKey3(channelID, keyID, modelName)
+	}
+
+	encodedModel := base64.RawURLEncoding.EncodeToString([]byte(modelName))
+	encodedScope := base64.RawURLEncoding.EncodeToString([]byte(scope[0]))
+	return circuitScopedKeyPrefix + buildKey3(channelID, keyID, encodedModel+":"+encodedScope)
 }
 
 // getOrCreateEntry 获取或创建熔断器条目
@@ -165,10 +175,11 @@ func getHalfOpenProbeTimeoutConfig() time.Duration {
 	return time.Duration(v) * time.Second
 }
 
-// IsTripped 检查通道是否处于熔断状态
+// IsTripped 检查通道是否处于熔断状态。可选 endpointScope 仅隔离熔断状态，
+// 省略或传入空 scope 时沿用历史 channel/key/model 键。
 // 返回 tripped=true 表示该通道应被跳过，remaining 为剩余冷却时间
-func IsTripped(channelID, keyID int, modelName string) (tripped bool, remaining time.Duration) {
-	key := circuitKey(channelID, keyID, modelName)
+func IsTripped(channelID, keyID int, modelName string, endpointScope ...string) (tripped bool, remaining time.Duration) {
+	key := circuitKey(channelID, keyID, modelName, endpointScope...)
 	v, ok := globalBreaker.Load(key)
 	if !ok {
 		return false, 0 // 无记录，视为 Closed
@@ -216,8 +227,8 @@ func IsTripped(channelID, keyID int, modelName string) (tripped bool, remaining 
 
 // isKeyTrippedReadOnly 只读检查单个 key 是否处于熔断状态，不触发 Open->HalfOpen 状态转换。
 // 与 IsTripped 的区别：IsTripped 在 Open 冷却到期时会转为 HalfOpen（有副作用），本函数仅做判定。
-func isKeyTrippedReadOnly(channelID, keyID int, modelName string) bool {
-	key := circuitKey(channelID, keyID, modelName)
+func isKeyTrippedReadOnly(channelID, keyID int, modelName string, endpointScope ...string) bool {
+	key := circuitKey(channelID, keyID, modelName, endpointScope...)
 	v, ok := globalBreaker.Load(key)
 	if !ok {
 		return false
@@ -248,30 +259,66 @@ func isKeyTrippedReadOnly(channelID, keyID int, modelName string) bool {
 	}
 }
 
-// IsChannelAllKeysTripped 只读检查：channel+model 下所有启用的 key 是否都处于熔断状态。
-// 不会触发 Open->HalfOpen 状态转换（与 IsTripped 不同），仅供 Auto 策略评分降权使用。
-// channel 不存在、无 key、无启用 key 时返回 false（视为健康，不降权）。
-func IsChannelAllKeysTripped(channelID int, modelName string) bool {
-	channel, err := ch.Get(channelID, context.Background())
-	if err != nil || channel == nil {
-		return false
+// configuredEndpointScopes returns the unique endpoint identities used by
+// candidate-level Auto health ordering. Relay dispatch applies the narrower
+// protocol-matched plan set after ordering, so this helper only marks a channel
+// fully quarantined when every configured endpoint is blocked.
+func configuredEndpointScopes(channel *model.Channel) []string {
+	if channel == nil || channel.ConnectionConfig == nil {
+		return nil
 	}
+	seen := make(map[string]struct{}, len(channel.ConnectionConfig.Endpoints))
+	scopes := make([]string, 0, len(channel.ConnectionConfig.Endpoints))
+	for _, endpoint := range channel.ConnectionConfig.Endpoints {
+		if endpoint.ID == "" {
+			continue
+		}
+		if _, exists := seen[endpoint.ID]; exists {
+			continue
+		}
+		seen[endpoint.ID] = struct{}{}
+		scopes = append(scopes, endpoint.ID)
+	}
+	return scopes
+}
+
+func allEnabledKeysTripped(channel *model.Channel, modelName string, endpointScope ...string) bool {
 	hasEnabledKey := false
 	for _, key := range channel.Keys {
 		if !key.Enabled {
 			continue
 		}
 		hasEnabledKey = true
-		if !isKeyTrippedReadOnly(channelID, key.ID, modelName) {
-			return false // 有任一健康 key，未全熔断
+		if !isKeyTrippedReadOnly(channel.ID, key.ID, modelName, endpointScope...) {
+			return false
 		}
 	}
 	return hasEnabledKey
 }
 
-// RecordSuccess 记录成功，重置熔断器状态
-func RecordSuccess(channelID, keyID int, modelName string) {
-	key := circuitKey(channelID, keyID, modelName)
+// IsChannelAllKeysTripped only reads breaker state. Configured endpoints are
+// considered independently, and the channel is fully quarantined only when
+// every enabled key is tripped for every configured endpoint.
+func IsChannelAllKeysTripped(channelID int, modelName string) bool {
+	channel, err := ch.Get(channelID, context.Background())
+	if err != nil || channel == nil {
+		return false
+	}
+	scopes := configuredEndpointScopes(channel)
+	if len(scopes) == 0 {
+		return allEnabledKeysTripped(channel, modelName)
+	}
+	for _, scope := range scopes {
+		if !allEnabledKeysTripped(channel, modelName, scope) {
+			return false
+		}
+	}
+	return true
+}
+
+// RecordSuccess 记录成功，重置对应 channel/key/model/endpoint scope 的熔断器状态。
+func RecordSuccess(channelID, keyID int, modelName string, endpointScope ...string) {
+	key := circuitKey(channelID, keyID, modelName, endpointScope...)
 	v, ok := globalBreaker.Load(key)
 	if !ok {
 		return
@@ -295,9 +342,9 @@ func RecordSuccess(channelID, keyID int, modelName string) {
 	entry.HalfOpenSince = time.Time{}
 }
 
-// RecordFailure 记录失败，可能触发熔断
-func RecordFailure(channelID, keyID int, modelName string) {
-	key := circuitKey(channelID, keyID, modelName)
+// RecordFailure 记录对应 channel/key/model/endpoint scope 的失败，可能触发熔断。
+func RecordFailure(channelID, keyID int, modelName string, endpointScope ...string) {
+	key := circuitKey(channelID, keyID, modelName, endpointScope...)
 	entry := getOrCreateEntry(key)
 
 	entry.mu.Lock()
@@ -334,8 +381,9 @@ func RecordFailure(channelID, keyID int, modelName string) {
 // 在渠道被删除时调用，防止 globalBreaker map 无限增长。
 func RemoveChannelEntries(channelID int) {
 	prefix := buildKeyPrefix(channelID)
+	scopedPrefix := circuitScopedKeyPrefix + prefix
 	globalBreaker.Range(func(key, _ any) bool {
-		if k, ok := key.(string); ok && len(k) > 0 && strings.HasPrefix(k, prefix) {
+		if k, ok := key.(string); ok && (strings.HasPrefix(k, prefix) || strings.HasPrefix(k, scopedPrefix)) {
 			globalBreaker.Delete(key)
 		}
 		return true

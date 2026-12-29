@@ -35,23 +35,23 @@ func (e *keyCooldownEntry) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func recoveryKVKey(channelID, keyID int, modelName string) string {
-	return "recovery:" + activeCooldownKVKey(channelID, keyID, modelName)
+func recoveryKVKey(channelID, keyID int, modelName string, scope ...string) string {
+	return "recovery:" + activeCooldownKVKey(channelID, keyID, modelName, scope...)
 }
-func activeCooldownKVKey(channelID, keyID int, modelName string) string {
+func activeCooldownKVKey(channelID, keyID int, modelName string, scope ...string) string {
 	if keyID == 0 {
-		return channelRateLimitKVKey(channelID, modelName)
+		return channelRateLimitKVKey(channelID, modelName, scope...)
 	}
-	return cooldownKVKey(channelID, keyID, modelName)
+	return cooldownKVKey(channelID, keyID, modelName, scope...)
 }
 
-func loadCooldown(channelID, keyID int, modelName string) (*keyCooldownEntry, []byte, bool, error) {
+func loadCooldown(channelID, keyID int, modelName string, scope ...string) (*keyCooldownEntry, []byte, bool, error) {
 	if store.Enabled() {
-		data, found, err := store.GetKV().Get(context.Background(), recoveryKVKey(channelID, keyID, modelName))
+		data, found, err := store.GetKV().Get(context.Background(), recoveryKVKey(channelID, keyID, modelName, scope...))
 		if err != nil {
 			return nil, nil, found, err
 		}
-		_, active, activeErr := store.GetKV().Get(context.Background(), activeCooldownKVKey(channelID, keyID, modelName))
+		_, active, activeErr := store.GetKV().Get(context.Background(), activeCooldownKVKey(channelID, keyID, modelName, scope...))
 		if activeErr != nil {
 			return nil, nil, false, activeErr
 		}
@@ -68,7 +68,7 @@ func loadCooldown(channelID, keyID int, modelName string) (*keyCooldownEntry, []
 		}
 		var entry keyCooldownEntry
 		if err := json.Unmarshal(data, &entry); err != nil {
-			return nil, nil, true, fmt.Errorf("decode cooldown %s: %w", recoveryKVKey(channelID, keyID, modelName), err)
+			return nil, nil, true, fmt.Errorf("decode cooldown %s: %w", recoveryKVKey(channelID, keyID, modelName, scope...), err)
 		}
 		entry.expired = !active
 		if active && !entry.expiresAt.After(time.Now()) {
@@ -78,7 +78,7 @@ func loadCooldown(channelID, keyID int, modelName string) (*keyCooldownEntry, []
 		}
 		return &entry, data, true, nil
 	}
-	value, found := globalKeyCooldown.Load(cooldownKey(channelID, keyID, modelName))
+	value, found := globalKeyCooldown.Load(cooldownKey(channelID, keyID, modelName, scope...))
 	if !found {
 		return nil, nil, false, nil
 	}
@@ -89,22 +89,22 @@ func cooldownTTL(entry *keyCooldownEntry) time.Duration {
 	return max(time.Millisecond, time.Until(entry.expiresAt.Add(cooldownRecoveryRetention)))
 }
 
-func storeCooldown(channelID, keyID int, modelName string, status int, until time.Time) {
+func storeCooldown(channelID, keyID int, modelName string, status int, until time.Time, scope ...string) {
 	entry := &keyCooldownEntry{statusCode: status, expiresAt: until, generation: uuid.NewString()}
 	if store.Enabled() {
 		data, err := json.Marshal(entry)
 		if err == nil {
-			err = store.GetKV().Set(context.Background(), activeCooldownKVKey(channelID, keyID, modelName), data, max(time.Millisecond, time.Until(until)))
+			err = store.GetKV().Set(context.Background(), activeCooldownKVKey(channelID, keyID, modelName, scope...), data, max(time.Millisecond, time.Until(until)))
 		}
 		if err == nil {
-			err = store.GetKV().Set(context.Background(), recoveryKVKey(channelID, keyID, modelName), data, cooldownTTL(entry))
+			err = store.GetKV().Set(context.Background(), recoveryKVKey(channelID, keyID, modelName, scope...), data, cooldownTTL(entry))
 		}
 		if err != nil {
 			log.Warnf("persist cooldown: channel_id=%d key_id=%d: %v", channelID, keyID, err)
 		}
 		return
 	}
-	globalKeyCooldown.Store(cooldownKey(channelID, keyID, modelName), entry)
+	globalKeyCooldown.Store(cooldownKey(channelID, keyID, modelName, scope...), entry)
 }
 
 // Shared with the circuit breaker's configured lost-probe timeout.
@@ -116,8 +116,8 @@ func probePending(since, now time.Time) bool {
 	return timeout <= 0 || now.Sub(since) < timeout
 }
 
-func cooldownStatus(channelID, keyID int, modelName string) (bool, time.Duration) {
-	entry, _, found, err := loadCooldown(channelID, keyID, modelName)
+func cooldownStatus(channelID, keyID int, modelName string, scope ...string) (bool, time.Duration) {
+	entry, _, found, err := loadCooldown(channelID, keyID, modelName, scope...)
 	if err != nil {
 		log.Warnf("read cooldown: channel_id=%d key_id=%d: %v", channelID, keyID, err)
 		return true, 0
@@ -135,11 +135,11 @@ func cooldownStatus(channelID, keyID int, modelName string) (bool, time.Duration
 }
 
 // blocked with zero remaining means unknown time (legacy cache / active probe).
-func KeyCooldownRemaining(channelID, keyID int, modelName string) (bool, time.Duration) {
-	return cooldownStatus(channelID, keyID, modelName)
+func KeyCooldownRemaining(channelID, keyID int, modelName string, scope ...string) (bool, time.Duration) {
+	return cooldownStatus(channelID, keyID, modelName, scope...)
 }
 
-func swapCooldown(ctx context.Context, channelID, keyID int, modelName string, old *keyCooldownEntry, raw []byte, next *keyCooldownEntry) (bool, error) {
+func swapCooldown(ctx context.Context, channelID, keyID int, modelName string, old *keyCooldownEntry, raw []byte, next *keyCooldownEntry, scope ...string) (bool, error) {
 	if store.Enabled() {
 		var data []byte
 		var err error
@@ -151,12 +151,12 @@ func swapCooldown(ctx context.Context, channelID, keyID int, modelName string, o
 		if err != nil {
 			return false, err
 		}
-		return store.GetKV().CompareAndSwap(ctx, recoveryKVKey(channelID, keyID, modelName), raw, data, ttl, activeCooldownKVKey(channelID, keyID, modelName))
+		return store.GetKV().CompareAndSwap(ctx, recoveryKVKey(channelID, keyID, modelName, scope...), raw, data, ttl, activeCooldownKVKey(channelID, keyID, modelName, scope...))
 	}
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	key := cooldownKey(channelID, keyID, modelName)
+	key := cooldownKey(channelID, keyID, modelName, scope...)
 	if next == nil {
 		return globalKeyCooldown.CompareAndDelete(key, old), nil
 	}
@@ -166,7 +166,7 @@ func swapCooldown(ctx context.Context, channelID, keyID int, modelName string, o
 // AcquireCooldownProbe admits one request after channel/model or key/model
 // cooldown. Completion is fenced to its generation: a late result cannot erase
 // a newer cooldown or another probe. The caller releases on cancellation too.
-func AcquireCooldownProbe(ctx context.Context, channelID, keyID int, modelName string) (finish func(bool), allowed bool, err error) {
+func AcquireCooldownProbe(ctx context.Context, channelID, keyID int, modelName string, scope ...string) (finish func(bool), allowed bool, err error) {
 	var releases []func(bool)
 	var once sync.Once
 	finish = func(success bool) {
@@ -177,7 +177,7 @@ func AcquireCooldownProbe(ctx context.Context, channelID, keyID int, modelName s
 		})
 	}
 	for _, scopeKey := range []int{0, keyID} {
-		entry, raw, found, loadErr := loadCooldown(channelID, scopeKey, modelName)
+		entry, raw, found, loadErr := loadCooldown(channelID, scopeKey, modelName, scope...)
 		if loadErr != nil {
 			finish(false)
 			return finish, false, loadErr
@@ -192,7 +192,7 @@ func AcquireCooldownProbe(ctx context.Context, channelID, keyID int, modelName s
 		claimed := *entry
 		claimed.probeSince = time.Now()
 		claimed.generation = uuid.NewString()
-		ok, claimErr := swapCooldown(ctx, channelID, scopeKey, modelName, entry, raw, &claimed)
+		ok, claimErr := swapCooldown(ctx, channelID, scopeKey, modelName, entry, raw, &claimed, scope...)
 		if claimErr != nil || !ok {
 			finish(false)
 			return finish, false, claimErr
@@ -208,7 +208,7 @@ func AcquireCooldownProbe(ctx context.Context, channelID, keyID int, modelName s
 				copy.generation = uuid.NewString()
 				next = &copy
 			}
-			if _, releaseErr := swapCooldown(cleanupCtx, channelID, scopeKey, modelName, &claimed, claimedRaw, next); releaseErr != nil {
+			if _, releaseErr := swapCooldown(cleanupCtx, channelID, scopeKey, modelName, &claimed, claimedRaw, next, scope...); releaseErr != nil {
 				log.Warnf("release cooldown probe: channel_id=%d key_id=%d: %v", channelID, scopeKey, releaseErr)
 			}
 		})

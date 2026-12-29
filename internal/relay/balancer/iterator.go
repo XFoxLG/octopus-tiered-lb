@@ -293,9 +293,10 @@ func (it *Iterator) Skip(channelID, channelKeyID int, channelName, msg string) {
 	RecordAutoDecisionReason(channelID, attemptModel, msg)
 }
 
-// SkipCircuitBreak 检查熔断状态，若已熔断自动记录（含剩余冷却时间）并返回 true
-func (it *Iterator) SkipCircuitBreak(channelID, channelKeyID int, channelName, modelName string) bool {
-	tripped, remaining := IsTripped(channelID, channelKeyID, modelName)
+// SkipCircuitBreak 检查熔断状态，若已熔断自动记录（含剩余冷却时间）并返回 true。
+// 可选 endpointScope 与 IsTripped 使用相同的作用域规则。
+func (it *Iterator) SkipCircuitBreak(channelID, channelKeyID int, channelName, modelName string, endpointScope ...string) bool {
+	tripped, remaining := IsTripped(channelID, channelKeyID, modelName, endpointScope...)
 	if !tripped {
 		return false
 	}
