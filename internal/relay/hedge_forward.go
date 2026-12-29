@@ -252,15 +252,26 @@ func (ra *relayAttempt) forwardWithOptionalHedge(primarySpan *balancer.AttemptSp
 		if limited, _ := balancer.IsChannelRateLimitedForScopes(channel.ID, modelName, cooldownScopes...); limited {
 			return nil
 		}
-		key := balancer.SelectKeyForCooldownScopes(channel, nil, modelName, getRatelimitCooldown(), cooldownScopes...)
-		if key.ChannelKey == "" {
-			return nil
-		}
 		scope := cooldownScopeForPlan(plans[0])
-		if _, blocked := globalFailureHintCache.get(channel.ID, key.ID, modelName, scope); blocked {
-			return nil
+		excludedKeyIDs := make([]int, 0, len(channel.Keys))
+		var key dbmodel.ChannelKey
+		foundHealthyKey := false
+		for inspectedKeys := 0; inspectedKeys < len(channel.Keys); inspectedKeys++ {
+			key = balancer.SelectKeyForCooldownScopes(channel, excludedKeyIDs, modelName, getRatelimitCooldown(), cooldownScopes...)
+			if key.ChannelKey == "" {
+				return nil
+			}
+			excludedKeyIDs = append(excludedKeyIDs, key.ID)
+			if _, blocked := globalFailureHintCache.get(channel.ID, key.ID, modelName, scope); blocked {
+				continue
+			}
+			if tripped, _ := balancer.IsTripped(channel.ID, key.ID, modelName, scope); tripped {
+				continue
+			}
+			foundHealthyKey = true
+			break
 		}
-		if tripped, _ := balancer.IsTripped(channel.ID, key.ID, modelName, scope); tripped {
+		if !foundHealthyKey {
 			return nil
 		}
 		backup, err := cloneHedgeAttempt(ra)

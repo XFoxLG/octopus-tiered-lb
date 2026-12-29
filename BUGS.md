@@ -17,3 +17,9 @@
 - 触发路径：Auto 候选排序只检查未 scoped 的 channel/key circuit 与 channel cooldown；所有已配置 endpoint scopes 均处于熔断或渠道冷却时，scoped 状态没有参与排序降权。
 - 结果：该渠道可能排在有可用 endpoint 的健康候选之前，导致不必要的失败尝试和延迟。
 - 状态：已在当前候选中修复；默认与 jsoniter Auto/circuit/rate-limit fixture 通过，Linux race/完整 Actions 尚未验证。
+
+## REL-ENDPOINT-04：Hedge 备用首选 Key 被端点状态拦截后未轮换
+
+- 触发路径：`startBackup` 选中首个符合策略的 Key 后，端点范围的 failure hint 或 circuit 拦截该 Key。
+- 结果：健康且符合模型的后续 Key 未被检查，Hedge 备用 lane 未启动。
+- 状态：已在当前候选中修复；`TestHedgeBackupRotatesPastBlockedKeys` 覆盖 failure hint、circuit 与所有备用 Key 均受阻的行为。
