@@ -92,6 +92,7 @@ func sendRerankProbeWithHeaders(ctx context.Context, channel *m.Channel, key str
 		out.Summary = err.Error()
 		return out
 	}
+	client = instrumentSystemProbeClient(client, *channel, systemProbeSource(ctx))
 	start := time.Now()
 	out.Evidence.RequestStartedAt = start
 	defer func() { out.LatencyMS = time.Since(start).Milliseconds() }()

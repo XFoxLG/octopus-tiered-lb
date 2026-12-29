@@ -136,11 +136,17 @@ func testConfiguredChannel(ctx context.Context, ch m.Channel) (*ChannelTestSumma
 			if endpoint.Protocol == "embeddings" {
 				request, _ = buildGroupProbeRequest(m.EndpointTypeEmbeddings, name)
 			}
+			var semanticOutcome *systemProbeSemanticOutcome
+			probeCtx := ctx
+			if systemProbeSource(ctx) != "" {
+				semanticOutcome = &systemProbeSemanticOutcome{}
+				probeCtx = withSystemProbeSemanticOutcome(ctx, semanticOutcome)
+			}
 			var outcome *probeRequestOutcome
 			if endpoint.Protocol == "rerank" {
-				outcome = sendRerankProbe(ctx, ch.WithConnectionPlan(plan), key.ChannelKey, probeKeyScope{Index: index, KeyID: key.ID}, name)
+				outcome = sendRerankProbe(probeCtx, ch.WithConnectionPlan(plan), key.ChannelKey, probeKeyScope{Index: index, KeyID: key.ID}, name)
 			} else {
-				outcome = sendProbeRequest(ctx, ch.WithConnectionPlan(plan), key.ChannelKey, probeKeyScope{Index: index, KeyID: key.ID}, plan.AdapterType, request)
+				outcome = sendProbeRequest(probeCtx, ch.WithConnectionPlan(plan), key.ChannelKey, probeKeyScope{Index: index, KeyID: key.ID}, plan.AdapterType, request)
 			}
 			secrets := []string{key.ChannelKey}
 			for _, h := range ch.CustomHeader {
@@ -154,6 +160,21 @@ func testConfiguredChannel(ctx context.Context, ch m.Channel) (*ChannelTestSumma
 			row := ChannelTestResult{EndpointID: endpoint.ID, Protocol: endpoint.Protocol, ModelName: name, BaseURL: redactProbeDetail(endpoint.URL, secrets...), KeyRemark: key.Remark, KeyMasked: maskSecret(key.ChannelKey), StatusCode: outcome.StatusCode, Passed: outcome.Verdict == m.ProbeVerdictPass, LatencyMS: time.Since(start).Milliseconds(), Message: redactProbeDetail(outcome.Summary, secrets...), ResponseBody: redactProbeDetail(outcome.Body, secrets...)}
 			if row.StatusCode == http.StatusTooManyRequests {
 				row.Passed = false
+			}
+			if semanticOutcome != nil {
+				semanticEvidence := outcome.Evidence
+				if semanticEvidence != nil {
+					semanticEvidenceCopy := *semanticEvidence
+					semanticEvidence = &semanticEvidenceCopy
+					if row.Passed && semanticEvidence.GenerationState == "" {
+						semanticEvidence.GenerationState = "completed"
+					}
+				}
+				var semanticErr error
+				if !row.Passed {
+					semanticErr = fmt.Errorf("configured endpoint probe did not pass")
+				}
+				completeSystemProbeSemanticOutcome(semanticOutcome, semanticEvidence, semanticErr)
 			}
 			summary.Passed = summary.Passed || row.Passed
 			summary.Results = append(summary.Results, row)

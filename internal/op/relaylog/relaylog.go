@@ -468,14 +468,10 @@ func relayLogFlushToDB(ctx context.Context) error {
 		relayLogCacheLock.Unlock()
 		return nil
 	}
-	batch := make([]model.RelayLog, len(relayLogCache))
-	copy(batch, relayLogCache)
+	batch := cloneRelayLogFlushBatch(relayLogCache)
 	// 记录 batch 中最后一条日志的 ID，用于安全截断
 	lastFlushedID := batch[len(batch)-1].ID
-	// batch 与缓存条目共享 Contents 底层数组：下面释放 batch 的大字段引用会同时
-	// 清空缓存条目的 Data，届时再统计字节数永远为 0，pending 计数只增不减
-	// （会让队列在累计到软预算后永久误判为超限）。因此在释放之前按 ID 快照，
-	// 供截断时精确扣减。
+	// 按 ID 快照缓存中的待写字节数，供持久化成功后的截断精确扣减。
 	pendingBytesByCacheID := make(map[int64]int64, len(relayLogCache))
 	for i := range relayLogCache {
 		pendingBytesByCacheID[relayLogCache[i].ID] = relayLogCapturedPayloadBytes(&relayLogCache[i])
@@ -520,11 +516,7 @@ func relayLogFlushToDB(ctx context.Context) error {
 	}
 
 	// 尽快丢弃 batch 对大字段的引用，帮助 GC。
-	for i := range batch {
-		batch[i].RequestContent = ""
-		batch[i].ResponseContent = ""
-		releaseRelayLogCapturedPayloads(&batch[i])
-	}
+	releaseRelayLogFlushBatchPayloads(batch)
 
 	relayLogCacheLock.Lock()
 	// 安全截断：只移除 ID <= lastFlushedID 的前缀部分

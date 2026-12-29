@@ -23,6 +23,7 @@ func FetchModels(ctx context.Context, request model.Channel) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	client = instrumentSystemProbeClient(client, request, systemProbeSource(ctx))
 	return fetchModelsWithClient(client, ctx, request)
 }
 
@@ -37,6 +38,7 @@ func FetchModelsShortTimeout(ctx context.Context, request model.Channel) ([]stri
 	if err != nil {
 		return nil, err
 	}
+	client = instrumentSystemProbeClient(client, request, systemProbeSource(ctx))
 	return fetchModelsWithClient(client, ctx, request)
 }
 
@@ -164,23 +166,22 @@ func fetchOpenAIModels(client *http.Client, ctx context.Context, request model.C
 		}
 	}
 
-	resp, err := client.Do(req)
+	resp, err := doSystemProbeRequest(client, req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	beginSystemProbeBodyParsing(resp)
+	var parseErr error
+	defer func() { completeSystemProbeBodyParsing(resp, parseErr) }()
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		message := strings.TrimSpace(string(body))
-		if message == "" {
-			message = resp.Status
-		}
-		return nil, fmt.Errorf("fetch models failed: status %d: %s", resp.StatusCode, message)
+		parseErr = readModelListHTTPError(resp)
+		return nil, parseErr
 	}
 
 	var result model.OpenAIModelList
-	if err := decodeModelCatalogBody(resp.Body, "data", &result, false); err != nil {
-		return nil, err
+	if parseErr = decodeModelCatalogBody(resp.Body, "data", &result, false); parseErr != nil {
+		return nil, parseErr
 	}
 
 	models := make([]string, 0, len(result.Data))
@@ -219,15 +220,22 @@ func fetchGeminiModels(client *http.Client, ctx context.Context, request model.C
 				req.URL.RawQuery = q.Encode()
 			}
 
-			resp, err := client.Do(req)
+			resp, err := doSystemProbeRequest(client, req)
 			if err != nil {
 				return err
 			}
 			defer resp.Body.Close()
+			beginSystemProbeBodyParsing(resp)
+			var parseErr error
+			defer func() { completeSystemProbeBodyParsing(resp, parseErr) }()
+			if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+				parseErr = readModelListHTTPError(resp)
+				return parseErr
+			}
 
 			var result model.GeminiModelList
-			if err := decodeModelCatalogBody(resp.Body, "models", &result, pageToken == ""); err != nil {
-				return err
+			if parseErr = decodeModelCatalogBody(resp.Body, "models", &result, pageToken == ""); parseErr != nil {
+				return parseErr
 			}
 			if result.Models != nil {
 				catalogFieldPresent = true
@@ -290,15 +298,22 @@ func fetchAnthropicModels(client *http.Client, ctx context.Context, request mode
 			}
 			req.URL.RawQuery = q.Encode()
 
-			resp, err := client.Do(req)
+			resp, err := doSystemProbeRequest(client, req)
 			if err != nil {
 				return err
 			}
 			defer resp.Body.Close()
+			beginSystemProbeBodyParsing(resp)
+			var parseErr error
+			defer func() { completeSystemProbeBodyParsing(resp, parseErr) }()
+			if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+				parseErr = readModelListHTTPError(resp)
+				return parseErr
+			}
 
 			var result model.AnthropicModelList
-			if err := decodeModelCatalogBody(resp.Body, "data", &result, false); err != nil {
-				return err
+			if parseErr = decodeModelCatalogBody(resp.Body, "data", &result, false); parseErr != nil {
+				return parseErr
 			}
 
 			for _, m := range result.Data {
@@ -324,6 +339,13 @@ func fetchAnthropicModels(client *http.Client, ctx context.Context, request mode
 		return fetchOpenAIModels(client, ctx, request)
 	}
 	return allModels, nil
+}
+
+func readModelListHTTPError(resp *http.Response) error {
+	if _, err := io.Copy(io.Discard, io.LimitReader(resp.Body, 1024)); err != nil {
+		return fmt.Errorf("fetch models failed: status %d: response body read failed", resp.StatusCode)
+	}
+	return fmt.Errorf("fetch models failed: status %d", resp.StatusCode)
 }
 
 // KeyModelResult 单个 key 拉取模型的结果
@@ -432,7 +454,8 @@ func fetchModelsPerKeyWithClient(ctx context.Context, client *http.Client, reque
 		ch := request
 		ch.Keys = []model.ChannelKey{key}
 
-		fetchModel, statusCode, err := fetchModelsWithStatus(client, ctx, ch)
+		probeClient := instrumentSystemProbeClient(client, ch, systemProbeSource(ctx))
+		fetchModel, statusCode, err := fetchModelsWithStatus(probeClient, ctx, ch)
 		result := KeyModelResult{
 			KeyID:      key.ID,
 			KeyRemark:  key.Remark,
