@@ -6,12 +6,16 @@ export function mergeLogPages<T extends { id: string | number }>(pages: T[][], i
 }
 
 export function mergeLiveRequest<T extends { trace_id: string; state: string; instance_id?: string; sequence?: number }>(entries: T[], incoming: T): T[] {
-    const previous = entries.find(entry => entry.trace_id === incoming.trace_id && entry.instance_id === incoming.instance_id);
-    if (previous && (incoming.sequence ?? 0) < (previous.sequence ?? 0)) return entries;
-    const terminal = (state: string) => ['completed', 'recorded', 'unavailable'].includes(state);
-    if (previous && terminal(previous.state) && !terminal(incoming.state)) return entries;
-    const remaining = entries.filter(entry => entry.trace_id !== incoming.trace_id || entry.instance_id !== incoming.instance_id);
-    // Keep bounded tombstones for out-of-order SSE events; the view only shows active entries.
+    const previous = entries.find(entry => entry.trace_id === incoming.trace_id);
+    if (previous && previous.instance_id === incoming.instance_id) {
+        if ((incoming.sequence ?? 0) < (previous.sequence ?? 0)) return entries;
+        const terminal = (state: string) => ['completed', 'recorded', 'unavailable'].includes(state);
+        if (terminal(previous.state) && !terminal(incoming.state)) return entries;
+    }
+    // A reconnect can move the same trace to a new server instance. The first
+    // event from that instance is authoritative, so remove the stale instance
+    // instead of rendering two live rows for one request.
+    const remaining = entries.filter(entry => entry.trace_id !== incoming.trace_id);
     return [incoming, ...remaining].slice(0, 256);
 }
 

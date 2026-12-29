@@ -21,11 +21,14 @@ test('live request becomes one final record; memory remains bounded', () => {
     assert.equal(mergeLiveRequest(many,received).length,256);
 });
 
-test('terminal state and sequence reject late events without merging instances', () => {
+test('terminal state and sequence reject late events while a new instance replaces the stale one', () => {
     const completed = { trace_id: 'trace', instance_id: 'a', sequence: 5, state: 'completed' };
     assert.deepEqual(mergeLiveRequest([completed], { ...completed, sequence: 4, state: 'attempt' }), [completed]);
     assert.deepEqual(mergeLiveRequest([completed], { ...completed, sequence: 6, state: 'attempt' }), [completed]);
-    assert.equal(mergeLiveRequest([completed], { ...completed, instance_id: 'b', sequence: 1, state: 'attempt' }).length, 2);
+    const current = { trace_id: 'trace', instance_id: 'b', sequence: 1, state: 'attempt' };
+    assert.deepEqual(mergeLiveRequest([completed], current), [current]);
+    const gap = { ...current, sequence: 4, state: 'streaming' };
+    assert.deepEqual(mergeLiveRequest([current], gap), [gap]);
 });
 
 test('disconnected live stream never renders stale active requests', () => {
