@@ -260,7 +260,6 @@ test('collapsed group cards wrap and expose the full first model name', () => {
     const summary = source.slice(summaryStart, summaryEnd);
     assert.match(summary, /flex min-w-0 flex-wrap/);
     assert.match(summary, /\[overflow-wrap:anywhere\]/);
-    assert.match(summary, /title=\{firstModelName\}/);
     assert.match(summary, /card\.modelCount/);
     assert.doesNotMatch(summary, /line-clamp|truncate/);
 });

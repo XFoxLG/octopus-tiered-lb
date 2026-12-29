@@ -4,6 +4,10 @@ import test from 'node:test';
 
 const card = readFileSync(new URL('./Card.tsx', import.meta.url), 'utf8');
 const list = readFileSync(new URL('./GroupListItem.tsx', import.meta.url), 'utf8');
+const tooltip = readFileSync(
+    new URL('../../animate-ui/primitives/animate/tooltip.tsx', import.meta.url),
+    'utf8',
+);
 const panel = readFileSync(new URL('./AvailabilityResultsPanel.tsx', import.meta.url), 'utf8');
 const shared = readFileSync(new URL('./EditDialogContent.tsx', import.meta.url), 'utf8');
 const editor = readFileSync(new URL('./Editor.tsx', import.meta.url), 'utf8');
@@ -88,6 +92,28 @@ test('wide dialogs hug the editor content instead of reserving viewport-height w
     assert.match(editor, /overflow-hidden 2xl:h-auto/);
     assert.doesNotMatch(editor, /min-h-full|mt-auto/);
     assert.match(editor, /shrink-0 pr-1 pt-4/);
+});
+
+test('collapsed first-model names expose a bounded tooltip on keyboard focus', () => {
+    const summaryStart = list.indexOf('<div className="flex min-w-0 flex-wrap items-baseline gap-x-1 text-xs text-muted-foreground">');
+    assert.notEqual(summaryStart, -1);
+    const summaryEnd = list.indexOf('</div>', summaryStart);
+    assert.notEqual(summaryEnd, -1);
+    const summary = list.slice(summaryStart, summaryEnd);
+
+    assert.match(summary, /<TooltipTrigger asChild>[\s\S]*?<span[\s\S]*?tabIndex=\{0\}/);
+    assert.match(summary, /focus-visible:ring-2/);
+    assert.match(summary, /<TooltipContent key=\{firstModelName\} className="max-w-\[min\(24rem,calc\(100vw-2rem\)\)\] break-all">\s*\{firstModelName\}/);
+    assert.match(summary, /<span className="shrink-0">\s*· \{t\('card\.modelCount'/);
+    assert.match(summary, /\[overflow-wrap:anywhere\]/);
+    assert.doesNotMatch(summary, /line-clamp|truncate/);
+
+    assert.match(tooltip, /updateTooltip\(id, \{ contentProps: props, contentAsChild: asChild \}\)/);
+    assert.match(tooltip, /Object\.is\(previous\?\.children, next\.children\)/);
+    assert.match(tooltip, /current\?\.id === tooltipId \? \{ \.\.\.current, \.\.\.update \} : current/);
+    assert.match(tooltip, /scheduledTooltip\?\.id === tooltipId/);
+    assert.match(tooltip, /scheduledTooltipRef\.current = \{ \.\.\.scheduledTooltip, \.\.\.update \}/);
+    assert.match(tooltip, /scheduledTooltipRef\.current = null;[\s\S]*?setCurrentTooltip\(scheduledTooltip\)/);
 });
 
 test('shared editor view keeps form mounted while switching to results', () => {

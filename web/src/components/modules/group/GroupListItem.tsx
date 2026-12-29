@@ -896,9 +896,19 @@ export function GroupListItem({ group }: { group: Group }) {
                                 {modeLabel}
                             </span>
                             {firstModelName && (
-                                <span className="min-w-0 [overflow-wrap:anywhere]" title={firstModelName}>
-                                    · {firstModelName}
-                                </span>
+                                <Tooltip side="top" sideOffset={6} align="start">
+                                    <TooltipTrigger asChild>
+                                        <span
+                                            tabIndex={0}
+                                            className="min-w-0 [overflow-wrap:anywhere] focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                        >
+                                            · {firstModelName}
+                                        </span>
+                                    </TooltipTrigger>
+                                    <TooltipContent key={firstModelName} className="max-w-[min(24rem,calc(100vw-2rem))] break-all">
+                                        {firstModelName}
+                                    </TooltipContent>
+                                </Tooltip>
                             )}
                             <span className="shrink-0">
                                 · {t('card.modelCount', { count: memberCount })}
