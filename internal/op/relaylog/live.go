@@ -26,8 +26,10 @@ type LiveRequest struct {
 	Attempt          int    `json:"attempt"`
 	HTTPStatus       int    `json:"http_status"`
 	LogID            string `json:"log_id,omitempty"`
-	Sequence         uint64 `json:"sequence"`
-	PersistenceState string `json:"persistence_state,omitempty"`
+	Sequence          uint64 `json:"sequence"`
+	GenerationOutcome string `json:"generation_outcome,omitempty"`
+	UpstreamOutcome   string `json:"upstream_outcome,omitempty"`
+	PersistenceState  string `json:"persistence_state,omitempty"`
 	ClientWriteBytes int64  `json:"client_write_bytes,omitempty"`
 	ClientDelivery   string `json:"client_delivery_state,omitempty"`
 }
@@ -70,11 +72,11 @@ func (store *liveRequestStore) update(traceID string, update func(*LiveRequest))
 	}
 	previous := entry
 	update(&entry)
-	recorded := entry.State == "recorded"
-	if recorded {
+	if entry.State == "recorded" {
 		entry.State = "completed"
-		entry.PersistenceState = "stored"
 	}
+	// Request completion and log persistence are separate events. The caller
+	// updates PersistenceState only when a log is queued or its transaction commits.
 	if previous.State == "completed" || previous.State == "unavailable" {
 		entry.State = previous.State
 	}
