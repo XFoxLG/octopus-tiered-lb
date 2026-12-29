@@ -17,6 +17,20 @@ func TestFailureHintCacheStoresRetryableStatuses(t *testing.T) {
 	}
 }
 
+func TestFailureHintCacheIsolatedByEndpointScope(t *testing.T) {
+	resetFailureHintCache()
+	recordFailureHint(1, 2, "gpt-4.1", RetryDecision{Scope: ScopeSameChannel, Reason: "rate limited", Code: http.StatusTooManyRequests, IsError: true}, errors.New("429"), 10, "endpoint-a")
+	if _, ok := globalFailureHintCache.get(1, 2, "gpt-4.1", "endpoint-a"); !ok {
+		t.Fatal("expected hint for the failed endpoint")
+	}
+	if _, ok := globalFailureHintCache.get(1, 2, "gpt-4.1", "endpoint-b"); ok {
+		t.Fatal("endpoint failure hint must not block another endpoint")
+	}
+	if _, ok := globalFailureHintCache.get(1, 2, "gpt-4.1"); ok {
+		t.Fatal("endpoint failure hint must not block the legacy scope")
+	}
+}
+
 func TestFailureHintCacheSkipsBadRequest(t *testing.T) {
 	resetFailureHintCache()
 	recordFailureHint(1, 2, "gpt-4.1", RetryDecision{Scope: ScopeNone, Reason: "bad request", Code: http.StatusBadRequest, IsError: true}, errors.New("400"), 10)

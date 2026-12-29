@@ -8,13 +8,14 @@ import (
 	"github.com/lingyuins/octopus/internal/op/channel"
 	"github.com/lingyuins/octopus/internal/op/group"
 	"github.com/lingyuins/octopus/internal/op/setting"
+	"github.com/lingyuins/octopus/internal/relay/balancer"
 	"net/http"
 	"strings"
 	"testing"
 )
 
-// A failed protocol must not put the shared key into cooldown when the next
-// interface succeeds. A second client request proves the key remains usable.
+// A failed endpoint cools independently. A second client request proves the
+// shared key remains usable on the successful endpoint.
 func TestHandlerConnectionFallbackDoesNotPoisonSharedKey(t *testing.T) {
 	if runIndependentRequestTestInSubprocess(t) {
 		return
@@ -56,8 +57,11 @@ func TestHandlerConnectionFallbackDoesNotPoisonSharedKey(t *testing.T) {
 			t.Fatalf("request %d failed status=%d body=%s", request, recorder.Code, recorder.Body.String())
 		}
 	}
-	if strings.Join(paths, ",") != "/v1/chat/completions,/v1/responses,/v1/chat/completions,/v1/responses" {
+	if strings.Join(paths, ",") != "/v1/chat/completions,/v1/responses,/v1/responses" {
 		t.Fatalf("unexpected attempts %v", paths)
+	}
+	if !balancer.IsKeyOnCooldownScoped(id, id, "creative-fixture", "chat") || balancer.IsKeyOnCooldownScoped(id, id, "creative-fixture", "response") {
+		t.Fatal("endpoint cooldown did not isolate the shared key")
 	}
 }
 

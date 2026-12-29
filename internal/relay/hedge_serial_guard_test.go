@@ -10,6 +10,7 @@ import (
 	dbmodel "github.com/lingyuins/octopus/internal/model"
 	ch "github.com/lingyuins/octopus/internal/op/channel"
 	"github.com/lingyuins/octopus/internal/op/group"
+	"github.com/lingyuins/octopus/internal/op/relaylog"
 	"github.com/lingyuins/octopus/internal/op/setting"
 	"github.com/lingyuins/octopus/internal/relay/balancer"
 	inopenai "github.com/lingyuins/octopus/internal/transformer/inbound/openai"
@@ -188,10 +189,11 @@ func TestHedgeBackupExcludesBackgroundReplayEndpoint(t *testing.T) {
 		return
 	}
 	for _, test := range []struct {
-		name             string
-		backgroundReplay bool
-		wantAnswer       string
-		wantBackupCalls  int32
+		name                     string
+		backgroundReplay         bool
+		firstEndpointCooling    bool
+		wantAnswer               string
+		wantBackupCalls          int32
 	}{
 		{
 			name:             "background replay backup is ineligible",
@@ -202,6 +204,11 @@ func TestHedgeBackupExcludesBackgroundReplayEndpoint(t *testing.T) {
 			name:            "ordinary direct backup wins",
 			wantAnswer:      "backup answer",
 			wantBackupCalls: 1,
+		},
+		{
+			name:                 "backup availability follows its first endpoint",
+			firstEndpointCooling: true,
+			wantAnswer:           "primary answer",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -244,8 +251,17 @@ func TestHedgeBackupExcludesBackgroundReplayEndpoint(t *testing.T) {
 				},
 				Keys: []dbmodel.ChannelKey{{ID: backupID, ChannelID: backupID, Enabled: true, ChannelKey: "fixture-only-key"}},
 			}
+			if test.firstEndpointCooling {
+				backup.ConnectionConfig.Endpoints = append(backup.ConnectionConfig.Endpoints, dbmodel.ChannelEndpoint{
+					ID: "backup-secondary", Protocol: "chat", URL: "http://192.0.2.1/v1", URLMode: "base", Auth: "default",
+				})
+			}
 			if err := backup.ConnectionConfig.Validate(); err != nil {
 				t.Fatal(err)
+			}
+			if test.firstEndpointCooling {
+				balancer.RecordKeyCooldownWithRetryAfter(backupID, backupID, "creative-fixture", http.StatusTooManyRequests, time.Minute, "backup-chat")
+				t.Cleanup(func() { balancer.RemoveChannelKeyCooldowns(backupID) })
 			}
 			ch.GetCache().Set(backupID, backup)
 			ch.GetKeyCache().Set(backupID, backup.Keys[0])
@@ -276,6 +292,14 @@ func TestHedgeBackupExcludesBackgroundReplayEndpoint(t *testing.T) {
 			}
 			if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), test.wantAnswer) || backupCalls.Load() != test.wantBackupCalls {
 				t.Fatalf("hedge response status=%d backup_calls=%d body=%s", recorder.Code, backupCalls.Load(), recorder.Body.String())
+			}
+			if test.firstEndpointCooling {
+				logs, lock := relaylog.GetCacheAndLock()
+				lock.Lock()
+				defer lock.Unlock()
+				if len(logs) != 1 || len(logs[0].Attempts) != 1 {
+					t.Fatalf("cooled first endpoint should not start a backup lane: %+v", logs)
+				}
 			}
 			sticky := balancer.GetStickyFor(890000, "creative-fixture", promptCacheKey, time.Minute)
 			if sticky == nil || sticky.ChannelID != wantChannelID || sticky.ChannelKeyID != wantChannelID {

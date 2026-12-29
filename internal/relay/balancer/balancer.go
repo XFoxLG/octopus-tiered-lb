@@ -229,7 +229,7 @@ func (b *Auto) Candidates(items []model.GroupItem) []model.GroupItem {
 		if IsChannelAllKeysTripped(item.ChannelID, item.ModelName) {
 			scored[i].score = math.Inf(-1)
 		}
-		if rateLimited, _ := IsChannelRateLimited(item.ChannelID, item.ModelName); rateLimited {
+		if IsChannelRateLimitedForConfiguredEndpoints(item.ChannelID, item.ModelName) {
 			// A channel-level 429 quarantine is stronger than a soft Auto score.
 			// Keep the item for recovery/probe visibility, but place it last.
 			scored[i].score = math.Inf(-1)

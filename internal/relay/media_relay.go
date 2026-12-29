@@ -223,6 +223,7 @@ func MediaHandler(endpointType MediaEndpointType, c *gin.Context) {
 				continue
 			}
 			var connectionEndpoint *dbmodel.ChannelEndpoint
+			endpointScope := ""
 			if channel.ConnectionConfig != nil {
 				var mediaPlan *dbmodel.ConnectionPlan
 				switch endpointType {
@@ -238,6 +239,7 @@ func MediaHandler(endpointType MediaEndpointType, c *gin.Context) {
 					continue
 				}
 				connectionEndpoint = mediaPlan.Endpoint
+				endpointScope = cooldownScopeForPlan(*mediaPlan)
 				if streamRequested &&
 					(connectionEndpoint.EffectiveTransport() == dbmodel.EndpointTransportLupiImageTasks ||
 						connectionEndpoint.EffectiveTransport() == dbmodel.EndpointTransportPipiImageTasks ||
@@ -264,8 +266,8 @@ func MediaHandler(endpointType MediaEndpointType, c *gin.Context) {
 					streamingCandidateAvailable = true
 				}
 			}
-			coolingCandidates.observe(channel, resolvedModel)
-			if rateLimited, remaining := balancer.IsChannelRateLimited(channel.ID, resolvedModel); rateLimited {
+			coolingCandidates.observe(channel, resolvedModel, endpointScope)
+			if rateLimited, remaining := balancer.IsChannelRateLimited(channel.ID, resolvedModel, endpointScope); rateLimited {
 				message := "channel rate limit active"
 				if remaining > 0 {
 					message = fmt.Sprintf("channel rate limit active, remaining cooldown: %ds", int(remaining.Seconds()))
@@ -321,11 +323,7 @@ func MediaHandler(endpointType MediaEndpointType, c *gin.Context) {
 				// keyRound == 1 但 failedKeyIDs 非空 = 熔断跳过后的重选（跳过分支
 				// keyRound-- 不消耗配额），必须排除已失败 key，否则确定性选 key
 				// 会选回同一个 key 造成死循环（issue #192，与 relay.go 同因）。
-				if keyRound == 1 && len(failedKeyIDs) == 0 {
-					usedKey = channel.GetChannelKeyWithCooldown(resolvedModel, ratelimitCooldown)
-				} else {
-					usedKey = channel.GetChannelKeyExcludingWithCooldown(failedKeyIDs, resolvedModel, ratelimitCooldown)
-				}
+				usedKey = balancer.SelectKeyForCooldownScopes(channel, failedKeyIDs, resolvedModel, ratelimitCooldown, endpointScope)
 				if usedKey.ChannelKey == "" {
 					// When the key loop exits via break without forwarding
 					// (e.g. all keys in rate-limit cooldown), record a skip so the
@@ -350,7 +348,7 @@ func MediaHandler(endpointType MediaEndpointType, c *gin.Context) {
 					goto mediaExhausted
 				}
 				// 熔断跳过不消耗 Key 重试配额
-				if routeIter.SkipCircuitBreak(channel.ID, usedKey.ID, channel.Name, resolvedModel) {
+				if routeIter.SkipCircuitBreak(channel.ID, usedKey.ID, channel.Name, resolvedModel, endpointScope) {
 					failedKeyIDs = append(failedKeyIDs, usedKey.ID)
 					keyRound--
 					continue
@@ -373,7 +371,7 @@ func MediaHandler(endpointType MediaEndpointType, c *gin.Context) {
 				span := routeIter.StartAttempt(channel.ID, usedKey.ID, channel.Name, resolvedModel)
 				c.Set(mediaRerankUsageKey, mediaRerankUsage{})
 				statusCode, fwdErr := func() (int, error) {
-					finish, allowed, recoveryErr := balancer.AcquireCooldownProbe(operationCtx, channel.ID, usedKey.ID, resolvedModel)
+					finish, allowed, recoveryErr := balancer.AcquireCooldownProbe(operationCtx, channel.ID, usedKey.ID, resolvedModel, endpointScope)
 					if recoveryErr != nil {
 						return 0, fmt.Errorf("%w: %v", errRecoveryProbeUnavailable, recoveryErr)
 					}
@@ -387,7 +385,7 @@ func MediaHandler(endpointType MediaEndpointType, c *gin.Context) {
 					status, err := forwardMediaRequest(c, cfg, group, channel, usedKey.ChannelKey, bodyBytes, requestModel, resolvedModel, streamRequested, operationCtx, requestTrace, span.AttemptNumber(), connectionEndpoint)
 					var taskErr *mediaTaskNoRetryError
 					if !errors.As(err, &taskErr) {
-						recordUpstreamRecovery(channel.ID, usedKey.ID, resolvedModel, ClassifyRelayError(status, err, false))
+						recordUpstreamRecovery(channel.ID, usedKey.ID, resolvedModel, ClassifyRelayError(status, err, false), endpointScope)
 					}
 					requestTrace.recordUpstreamError(span.AttemptNumber(), err)
 					requestTrace.endDiagnosticAttempt(span.AttemptNumber(), operationCtx, false, nil)
@@ -482,7 +480,7 @@ func MediaHandler(endpointType MediaEndpointType, c *gin.Context) {
 							WaitTime: span.Duration().Milliseconds(), RequestSuccess: 1,
 						})
 					}
-					balancer.RecordSuccess(channel.ID, usedKey.ID, resolvedModel)
+					balancer.RecordSuccess(channel.ID, usedKey.ID, resolvedModel, endpointScope)
 					// 离群窗口：记录成功样本（与熔断器同级）。
 					balancer.OutlierReport(channel.ID, true, statusCode, time.Now())
 					balancer.RecordKeyAvailability(channel.ID, usedKey.ID, resolvedModel, statusCode, true)
@@ -516,7 +514,7 @@ func MediaHandler(endpointType MediaEndpointType, c *gin.Context) {
 				// 判定逻辑漂移。SkipFailureAccounting（客户端断连）由上方
 				// markClientCancelIfGone 写入，在此生效。
 				if shouldRecordChannelFailure(decision) {
-					balancer.RecordFailure(channel.ID, usedKey.ID, resolvedModel)
+					balancer.RecordFailure(channel.ID, usedKey.ID, resolvedModel, endpointScope)
 					balancer.RecordAutoFailure(channel.ID, resolvedModel)
 					// 离群窗口：记录失败样本（与熔断器同级）。
 					balancer.OutlierReport(channel.ID, false, decision.Code, time.Now())
@@ -547,17 +545,17 @@ func MediaHandler(endpointType MediaEndpointType, c *gin.Context) {
 					lastErr = fwdErr
 					failedKeyIDs = append(failedKeyIDs, usedKey.ID)
 					if decision.Code == http.StatusTooManyRequests {
-						if channelRateLimited, _ := balancer.IsChannelRateLimited(channel.ID, resolvedModel); channelRateLimited {
+						if channelRateLimited, _ := balancer.IsChannelRateLimited(channel.ID, resolvedModel, endpointScope); channelRateLimited {
 							break keyRetryLoop
 						}
-						if channel.GetChannelKeyExcludingWithCooldown(failedKeyIDs, resolvedModel, ratelimitCooldown).ChannelKey != "" {
+						if balancer.SelectKeyForCooldownScopes(channel, failedKeyIDs, resolvedModel, ratelimitCooldown, endpointScope).ChannelKey != "" {
 							continue
 						}
 					}
 					// 可选：429 时在当前渠道内延时重试，而不是立刻换 Key/渠道。
 					// 默认关闭，保持历史「马上 failover」行为。
 					if shouldHoldOnRateLimit(rateLimitHoldCfg, decision) {
-						if blocked, remaining := balancer.KeyCooldownRemaining(channel.ID, usedKey.ID, resolvedModel); blocked {
+						if blocked, remaining := balancer.KeyCooldownRemaining(channel.ID, usedKey.ID, resolvedModel, endpointScope); blocked {
 							if remaining <= 0 {
 								break keyRetryLoop
 							}

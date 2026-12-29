@@ -17,11 +17,18 @@ import (
 type recoveryCandidate struct {
 	channel *model.Channel
 	model   string
+	scope   string
 }
 type recoveryCandidates map[string]recoveryCandidate
 
-func (c recoveryCandidates) observe(channel *model.Channel, modelName string) {
-	c[fmt.Sprintf("%d:%s", channel.ID, modelName)] = recoveryCandidate{channel, modelName}
+func (c recoveryCandidates) observe(channel *model.Channel, modelName string, scopes ...string) {
+	if len(scopes) == 0 {
+		c[fmt.Sprintf("%d:%s", channel.ID, modelName)] = recoveryCandidate{channel: channel, model: modelName}
+		return
+	}
+	for _, scope := range scopes {
+		c[fmt.Sprintf("%d:%q:%q", channel.ID, modelName, scope)] = recoveryCandidate{channel: channel, model: modelName, scope: scope}
+	}
 }
 
 // Every eligible candidate must have a known cooldown. Disabled, unsupported,
@@ -40,7 +47,7 @@ func (c recoveryCandidates) earliestRecovery() time.Time {
 				continue
 			}
 			eligible = true
-			blocked, remaining := balancer.KeyCooldownRemaining(candidate.channel.ID, key.ID, candidate.model)
+			blocked, remaining := balancer.KeyCooldownRemaining(candidate.channel.ID, key.ID, candidate.model, candidate.scope)
 			if !blocked || remaining <= 0 {
 				allKeysCooling = false
 				continue
@@ -52,7 +59,7 @@ func (c recoveryCandidates) earliestRecovery() time.Time {
 		if !eligible {
 			return time.Time{}
 		}
-		channelBlocked, channelRemaining := balancer.IsChannelRateLimited(candidate.channel.ID, candidate.model)
+		channelBlocked, channelRemaining := balancer.IsChannelRateLimited(candidate.channel.ID, candidate.model, candidate.scope)
 		if channelBlocked && channelRemaining <= 0 {
 			return time.Time{}
 		}

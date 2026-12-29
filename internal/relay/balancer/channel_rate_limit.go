@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/lingyuins/octopus/internal/model"
+	ch "github.com/lingyuins/octopus/internal/op/channel"
 	"github.com/lingyuins/octopus/internal/op/setting"
 	"github.com/lingyuins/octopus/internal/store"
 )
@@ -23,16 +24,20 @@ type channelRateLimitEntry struct {
 	lastActivity time.Time
 }
 
-var globalChannelRateLimits sync.Map // key: "channelID:modelName" -> *channelRateLimitEntry
+var globalChannelRateLimits sync.Map // key: channel/model/endpoint scope -> *channelRateLimitEntry
 
 const channelRateLimitKVPrefix = "channel-rate-limit:"
 
-func channelRateLimitKey(channelID int, modelName string) string {
-	return buildKey2(channelID, strings.TrimSpace(modelName))
+func channelRateLimitKey(channelID int, modelName string, scope ...string) string {
+	modelName = strings.TrimSpace(modelName)
+	if len(scope) == 0 || scope[0] == "" {
+		return buildKey2(channelID, modelName)
+	}
+	return cooldownScopeKeyPrefix + buildKey2(channelID, fmt.Sprintf("%q:%q", modelName, scope[0]))
 }
 
-func channelRateLimitKVKey(channelID int, modelName string) string {
-	return channelRateLimitKVPrefix + channelRateLimitKey(channelID, modelName)
+func channelRateLimitKVKey(channelID int, modelName string, scope ...string) string {
+	return channelRateLimitKVPrefix + channelRateLimitKey(channelID, modelName, scope...)
 }
 
 func getChannelRateLimitThreshold() int {
@@ -95,27 +100,69 @@ func purgeChannelRateLimitEvents(entry *channelRateLimitEntry, now time.Time) {
 }
 
 // IsChannelRateLimited reports whether a channel/model is temporarily
-// quarantined because its account pool repeatedly returned 429.
-func IsChannelRateLimited(channelID int, modelName string) (bool, time.Duration) {
+// quarantined because its account pool repeatedly returned 429. Empty scope
+// keeps the legacy channel/model key.
+func IsChannelRateLimited(channelID int, modelName string, scope ...string) (bool, time.Duration) {
 	if channelID == 0 || strings.TrimSpace(modelName) == "" {
 		return false, 0
 	}
 
-	return cooldownStatus(channelID, 0, modelName)
+	return cooldownStatus(channelID, 0, modelName, scope...)
+}
+
+// IsChannelRateLimitedForScopes reports a block only when every supplied
+// endpoint scope is cooling. A channel remains usable when any endpoint is ready.
+func IsChannelRateLimitedForScopes(channelID int, modelName string, scopes ...string) (bool, time.Duration) {
+	if len(scopes) == 0 {
+		return IsChannelRateLimited(channelID, modelName)
+	}
+	var remaining time.Duration
+	unknown := false
+	for _, scope := range scopes {
+		blocked, value := IsChannelRateLimited(channelID, modelName, scope)
+		if !blocked {
+			return false, 0
+		}
+		if value <= 0 {
+			unknown = true
+		} else if remaining == 0 || value < remaining {
+			remaining = value
+		}
+	}
+	if unknown {
+		return true, 0
+	}
+	return true, remaining
+}
+
+// IsChannelRateLimitedForConfiguredEndpoints checks the endpoint-scoped pool
+// quarantine used by Auto candidate ordering. Missing channel configuration
+// retains the legacy channel/model lookup.
+func IsChannelRateLimitedForConfiguredEndpoints(channelID int, modelName string) bool {
+	channel, err := ch.Get(channelID, context.Background())
+	if err != nil || channel == nil {
+		return false
+	}
+	scopes := configuredEndpointScopes(channel)
+	if len(scopes) == 0 {
+		blocked, _ := IsChannelRateLimited(channelID, modelName)
+		return blocked
+	}
+	blocked, _ := IsChannelRateLimitedForScopes(channelID, modelName, scopes...)
+	return blocked
 }
 
 // RecordChannelRateLimit records one 429. explicitChannelScope is set when
 // the provider explicitly says that its account pool is exhausted. Otherwise
 // the channel opens only after the configured number of failures in the
-// window; both repeated failures on one key and failures on different keys
-// count, because a one-key channel must not spin forever.
-func RecordChannelRateLimit(channelID, keyID int, modelName string, explicitChannelScope bool, retryAfter time.Duration) (bool, time.Duration) {
+// window. scope 为空时写入旧的兼容键。
+func RecordChannelRateLimit(channelID, keyID int, modelName string, explicitChannelScope bool, retryAfter time.Duration, scope ...string) (bool, time.Duration) {
 	if channelID == 0 || strings.TrimSpace(modelName) == "" {
 		return false, 0
 	}
 
 	now := time.Now()
-	key := channelRateLimitKey(channelID, modelName)
+	key := channelRateLimitKey(channelID, modelName, scope...)
 	entry := getOrCreateChannelRateLimitEntry(key)
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
@@ -143,7 +190,7 @@ func RecordChannelRateLimit(channelID, keyID int, modelName string, explicitChan
 		entry.blockedUntil = blockedUntil
 	}
 	remaining := time.Until(entry.blockedUntil)
-	storeCooldown(channelID, 0, modelName, 429, entry.blockedUntil)
+	storeCooldown(channelID, 0, modelName, 429, entry.blockedUntil, scope...)
 	return true, remaining
 }
 
@@ -181,10 +228,13 @@ func RemoveChannelRateLimitEntries(channelID int) {
 	if store.Enabled() {
 		_ = store.GetKV().DelByPrefix(context.Background(), prefix)
 		_ = store.GetKV().DelByPrefix(context.Background(), "recovery:"+prefix)
+		scopedPrefix := fmt.Sprintf("%s%s%d:", channelRateLimitKVPrefix, cooldownScopeKeyPrefix, channelID)
+		_ = store.GetKV().DelByPrefix(context.Background(), scopedPrefix)
+		_ = store.GetKV().DelByPrefix(context.Background(), "recovery:"+scopedPrefix)
 	}
 	localPrefix := fmt.Sprintf("%d:", channelID)
 	globalChannelRateLimits.Range(func(key, _ any) bool {
-		if keyString, ok := key.(string); ok && strings.HasPrefix(keyString, localPrefix) {
+		if keyString, ok := key.(string); ok && (strings.HasPrefix(keyString, localPrefix) || strings.HasPrefix(keyString, cooldownScopeKeyPrefix+localPrefix)) {
 			globalChannelRateLimits.Delete(key)
 		}
 		return true

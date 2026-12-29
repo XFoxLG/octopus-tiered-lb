@@ -2,6 +2,7 @@ package balancer
 
 import (
 	"context"
+	"encoding/base64"
 	"sort"
 	"strconv"
 	"strings"
@@ -234,22 +235,47 @@ func parseAutoStatsKey(key string) (int, string, bool) {
 	return channelID, parts[1], true
 }
 
-func parseCircuitStateKey(key string) (int, int, string, bool) {
+func parseCircuitStateKey(key string) (int, int, string, string, bool) {
+	if strings.HasPrefix(key, circuitScopedKeyPrefix) {
+		parts := strings.SplitN(strings.TrimPrefix(key, circuitScopedKeyPrefix), ":", 4)
+		if len(parts) != 4 || parts[3] == "" {
+			return 0, 0, "", "", false
+		}
+
+		channelID, err := strconv.Atoi(parts[0])
+		if err != nil {
+			return 0, 0, "", "", false
+		}
+		keyID, err := strconv.Atoi(parts[1])
+		if err != nil {
+			return 0, 0, "", "", false
+		}
+		modelBytes, err := base64.RawURLEncoding.DecodeString(parts[2])
+		if err != nil {
+			return 0, 0, "", "", false
+		}
+		scopeBytes, err := base64.RawURLEncoding.DecodeString(parts[3])
+		if err != nil {
+			return 0, 0, "", "", false
+		}
+		return channelID, keyID, string(modelBytes), string(scopeBytes), true
+	}
+
 	parts := strings.SplitN(key, ":", 3)
 	if len(parts) != 3 {
-		return 0, 0, "", false
+		return 0, 0, "", "", false
 	}
 
 	channelID, err := strconv.Atoi(parts[0])
 	if err != nil {
-		return 0, 0, "", false
+		return 0, 0, "", "", false
 	}
 	keyID, err := strconv.Atoi(parts[1])
 	if err != nil {
-		return 0, 0, "", false
+		return 0, 0, "", "", false
 	}
 
-	return channelID, keyID, parts[2], true
+	return channelID, keyID, parts[2], "", true
 }
 
 func newChannelStatsWithCapacity(capacity int) *ChannelStats {
@@ -460,7 +486,7 @@ func snapshotCircuitBreakerStates(now time.Time) []model.CircuitBreakerState {
 			return true
 		}
 
-		channelID, channelKeyID, modelName, ok := parseCircuitStateKey(key)
+		channelID, channelKeyID, modelName, _, ok := parseCircuitStateKey(key)
 		if !ok || !channelKeyExists(channelID, channelKeyID) {
 			return true
 		}

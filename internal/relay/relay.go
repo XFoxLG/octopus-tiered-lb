@@ -158,6 +158,75 @@ func modelUnavailableTargetKey(channel *dbmodel.Channel, plan dbmodel.Connection
 	protocol := outbound.EndpointProtocolForAdapter(plan.AdapterType)
 	return "legacy:" + channel.GetNormalizedBaseUrlForProtocol(protocol)
 }
+
+func cooldownScopeForPlan(plan dbmodel.ConnectionPlan) string {
+	if plan.Endpoint == nil {
+		return ""
+	}
+	return plan.Endpoint.ID
+}
+
+func cooldownScopesForPlans(plans []dbmodel.ConnectionPlan) []string {
+	if len(plans) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(plans))
+	scopes := make([]string, 0, len(plans))
+	for _, plan := range plans {
+		scope := ""
+		if plan.Endpoint != nil {
+			scope = plan.Endpoint.ID
+		}
+		if _, exists := seen[scope]; exists {
+			continue
+		}
+		seen[scope] = struct{}{}
+		scopes = append(scopes, scope)
+	}
+	hasEndpointScope := false
+	for _, scope := range scopes {
+		if scope != "" {
+			hasEndpointScope = true
+			break
+		}
+	}
+	if !hasEndpointScope {
+		return nil
+	}
+	return scopes
+}
+
+func selectRelayCandidateKeyWithScopes(channel *dbmodel.Channel, iter *balancer.Iterator, failedKeyIDs []int, modelName string, ratelimitCooldown int, scopes []string) dbmodel.ChannelKey {
+	if len(scopes) == 0 {
+		return selectRelayCandidateKey(channel, iter, failedKeyIDs, modelName, ratelimitCooldown)
+	}
+	normalKey := balancer.SelectKeyForCooldownScopes(channel, failedKeyIDs, modelName, ratelimitCooldown, scopes...)
+	preferredID := iter.StickyKeyID()
+	if preferredID == 0 || normalKey.ID == preferredID {
+		return normalKey
+	}
+
+	excluded := make([]int, 0, len(failedKeyIDs)+len(channel.Keys))
+	excluded = append(excluded, failedKeyIDs...)
+	for _, key := range channel.Keys {
+		if key.ID != preferredID {
+			excluded = append(excluded, key.ID)
+		}
+	}
+	preferredKey := balancer.SelectKeyForCooldownScopes(channel, excluded, modelName, ratelimitCooldown, scopes...)
+	if preferredKey.ChannelKey == "" {
+		return normalKey
+	}
+	modelName = strings.TrimSpace(modelName)
+	if channel.AutoSyncKeyModels && modelName != "" {
+		normalMatches := strings.TrimSpace(normalKey.SupportedModels) != "" && dbmodel.ModelMatches(normalKey.SupportedModels, modelName)
+		preferredMatches := strings.TrimSpace(preferredKey.SupportedModels) != "" && dbmodel.ModelMatches(preferredKey.SupportedModels, modelName)
+		if normalMatches && !preferredMatches {
+			return normalKey
+		}
+	}
+	return preferredKey
+}
 func isZenCandidateChannelAllowed(requestModel string, channelType outbound.OutboundType, isEmbeddingRequest bool) bool {
 	preferred := detectZenPreferredChannelTypes(requestModel, isEmbeddingRequest)
 	if len(preferred) == 0 {
@@ -630,7 +699,7 @@ func (ra *relayAttempt) attempt() attemptResult {
 		})
 
 		// 熔断器：记录成功
-		balancer.RecordSuccess(ra.channel.ID, ra.usedKey.ID, ra.internalRequest.Model)
+		balancer.RecordSuccess(ra.channel.ID, ra.usedKey.ID, ra.internalRequest.Model, ra.endpointScope)
 		// Auto策略：记录成功
 		balancer.RecordAutoSuccess(ra.channel.ID, ra.internalRequest.Model)
 		// Auto策略：记录延迟（毫秒）
@@ -824,29 +893,6 @@ func (ra *relayAttempt) forward() (statusCode int, resultErr error) {
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(ra.attemptTimeOutSec)*time.Second)
 		defer cancel()
 	}
-	finishRecovery, allowed, recoveryErr := balancer.AcquireCooldownProbe(ctx, ra.channel.ID, ra.usedKey.ID, ra.internalRequest.Model)
-	if recoveryErr != nil {
-		return 0, fmt.Errorf("%w: %v", errRecoveryProbeUnavailable, recoveryErr)
-	}
-	if !allowed {
-		return 0, errRecoveryProbeUnavailable
-	}
-	stopRecoveryCancel := context.AfterFunc(ctx, func() { finishRecovery(false) })
-	defer func() {
-		stopRecoveryCancel()
-		statusCode, recoverySucceeded := recoveryProbeResult(statusCode, resultErr)
-		decision := ClassifyRelayError(statusCode, resultErr, false)
-		if ra.taskState != nil && resultErr != nil {
-			decision = taskRetryDecision(statusCode, resultErr, false)
-		}
-		if !(ra.protocolFallbackRemaining && decision.Scope == ScopeNextChannel) {
-			recordUpstreamRecovery(ra.channel.ID, ra.usedKey.ID, ra.internalRequest.Model, decision)
-		}
-		if trace := relayRequestTraceFromContext(ra.c); trace != nil {
-			trace.recordUpstreamError(ra.logAttemptNumber, resultErr)
-		}
-		finishRecovery(recoverySucceeded)
-	}()
 	requestForOutbound := ra.internalRequest
 	if trace := relayRequestTraceFromContext(ra.c); trace != nil {
 		trace.startDiagnosticAttempt(ra.logAttemptNumber, ra.channel.ID, ra.adapterType.String(), ctx)
@@ -891,6 +937,31 @@ func (ra *relayAttempt) forward() (statusCode int, resultErr error) {
 	if plan.Endpoint != nil && plan.Endpoint.EffectiveTransport() == dbmodel.EndpointTransportCatieTasks {
 		ra.taskState = catietasks.NewState()
 	}
+	scope := cooldownScopeForPlan(plan)
+	ra.endpointScope = scope
+	finishRecovery, allowed, recoveryErr := balancer.AcquireCooldownProbe(ctx, ra.channel.ID, ra.usedKey.ID, ra.internalRequest.Model, scope)
+	if recoveryErr != nil {
+		return 0, fmt.Errorf("%w: %v", errRecoveryProbeUnavailable, recoveryErr)
+	}
+	if !allowed {
+		return 0, errRecoveryProbeUnavailable
+	}
+	stopRecoveryCancel := context.AfterFunc(ctx, func() { finishRecovery(false) })
+	defer func() {
+		stopRecoveryCancel()
+		statusCode, recoverySucceeded := recoveryProbeResult(statusCode, resultErr)
+		decision := ClassifyRelayError(statusCode, resultErr, false)
+		if ra.taskState != nil && resultErr != nil {
+			decision = taskRetryDecision(statusCode, resultErr, false)
+		}
+		if scope != "" || !(ra.protocolFallbackRemaining && decision.Scope == ScopeNextChannel) {
+			recordUpstreamRecovery(ra.channel.ID, ra.usedKey.ID, ra.internalRequest.Model, decision, scope)
+		}
+		if trace := relayRequestTraceFromContext(ra.c); trace != nil {
+			trace.recordUpstreamError(ra.logAttemptNumber, resultErr)
+		}
+		finishRecovery(recoverySucceeded)
+	}()
 	ra.networkObserver = nil
 	defer func() {
 		if ra.networkObserver == nil {
@@ -3034,8 +3105,9 @@ func executeRelay(req *relayRequest, group dbmodel.Group, requestModel string, m
 				lastErr = fmt.Errorf("channel %s type not preferred for zen model prefix", channel.Name)
 				continue
 			}
-			coolingCandidates.observe(channel, resolvedModelName)
-			if rateLimited, remaining := balancer.IsChannelRateLimited(channel.ID, resolvedModelName); rateLimited {
+			cooldownScopes := cooldownScopesForPlans(plans)
+			coolingCandidates.observe(channel, resolvedModelName, cooldownScopes...)
+			if rateLimited, remaining := balancer.IsChannelRateLimitedForScopes(channel.ID, resolvedModelName, cooldownScopes...); rateLimited {
 				message := "channel rate limit active"
 				if remaining > 0 {
 					message = fmt.Sprintf("channel rate limit active, remaining cooldown: %ds", int(remaining.Seconds()))
@@ -3100,7 +3172,9 @@ func executeRelay(req *relayRequest, group dbmodel.Group, requestModel string, m
 					// 造成「跳过 → 重选同 key → 再跳过」的死循环，attempts 记录
 					// 无限增长（issue #192，实测单条 relay log 440 万条记录）。
 					if keyRound == 1 && len(failedKeyIDs) == 0 {
-						usedKey = selectRelayCandidateKey(channel, routeIter, failedKeyIDs, resolvedModelName, ratelimitCooldown)
+						usedKey = selectRelayCandidateKeyWithScopes(channel, routeIter, failedKeyIDs, resolvedModelName, ratelimitCooldown, cooldownScopes)
+					} else if len(cooldownScopes) > 0 {
+						usedKey = balancer.SelectKeyForCooldownScopes(channel, failedKeyIDs, resolvedModelName, ratelimitCooldown, cooldownScopes...)
 					} else {
 						usedKey, _ = PrepareCandidateForRetry(channel, failedKeyIDs, routeIter, ratelimitCooldown, resolvedModelName)
 					}
@@ -3122,16 +3196,18 @@ func executeRelay(req *relayRequest, group dbmodel.Group, requestModel string, m
 					keyRound--
 					continue
 				}
-				if hint, ok := globalFailureHintCache.get(channel.ID, usedKey.ID, resolvedModelName); ok {
-					failedKeyIDs = append(failedKeyIDs, usedKey.ID)
-					routeIter.Skip(channel.ID, usedKey.ID, channel.Name, failureHintSkipReason(hint))
-					keyRound--
-					continue
-				}
-				if routeIter.SkipCircuitBreak(channel.ID, usedKey.ID, channel.Name, resolvedModelName) {
-					failedKeyIDs = append(failedKeyIDs, usedKey.ID)
-					keyRound--
-					continue
+				if len(cooldownScopes) == 0 {
+					if hint, ok := globalFailureHintCache.get(channel.ID, usedKey.ID, resolvedModelName); ok {
+						failedKeyIDs = append(failedKeyIDs, usedKey.ID)
+						routeIter.Skip(channel.ID, usedKey.ID, channel.Name, failureHintSkipReason(hint))
+						keyRound--
+						continue
+					}
+					if routeIter.SkipCircuitBreak(channel.ID, usedKey.ID, channel.Name, resolvedModelName) {
+						failedKeyIDs = append(failedKeyIDs, usedKey.ID)
+						keyRound--
+						continue
+					}
 				}
 
 				log.Infof("request model %s, mode: %d, channel: %s (%s) model: %s key_id: %d (route R%d, key %d/%d, sticky=%t)",
@@ -3139,12 +3215,37 @@ func executeRelay(req *relayRequest, group dbmodel.Group, requestModel string, m
 					routeRound, keyRound, maxKeyRetriesPerRoute, routeIter.IsSticky())
 
 				var result attemptResult
+				var lastCooldownScope string
 				rejectedEndpointIDs := make(map[string]struct{})
 				for adapterIndex, attemptType := range attemptTypes {
 					plan := plans[adapterIndex]
+					scope := cooldownScopeForPlan(plan)
 					targetKey := modelUnavailableTargetKey(channel, plan)
 					if _, rejected := rejectedEndpointIDs[targetKey]; rejected {
 						continue
+					}
+					if len(cooldownScopes) > 0 {
+						if hint, ok := globalFailureHintCache.get(channel.ID, usedKey.ID, resolvedModelName, scope); ok {
+							routeIter.Skip(channel.ID, usedKey.ID, channel.Name, failureHintSkipReason(hint))
+							if result.Err == nil {
+								result = attemptResult{Err: errRecoveryProbeUnavailable, Decision: ClassifyRelayError(0, errRecoveryProbeUnavailable, false), EndpointScope: scope}
+							}
+							continue
+						}
+						if routeIter.SkipCircuitBreak(channel.ID, usedKey.ID, channel.Name, resolvedModelName, scope) {
+							if result.Err == nil {
+								result = attemptResult{Err: errRecoveryProbeUnavailable, Decision: ClassifyRelayError(0, errRecoveryProbeUnavailable, false), EndpointScope: scope}
+							}
+							continue
+						}
+						channelCooling, _ := balancer.IsChannelRateLimited(channel.ID, resolvedModelName, scope)
+						if channelCooling || balancer.IsKeyOnCooldownScoped(channel.ID, usedKey.ID, resolvedModelName, scope) {
+							routeIter.Skip(channel.ID, usedKey.ID, channel.Name, fmt.Sprintf("endpoint %s is cooling down", scope))
+							if result.Err == nil {
+								result = attemptResult{Err: errRecoveryProbeUnavailable, Decision: ClassifyRelayError(0, errRecoveryProbeUnavailable, false), EndpointScope: scope}
+							}
+							continue
+						}
 					}
 					// Protocol fallback is another real HTTP request, not a free retry.
 					if budget.reachedMaxForwarded(routeIter) {
@@ -3175,6 +3276,7 @@ func executeRelay(req *relayRequest, group dbmodel.Group, requestModel string, m
 							adapterType:                  attemptType,
 							channel:                      channel.WithConnectionPlan(plan),
 							usedKey:                      usedKey,
+							endpointScope:                scope,
 							firstTokenTimeOutSec:         channel.EffectiveFirstTokenTimeOut(group.FirstTokenTimeOut),
 							attemptTimeOutSec:            channel.EffectiveAttemptTimeOut(group.AttemptTimeOut),
 							tryIndex:                     keyRound,
@@ -3203,10 +3305,15 @@ func executeRelay(req *relayRequest, group dbmodel.Group, requestModel string, m
 						}
 						req.hedgeRemaining = maxTotalAttempts - budget.forwardedBase - routeIter.ForwardedAttempts()
 						result = ra.attempt()
+						result.EndpointScope = ra.endpointScope
+						lastCooldownScope = ra.endpointScope
 						if channel.MaxConcurrency > 0 {
 							rl.ReleaseChannelSlot(channel.ID)
 						}
 						if ra.hedgeWinnerIsBackup {
+							winnerPlan, _ := ra.channel.ConnectionPlanFor(ra.adapterType)
+							lastCooldownScope = cooldownScopeForPlan(winnerPlan)
+							result.EndpointScope = lastCooldownScope
 							channel = ra.channel
 							usedKey = ra.usedKey
 							resolvedModelName = ra.internalRequest.Model
@@ -3232,11 +3339,20 @@ func executeRelay(req *relayRequest, group dbmodel.Group, requestModel string, m
 						rejectedEndpointIDs[modelUnavailableTargetKey(channel, plan)] = struct{}{}
 						continue
 					}
+					if plan.Endpoint != nil && !result.Success && !result.Written &&
+						((result.Decision.Scope == ScopeSameChannel && balancer.IsKeyOnCooldownScoped(channel.ID, usedKey.ID, resolvedModelName, lastCooldownScope)) || errors.Is(result.Err, errRecoveryProbeUnavailable)) {
+						continue
+					}
 					if !shouldTryAdapterFallback(result, adapterIndex, len(attemptTypes)) {
 						break
 					}
 					log.Infof("[%s] %s adapter failed on channel %s, falling back to %s: %v",
 						req.internalRequest.RawAPIFormat, attemptType, channel.Name, attemptTypes[adapterIndex+1], result.Err)
+				}
+				if errors.Is(result.Err, errRecoveryProbeUnavailable) && !result.Written {
+					failedKeyIDs = append(failedKeyIDs, usedKey.ID)
+					keyRound--
+					continue
 				}
 				currentAttempts := append(allAttempts, req.iter.Attempts()...)
 				if result.Success {
@@ -3275,7 +3391,7 @@ func executeRelay(req *relayRequest, group dbmodel.Group, requestModel string, m
 					requestRejectedTargets[recoveryTargetKey(channel.ID, usedKey.ID, resolvedModelName)] = true
 				}
 				if shouldRecordChannelFailure(result.Decision) {
-					balancer.RecordFailure(channel.ID, usedKey.ID, resolvedModelName)
+					balancer.RecordFailure(channel.ID, usedKey.ID, resolvedModelName, result.EndpointScope)
 					balancer.RecordAutoFailure(channel.ID, resolvedModelName)
 					// 离群窗口：记录失败样本（与熔断器同级，避免 adapter 降级误触发）。
 					balancer.OutlierReport(channel.ID, false, result.Decision.Code, time.Now())
@@ -3292,7 +3408,7 @@ func executeRelay(req *relayRequest, group dbmodel.Group, requestModel string, m
 				// 并清掉 attempt() 里刚写入的 key 冷却，避免间隔到期后仍被挡住。
 				holdingRateLimit := shouldHoldOnRateLimit(rateLimitHoldCfg, result.Decision)
 				if !holdingRateLimit && !result.Decision.SkipFailureAccounting {
-					recordFailureHint(channel.ID, usedKey.ID, resolvedModelName, result.Decision, result.Err, ratelimitCooldown)
+					recordFailureHint(channel.ID, usedKey.ID, resolvedModelName, result.Decision, result.Err, ratelimitCooldown, result.EndpointScope)
 				}
 				switch result.Decision.Scope {
 				case ScopeNone:
@@ -3326,19 +3442,19 @@ func executeRelay(req *relayRequest, group dbmodel.Group, requestModel string, m
 					lastErr = result.Err
 					failedKeyIDs = append(failedKeyIDs, usedKey.ID)
 					if result.Decision.Code == http.StatusTooManyRequests {
-						if channelRateLimited, _ := balancer.IsChannelRateLimited(channel.ID, resolvedModelName); channelRateLimited {
+						if channelRateLimited, _ := balancer.IsChannelRateLimitedForScopes(channel.ID, resolvedModelName, cooldownScopes...); channelRateLimited {
 							break keyRetryLoop
 						}
 						// Rotate through every currently eligible key before waiting. This
 						// avoids holding a healthy multi-key channel on one exhausted key.
-						if channel.GetChannelKeyExcludingWithCooldown(failedKeyIDs, resolvedModelName, ratelimitCooldown).ChannelKey != "" {
+						if balancer.SelectKeyForCooldownScopes(channel, failedKeyIDs, resolvedModelName, ratelimitCooldown, cooldownScopes...).ChannelKey != "" {
 							continue
 						}
 					}
 					// 可选：429 时在当前渠道内延时重试，而不是立刻换 Key/渠道。
 					// 默认关闭，保持历史「马上 failover」行为。
 					if shouldHoldOnRateLimit(rateLimitHoldCfg, result.Decision) {
-						if blocked, remaining := balancer.KeyCooldownRemaining(channel.ID, usedKey.ID, resolvedModelName); blocked {
+						if blocked, remaining := balancer.KeyCooldownRemaining(channel.ID, usedKey.ID, resolvedModelName, lastCooldownScope); blocked {
 							if remaining <= 0 {
 								break keyRetryLoop
 							}
