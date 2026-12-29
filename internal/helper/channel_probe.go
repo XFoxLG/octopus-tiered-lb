@@ -119,7 +119,7 @@ func TestChannel(ctx context.Context, request appmodel.Channel) (*ChannelTestSum
 			// 即使 key/网络正常也返回非 200，导致健康渠道误报失败（issue 反馈）。
 			// 真实调用成功则视为渠道可用。SkipModelTest 渠道（低字节请求会扣费/
 			// 封禁，issue #98）不发真实调用，手动测试入口同样要遵守该约定。
-			if !result.Passed && !request.SkipModelTest && fallbackModelName(&request) != "" && !(acceptedStatus && testErr != nil) {
+			if !result.Passed && !request.SkipModelTest && fallbackModelName(&request) != "" && !acceptedStatus {
 				fallbackStatus, fallbackBody, _, fallbackErr := performChannelModelFallback(ctx, &request, base, key.ChannelKey)
 				if fallbackErr == nil {
 					result.Passed = true

@@ -2,8 +2,10 @@ package helper
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -16,49 +18,57 @@ func TestTestChannelDoesNotMarkAcceptedStatusWithUnreadableBodyAsPassed(t *testi
 	xurl.SetSSRFAllowPrivateForTest(true)
 	t.Cleanup(func() { xurl.SetSSRFAllowPrivateForTest(false) })
 
-	var postCalls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v1/models":
-			w.Header().Set("Content-Length", "128")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"object":"list"}`))
-		case "/v1/chat/completions":
-			postCalls.Add(1)
-			http.Error(w, `{"error":{"message":"unexpected fallback"}}`, http.StatusBadGateway)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
+	for _, status := range []int{http.StatusOK, http.StatusTooManyRequests} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var gets, posts atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/models"):
+					gets.Add(1)
+					w.Header().Set("Content-Length", "64")
+					w.WriteHeader(status)
+					_, _ = io.WriteString(w, `{"ok":true}`)
+				case strings.HasSuffix(r.URL.Path, "/chat/completions"):
+					posts.Add(1)
+					w.WriteHeader(http.StatusInternalServerError)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(server.Close)
 
-	summary, err := TestChannel(context.Background(), appmodel.Channel{
-		Type:     outbound.OutboundTypeOpenAIChat,
-		BaseUrls: []appmodel.BaseUrl{{URL: server.URL}},
-		Keys:     []appmodel.ChannelKey{{ChannelKey: "sk-test"}},
-		Model:    "gpt-4o",
-	})
-	if err != nil {
-		t.Fatalf("TestChannel() error = %v", err)
-	}
-	if summary.Passed {
-		t.Fatal("TestChannel() passed = true, want false for an unreadable accepted-status body")
-	}
-	if len(summary.Results) != 1 {
-		t.Fatalf("results len = %d, want 1", len(summary.Results))
-	}
-	result := summary.Results[0]
-	if result.Passed {
-		t.Fatal("result passed = true, want false")
-	}
-	if result.StatusCode != http.StatusOK {
-		t.Fatalf("result status = %d, want 200", result.StatusCode)
-	}
-	if result.Message == "" || result.Message == "ok" {
-		t.Fatalf("result message = %q, want body-read error", result.Message)
-	}
-	if got := postCalls.Load(); got != 0 {
-		t.Fatalf("fallback POST calls = %d, want 0", got)
+			summary, err := TestChannel(context.Background(), appmodel.Channel{
+				Type:     outbound.OutboundTypeOpenAIChat,
+				BaseUrls: []appmodel.BaseUrl{{URL: server.URL}},
+				Keys:     []appmodel.ChannelKey{{ChannelKey: "sk-test"}},
+				Model:    "gpt-4o-mini",
+			})
+			if err != nil {
+				t.Fatalf("TestChannel() error = %v", err)
+			}
+			if summary.Passed {
+				t.Fatalf("TestChannel() passed = true for %d response body read error", status)
+			}
+			if len(summary.Results) != 1 {
+				t.Fatalf("results len = %d, want 1", len(summary.Results))
+			}
+			result := summary.Results[0]
+			if result.StatusCode != status {
+				t.Fatalf("status code = %d, want %d", result.StatusCode, status)
+			}
+			if result.Passed {
+				t.Fatalf("result passed = true for %d response body read error", status)
+			}
+			if !strings.Contains(result.Message, "read response body") {
+				t.Fatalf("result message = %q, want read response body error", result.Message)
+			}
+			if got := gets.Load(); got != 1 {
+				t.Fatalf("GET /models requests = %d, want 1", got)
+			}
+			if got := posts.Load(); got != 0 {
+				t.Fatalf("model fallback POST requests = %d, want 0", got)
+			}
+		})
 	}
 }
 
@@ -79,7 +89,7 @@ func TestTestChannelKeepsFallbackForNonAcceptedStatus(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
 
 	summary, err := TestChannel(context.Background(), appmodel.Channel{
 		Type:     outbound.OutboundTypeOpenAIChat,
