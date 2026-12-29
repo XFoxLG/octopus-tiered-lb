@@ -324,7 +324,10 @@ func (s *relayStreamSessionStore) enforceSessionLimitLocked() {
 // relayStreamDoneRetention 与配置 TTL 的较小值。已完成会话的大缓冲在 Finish
 // 时已清空，这里控制的是空壳元数据条目的清理时机，与 Finish 调度的窗口一致。
 func doneSessionRetention() time.Duration {
-	retention := doneSessionRetention()
+	retention := relayStreamDoneRetention
+	if ttl := getStreamSessionTTL(); ttl > 0 && ttl < retention {
+		retention = ttl
+	}
 	return retention
 }
 
@@ -664,10 +667,7 @@ func (s *relayStreamSession) Finish(err error) {
 
 	// 用较短的完成保留窗口调度清理（取 doneRetention 与 TTL 的较小值），
 	// 而非完整 TTL，缩短已完成会话条目在 map 中的驻留时间。
-	retention := relayStreamDoneRetention
-	if ttl := getStreamSessionTTL(); ttl > 0 && ttl < retention {
-		retention = ttl
-	}
+	retention := doneSessionRetention()
 	if retention > 0 {
 		time.AfterFunc(retention, func() {
 			s.store.removeIfExpired(s.key, s.conversationScope, retention)
