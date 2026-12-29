@@ -358,7 +358,7 @@ func (s *relayStreamSessionStore) cleanupLocked(now time.Time) {
 	}
 }
 
-func (s *relayStreamSessionStore) removeIfExpired(key string, conversationScope string) {
+func (s *relayStreamSessionStore) removeIfExpired(key string, conversationScope string, retention time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -374,7 +374,7 @@ func (s *relayStreamSessionStore) removeIfExpired(key string, conversationScope 
 	sessionScope := session.conversationScope
 	session.mu.RUnlock()
 
-	if !done || sessionScope != conversationScope || time.Since(updatedAt) < doneSessionRetention() {
+	if !done || sessionScope != conversationScope || time.Since(updatedAt) < retention {
 		return
 	}
 
@@ -667,13 +667,10 @@ func (s *relayStreamSession) Finish(err error) {
 
 	// 用较短的完成保留窗口调度清理（取 doneRetention 与 TTL 的较小值），
 	// 而非完整 TTL，缩短已完成会话条目在 map 中的驻留时间。
-	retention := relayStreamDoneRetention
-	if ttl := getStreamSessionTTL(); ttl > 0 && ttl < retention {
-		retention = ttl
-	}
+	retention := doneSessionRetention()
 	if retention > 0 {
 		time.AfterFunc(retention, func() {
-			s.store.removeIfExpired(s.key, s.conversationScope)
+			s.store.removeIfExpired(s.key, s.conversationScope, retention)
 		})
 	}
 

@@ -506,3 +506,60 @@ func TestChannelPayloadToModelStillDropsKeyID(t *testing.T) {
 		t.Fatalf("toChannel() keys[0].ID = %d, want 0 (create path must not trust client-supplied primary keys)", channel.Keys[0].ID)
 	}
 }
+
+func TestFetchModelsPerKeyHandlerReturnsUpstreamStatusCode(t *testing.T) {
+	t.Setenv("OCTOPUS_DEV_MOCK_SUCCESS", "false")
+	gin.SetMode(gin.TestMode)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/models" {
+			t.Errorf("catalog requested %s %s", r.Method, r.URL.Path)
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer fixture-key" {
+			t.Errorf("authorization = %q, want fixture key", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("{\"data\":[{\"id\":\"model-a\"}]}"))
+	}))
+	defer upstream.Close()
+
+	payload := fmt.Sprintf("{\"base_urls\":[{\"url\":%q,\"suffix_mode\":\"custom\"}],\"proxy_mode\":\"direct\",\"keys\":[{\"id\":17,\"enabled\":true,\"channel_key\":\"fixture-key\",\"remark\":\"primary\"}]}", upstream.URL)
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/v1/channel/fetch-models-per-key", strings.NewReader(payload))
+	ctx.Request.Header.Set("Content-Type", "application/json")
+
+	fetchModelsPerKey(ctx)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status=%d response=%s", recorder.Code, recorder.Body.String())
+	}
+
+	var response struct {
+		Code int `json:"code"`
+		Data struct {
+			Results []struct {
+				KeyID int `json:"key_id"`
+				StatusCode int `json:"status_code"`
+				Passed bool `json:"passed"`
+				Models []string `json:"models"`
+			} `json:"results"`
+			AllModels []string `json:"all_models"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response: %v; body=%s", err, recorder.Body.String())
+	}
+	if response.Code != http.StatusOK {
+		t.Fatalf("code=%d; body=%s", response.Code, recorder.Body.String())
+	}
+	if len(response.Data.Results) != 1 {
+		t.Fatalf("results=%+v, want one result", response.Data.Results)
+	}
+	result := response.Data.Results[0]
+	if result.KeyID != 17 || result.StatusCode != http.StatusOK || !result.Passed {
+		t.Fatalf("result=%+v, want key_id=17 status_code=200 passed=true", result)
+	}
+	if !reflect.DeepEqual(result.Models, []string{"model-a"}) || !reflect.DeepEqual(response.Data.AllModels, []string{"model-a"}) {
+		t.Fatalf("models result=%+v all_models=%+v", result.Models, response.Data.AllModels)
+	}
+}

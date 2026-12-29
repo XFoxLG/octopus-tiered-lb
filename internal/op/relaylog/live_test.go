@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/lingyuins/octopus/internal/model"
 )
 
 func TestLiveRequestsLifecycleAndBounds(t *testing.T) {
@@ -12,20 +14,21 @@ func TestLiveRequestsLifecycleAndBounds(t *testing.T) {
 	store.subscribers[subscriber] = struct{}{}
 	for _, state := range []string{"received", "waiting", "attempt", "streaming", "completed", "recorded"} {
 		store.update("trace", func(entry *LiveRequest) { entry.State = state; entry.RequestModel = strings.Repeat("x", 1000) })
-		got := <-subscriber
-		wantState := state
-		if state == "recorded" {
-			wantState = "completed"
-		}
-		if got.State != wantState || got.TraceID != "trace" || len(got.RequestModel) > 256 || got.InstanceID == "" || got.Sequence == 0 {
-			t.Fatalf("invalid state: %+v", got)
-		}
-		if state == "recorded" && got.PersistenceState != "stored" {
-			t.Fatal("persistence revived live state")
+		if state != "recorded" {
+			got := <-subscriber
+			if got.State != state || got.TraceID != "trace" || len(got.RequestModel) > 256 || got.InstanceID == "" || got.Sequence == 0 {
+				t.Fatalf("invalid state: %+v", got)
+			}
+			if got.PersistenceState != "" {
+				t.Fatalf("live state update fabricated persistence state: %+v", got)
+			}
 		}
 	}
-	if entry := store.requests["trace"]; entry.State != "completed" || entry.PersistenceState != "stored" {
-		t.Fatal("terminal tombstone was not retained")
+	if entry := store.requests["trace"]; entry.State != "completed" || entry.PersistenceState != "" {
+		t.Fatalf("terminal tombstone was not retained independently: %+v", entry)
+	}
+	if len(subscriber) != 0 {
+		t.Fatalf("recorded compatibility event was emitted despite terminal deduplication: %d", len(subscriber))
 	}
 	for index := 0; index < liveRequestLimit+10; index++ {
 		store.update(fmt.Sprint(index), func(entry *LiveRequest) { entry.State = "waiting" })
@@ -41,13 +44,114 @@ func TestLiveRequestsLifecycleAndBounds(t *testing.T) {
 func TestLiveTerminalStateRejectsLateAttempt(t *testing.T) {
 	store := newLiveRequestStore()
 	store.update("trace", func(entry *LiveRequest) { entry.State = "completed" })
-	store.update("trace", func(entry *LiveRequest) { entry.State = "recorded" })
 	sequence := store.requests["trace"].Sequence
 	store.update("trace", func(entry *LiveRequest) { entry.State = "attempt"; entry.Attempt = 2 })
 	entry := store.requests["trace"]
-	if entry.State != "completed" || entry.Sequence <= sequence || entry.PersistenceState != "stored" {
-		t.Fatalf("late update revived terminal state: %+v", entry)
+	if entry.State != "completed" || entry.Sequence <= sequence || entry.PersistenceState != "" {
+		t.Fatalf("late update revived terminal state or fabricated persistence: %+v", entry)
 	}
+}
+
+func TestLivePersistenceUpdatesDoNotChangeTerminalState(t *testing.T) {
+	store := newLiveRequestStore()
+	store.update("trace", func(entry *LiveRequest) {
+		entry.State = "completed"
+		entry.PersistenceState = "pending"
+	})
+	store.update("trace", func(entry *LiveRequest) {
+		entry.State = "completed"
+		entry.PersistenceState = "ready"
+	})
+	entry := store.requests["trace"]
+	if entry.State != "completed" || entry.PersistenceState != "ready" {
+		t.Fatalf("persistence transition changed completion state: %+v", entry)
+	}
+}
+
+func TestRelayLogAddCompletionDoesNotRegressFinalPersistenceState(t *testing.T) {
+	traceID := "trace-fallback-completed-before-add-defer"
+	UpdateLiveRequest(traceID, func(entry *LiveRequest) {
+		entry.State = "completed"
+		entry.LogID = "987654324"
+		entry.PersistenceState = "unavailable"
+	})
+	completeRelayLogAddLiveState(traceID, 987654324, "failed", "success", true, true, nil)
+	_, snapshot, unsubscribe := SubscribeLiveRequests()
+	defer unsubscribe()
+	found := false
+	for _, entry := range snapshot {
+		if entry.TraceID == traceID {
+			found = true
+			if entry.State != "completed" || entry.LogID != "987654324" || entry.PersistenceState != "unavailable" {
+				t.Fatalf("late RelayLogAdd completion regressed fallback result: %+v", entry)
+			}
+			if entry.GenerationOutcome != "failed" || entry.UpstreamOutcome != "success" {
+				t.Fatalf("known terminal outcomes were not carried: %+v", entry)
+			}
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("live request %q was not found", traceID)
+	}
+	for _, tc := range []struct {
+		name    string
+		current string
+		want    string
+	}{
+		{name: "pending remains pending", current: "pending", want: "pending"},
+		{name: "ready remains ready", current: "ready", want: "ready"},
+		{name: "completed fallback remains unavailable", current: "unavailable", want: "unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := relayLogPersistenceStateAfterEnqueue(tc.current, true, true, nil)
+			if got != tc.want {
+				t.Fatalf("persistence state after enqueue = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	if got := relayLogPersistenceStateAfterEnqueue("ready", false, false, nil); got != "unavailable" {
+		t.Fatalf("disabled persistence state = %q, want unavailable", got)
+	}
+}
+
+func TestRelayLogAddCompletionLeavesUnknownOutcomesUnknown(t *testing.T) {
+	store := newLiveRequestStore()
+	store.update("trace-unknown", func(entry *LiveRequest) {
+		entry.State = "completed"
+		entry.PersistenceState = model.RelayLogPersistencePending
+	})
+	completeRelayLogAddLiveState("trace-unknown", 0, "", "", true, true, nil)
+	entry := store.requests["trace-unknown"]
+	if entry.GenerationOutcome != "" || entry.UpstreamOutcome != "" || entry.PersistenceState != model.RelayLogPersistencePending {
+		t.Fatalf("missing outcomes were invented or persistence was conflated: %+v", entry)
+	}
+}
+
+func TestPersistedRelayLogUpdatesOutcomesAndPersistenceIndependently(t *testing.T) {
+	traceID := "trace-persisted-outcomes"
+	UpdateLiveRequest(traceID, func(entry *LiveRequest) {
+		entry.State = "completed"
+		entry.PersistenceState = model.RelayLogPersistencePending
+	})
+	updatePersistedRelayLogLiveState(model.RelayLog{
+		ID:                987654325,
+		TraceID:           traceID,
+		GenerationOutcome: "failed",
+		UpstreamOutcome:   "success",
+		PersistenceState:  model.RelayLogPersistenceReady,
+	})
+	_, snapshot, unsubscribe := SubscribeLiveRequests()
+	defer unsubscribe()
+	for _, entry := range snapshot {
+		if entry.TraceID == traceID {
+			if entry.State != "completed" || entry.GenerationOutcome != "failed" || entry.UpstreamOutcome != "success" || entry.PersistenceState != model.RelayLogPersistenceReady {
+				t.Fatalf("transaction commit did not independently update terminal observability: %+v", entry)
+			}
+			return
+		}
+	}
+	t.Fatalf("live request %q was not found", traceID)
 }
 
 func TestLiveRequestsNoDuplicateEvents(t *testing.T) {

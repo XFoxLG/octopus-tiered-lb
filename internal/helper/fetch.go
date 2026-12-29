@@ -108,6 +108,44 @@ func filterDevMockModels(request model.Channel) ([]string, error) {
 	return filtered, nil
 }
 
+// decodeModelCatalogBody validates the response envelope before decoding the
+// provider-specific model list. A catalog field may be omitted only for
+// Gemini, whose existing fallback supports OpenAI-shaped responses.
+func decodeModelCatalogBody(body io.Reader, field string, result any, allowMissingField bool) error {
+	decoder := json.NewDecoder(body)
+	var payload json.RawMessage
+	if err := decoder.Decode(&payload); err != nil {
+		return err
+	}
+	var trailing json.RawMessage
+	switch err := decoder.Decode(&trailing); {
+	case err == io.EOF:
+	case err == nil:
+		return fmt.Errorf("model catalog response contains multiple JSON values")
+	default:
+		return err
+	}
+
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &envelope); err != nil {
+		return err
+	}
+	if rawError, ok := envelope["error"]; ok && strings.TrimSpace(string(rawError)) != "null" {
+		return fmt.Errorf("model catalog returned an error envelope")
+	}
+	rawField, ok := envelope[field]
+	if !ok {
+		if allowMissingField {
+			return json.Unmarshal(payload, result)
+		}
+		return fmt.Errorf("model catalog response missing %s", field)
+	}
+	if strings.TrimSpace(string(rawField)) == "null" {
+		return fmt.Errorf("model catalog response missing %s", field)
+	}
+	return json.Unmarshal(payload, result)
+}
+
 // refer: https://platform.openai.com/docs/api-reference/models/list
 func fetchOpenAIModels(client *http.Client, ctx context.Context, request model.Channel) ([]string, error) {
 	req, err := http.NewRequestWithContext(
@@ -141,8 +179,7 @@ func fetchOpenAIModels(client *http.Client, ctx context.Context, request model.C
 	}
 
 	var result model.OpenAIModelList
-
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := decodeModelCatalogBody(resp.Body, "data", &result, false); err != nil {
 		return nil, err
 	}
 
@@ -157,6 +194,7 @@ func fetchOpenAIModels(client *http.Client, ctx context.Context, request model.C
 func fetchGeminiModels(client *http.Client, ctx context.Context, request model.Channel) ([]string, error) {
 	var allModels []string
 	pageToken := ""
+	catalogFieldPresent := false
 
 	for {
 		err := func() error {
@@ -188,9 +226,11 @@ func fetchGeminiModels(client *http.Client, ctx context.Context, request model.C
 			defer resp.Body.Close()
 
 			var result model.GeminiModelList
-
-			if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+			if err := decodeModelCatalogBody(resp.Body, "models", &result, pageToken == ""); err != nil {
 				return err
+			}
+			if result.Models != nil {
+				catalogFieldPresent = true
 			}
 
 			for _, m := range result.Models {
@@ -212,7 +252,7 @@ func fetchGeminiModels(client *http.Client, ctx context.Context, request model.C
 			break
 		}
 	}
-	if len(allModels) == 0 {
+	if len(allModels) == 0 && !catalogFieldPresent {
 		return fetchOpenAIModels(client, ctx, request)
 	}
 	return allModels, nil
@@ -257,8 +297,7 @@ func fetchAnthropicModels(client *http.Client, ctx context.Context, request mode
 			defer resp.Body.Close()
 
 			var result model.AnthropicModelList
-
-			if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+			if err := decodeModelCatalogBody(resp.Body, "data", &result, false); err != nil {
 				return err
 			}
 
@@ -340,6 +379,38 @@ func FetchModelsPerKeyShortTimeout(ctx context.Context, request model.Channel) (
 	return fetchModelsPerKeyWithClient(ctx, client, request)
 }
 
+// responseStatusRecorder records the latest upstream response status. It resets
+// the status before each request so a transport failure cannot retain a previous
+// page's success status.
+type responseStatusRecorder struct {
+	transport  http.RoundTripper
+	statusCode *int
+}
+
+func (recorder responseStatusRecorder) RoundTrip(request *http.Request) (*http.Response, error) {
+	*recorder.statusCode = 0
+	transport := recorder.transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	response, err := transport.RoundTrip(request)
+	if response != nil {
+		*recorder.statusCode = response.StatusCode
+	}
+	return response, err
+}
+
+func fetchModelsWithStatus(client *http.Client, ctx context.Context, request model.Channel) ([]string, int, error) {
+	statusCode := 0
+	observedClient := *client
+	observedClient.Transport = responseStatusRecorder{
+		transport:  client.Transport,
+		statusCode: &statusCode,
+	}
+	models, err := fetchModelsWithClient(&observedClient, ctx, request)
+	return models, statusCode, err
+}
+
 // fetchModelsPerKeyWithClient 是逐 key 抓取的共同实现：对每个启用且非空的 key
 // 构造只含该 key 的临时 channel 副本单独请求，因此结果里的 KeyID 与入参
 // request.Keys 的 ID 一一对应。单个 key 抓取失败不中断整体，只在结果里标
@@ -361,11 +432,12 @@ func fetchModelsPerKeyWithClient(ctx context.Context, client *http.Client, reque
 		ch := request
 		ch.Keys = []model.ChannelKey{key}
 
-		fetchModel, err := fetchModelsWithClient(client, ctx, ch)
+		fetchModel, statusCode, err := fetchModelsWithStatus(client, ctx, ch)
 		result := KeyModelResult{
-			KeyID:     key.ID,
-			KeyRemark: key.Remark,
-			KeyMasked: maskSecret(key.ChannelKey),
+			KeyID:      key.ID,
+			KeyRemark:  key.Remark,
+			KeyMasked:  maskSecret(key.ChannelKey),
+			StatusCode: statusCode,
 		}
 		if err != nil {
 			result.Passed = false
