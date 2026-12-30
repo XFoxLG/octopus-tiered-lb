@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -142,16 +143,28 @@ func classifyProbeBody(body string) (appmodel.ProbeVerdict, bool) {
 
 // redactProbeDetail 在落库前抹掉可能的密钥泄漏。
 //
-// 探测回显直接来自上游，可能包含请求头回显或调试信息。这里做三件事：
-// 抹掉显式传入的密钥、抹掉形如 sk-/Bearer 的 token、截断到上限。
+// 探测回显直接来自上游，可能包含请求头回显或调试信息。这里抹掉显式凭据及其 JSON、URL 编码形式，
+// 清理常见 API token，再限制长度。
 func redactProbeDetail(body string, secrets ...string) string {
-	redacted := body
+	variants := make([]string, 0, len(secrets)*4)
 	for _, secret := range secrets {
-		trimmed := strings.TrimSpace(secret)
-		if len(trimmed) < 8 {
+		variants = append(variants, probeCredentialVariants(secret)...)
+	}
+	sort.Slice(variants, func(i, j int) bool {
+		return len(variants[i]) > len(variants[j])
+	})
+	replacementPairs := make([]string, 0, len(variants)*2)
+	seen := make(map[string]struct{}, len(variants))
+	for _, variant := range variants {
+		if _, exists := seen[variant]; exists {
 			continue
 		}
-		redacted = strings.ReplaceAll(redacted, trimmed, "[redacted]")
+		seen[variant] = struct{}{}
+		replacementPairs = append(replacementPairs, variant, "[redacted]")
+	}
+	redacted := body
+	if len(replacementPairs) > 0 {
+		redacted = strings.NewReplacer(replacementPairs...).Replace(body)
 	}
 	redacted = redactBearerTokens(redacted)
 	redacted = strings.TrimSpace(redacted)

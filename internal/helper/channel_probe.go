@@ -294,9 +294,10 @@ func validateModelListField(field string, raw json.RawMessage) error {
 
 func sanitizeChannelProbePreview(req *http.Request, body string) string {
 	secrets := make([]string, 0, len(req.Header)+4)
-	shortSecrets := make([]string, 0, 4)
 	addCredential := func(credential string) {
-		secrets, shortSecrets = appendProbeCredentialVariants(secrets, shortSecrets, credential)
+		if strings.TrimSpace(credential) != "" {
+			secrets = append(secrets, credential)
+		}
 	}
 	for headerName, values := range req.Header {
 		for _, value := range values {
@@ -330,42 +331,30 @@ func sanitizeChannelProbePreview(req *http.Request, body string) string {
 			}
 		}
 	}
-	redacted := body
-	for _, secret := range shortSecrets {
-		redacted = strings.ReplaceAll(redacted, secret, "[redacted]")
-	}
-	redacted = redactProbeDetail(redacted, secrets...)
-	return truncateProbeText(redacted, 4096)
+	return truncateProbeText(redactProbeDetail(body, secrets...), 4096)
 }
 
-func appendProbeCredentialVariants(secrets, shortSecrets []string, credential string) ([]string, []string) {
+func probeCredentialVariants(credential string) []string {
 	trimmed := strings.TrimSpace(credential)
 	if trimmed == "" {
-		return secrets, shortSecrets
+		return nil
 	}
-	appendVariant := func(value string) {
-		if len(value) < 8 {
-			shortSecrets = append(shortSecrets, value)
-		} else {
-			secrets = append(secrets, value)
-		}
-	}
-	appendVariant(trimmed)
+	variants := []string{trimmed}
 	encodedJSON, err := json.Marshal(trimmed)
 	if err == nil && len(encodedJSON) >= 2 {
-		appendVariant(string(encodedJSON[1 : len(encodedJSON)-1]))
+		variants = append(variants, string(encodedJSON[1:len(encodedJSON)-1]))
 	}
 	queryEscaped := url.QueryEscape(trimmed)
-	appendVariant(queryEscaped)
+	variants = append(variants, queryEscaped)
 	if lowercaseQueryEscaped := lowercasePercentEscapes(queryEscaped); lowercaseQueryEscaped != queryEscaped {
-		appendVariant(lowercaseQueryEscaped)
+		variants = append(variants, lowercaseQueryEscaped)
 	}
 	pathEscaped := url.PathEscape(trimmed)
-	appendVariant(pathEscaped)
+	variants = append(variants, pathEscaped)
 	if lowercasePathEscaped := lowercasePercentEscapes(pathEscaped); lowercasePathEscaped != pathEscaped {
-		appendVariant(lowercasePathEscaped)
+		variants = append(variants, lowercasePathEscaped)
 	}
-	return secrets, shortSecrets
+	return variants
 }
 
 func lowercasePercentEscapes(value string) string {
