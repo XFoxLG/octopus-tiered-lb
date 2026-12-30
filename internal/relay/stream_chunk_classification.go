@@ -1,6 +1,10 @@
 package relay
 
-import "github.com/lingyuins/octopus/internal/transformer/model"
+import (
+	"strings"
+
+	"github.com/lingyuins/octopus/internal/transformer/model"
+)
 
 // Flags describe parsed content, not the absence of visible text.
 func streamChunkStructure(resp *model.InternalLLMResponse) bool {
@@ -26,7 +30,7 @@ func streamChunkIsEmptyControl(resp *model.InternalLLMResponse) bool {
 			return false
 		}
 		d := choice.Delta
-		if d == nil || d.Role != "" || d.GetReasoningContent() != "" || d.ReasoningSignature != nil || d.Refusal != "" || len(d.ToolCalls) > 0 || len(d.Images) > 0 || len(d.ImageGenerationCalls) > 0 || d.Audio != nil || len(d.Annotations) > 0 || d.ErrorMessage != "" || len(d.Content.MultipleContent) > 0 || (d.Content.Content != nil && *d.Content.Content != "") {
+		if d == nil || d.Role != "" || d.GetReasoningContent() != "" || d.ReasoningSignature != nil || d.Refusal != "" || len(d.ToolCalls) > 0 || len(d.Images) > 0 || len(d.ImageGenerationCalls) > 0 || d.Audio != nil || len(d.Annotations) > 0 || d.ErrorMessage != "" || multipleContentHasOutput(d.Content.MultipleContent) || (d.Content.Content != nil && strings.TrimSpace(*d.Content.Content) != "") {
 			return false
 		}
 	}
@@ -34,6 +38,19 @@ func streamChunkIsEmptyControl(resp *model.InternalLLMResponse) bool {
 }
 func streamChunkHasEffectiveOutput(resp *model.InternalLLMResponse) bool {
 	return streamChunkHasOutput(resp, true)
+}
+
+func multipleContentHasOutput(parts []model.MessageContentPart) bool {
+	for _, part := range parts {
+		if (part.Type == "text" || part.Type == "output_text") && part.Text != nil {
+			if strings.TrimSpace(*part.Text) != "" {
+				return true
+			}
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 func streamChunkHasOutput(resp *model.InternalLLMResponse, includeImagePreviews bool) bool {
@@ -45,7 +62,7 @@ func streamChunkHasOutput(resp *model.InternalLLMResponse, includeImagePreviews 
 		if d == nil {
 			continue
 		}
-		if d.Content.Content != nil && *d.Content.Content != "" {
+		if d.Content.Content != nil && strings.TrimSpace(*d.Content.Content) != "" {
 			return true
 		}
 		if d.Audio != nil || d.Refusal != "" {
@@ -54,6 +71,9 @@ func streamChunkHasOutput(resp *model.InternalLLMResponse, includeImagePreviews 
 		for _, parts := range [][]model.MessageContentPart{d.Content.MultipleContent, d.Images} {
 			for _, part := range parts {
 				if includeImagePreviews || part.GeneratedImage == nil || part.GeneratedImage.PartialImageIndex == nil {
+					if (part.Type == "text" || part.Type == "output_text") && part.Text != nil && strings.TrimSpace(*part.Text) == "" {
+						continue
+					}
 					return true
 				}
 			}
