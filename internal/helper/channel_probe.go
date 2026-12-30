@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -163,7 +164,7 @@ func performOpenAICompatibleConnectivityRequest(ctx context.Context, client *htt
 			req.Header.Set(header.HeaderKey, header.HeaderValue)
 		}
 	}
-	return doChannelProbeRequest(client, req)
+	return doChannelProbeRequest(client, req, "data")
 }
 
 func performGeminiConnectivityRequest(ctx context.Context, client *http.Client, request appmodel.Channel, baseURL, apiKey string) (int, string, error) {
@@ -178,15 +179,15 @@ func performGeminiConnectivityRequest(ctx context.Context, client *http.Client, 
 			req.Header.Set(header.HeaderKey, header.HeaderValue)
 		}
 	}
-	return doChannelProbeRequest(client, req)
+	return doChannelProbeRequest(client, req, "models")
 }
 
 const channelProbeMaxResponseBodyBytes int64 = 1 << 20
 
-func doChannelProbeRequest(client *http.Client, req *http.Request) (int, string, error) {
+func doChannelProbeRequest(client *http.Client, req *http.Request, modelsField string) (int, string, error) {
 	resp, err := doSystemProbeRequest(client, req)
 	if err != nil {
-		return 0, "", err
+		return 0, "", sanitizeUpstreamRequestError(err)
 	}
 	defer resp.Body.Close()
 
@@ -198,21 +199,46 @@ func doChannelProbeRequest(client *http.Client, req *http.Request) (int, string,
 		var preview boundedProbePreview
 		reader := io.TeeReader(limitedBody, &preview)
 		var envelope struct {
-			Error json.RawMessage `json:"error"`
+			Error  json.RawMessage `json:"error"`
+			Data   json.RawMessage `json:"data"`
+			Models json.RawMessage `json:"models"`
 		}
-		decodeErr := json.NewDecoder(reader).Decode(&envelope)
-		if _, err := io.Copy(io.Discard, reader); err != nil {
+		decoder := json.NewDecoder(reader)
+		decodeErr := decoder.Decode(&envelope)
+		if decodeErr == nil {
+			var trailing any
+			trailingErr := decoder.Decode(&trailing)
+			if trailingErr == nil {
+				decodeErr = fmt.Errorf("unexpected trailing JSON value")
+			} else if !errors.Is(trailingErr, io.EOF) {
+				decodeErr = trailingErr
+			}
+		}
+		if decodeErr != nil {
+			parseErr = fmt.Errorf("decode response body: %w", decodeErr)
+		}
+		if _, err := io.Copy(io.Discard, io.MultiReader(decoder.Buffered(), reader)); err != nil {
 			parseErr = fmt.Errorf("read response body: %w", err)
-			return resp.StatusCode, preview.String(), parseErr
+			return resp.StatusCode, sanitizeChannelProbePreview(req, preview.String()), parseErr
 		}
-		bodyText := strings.TrimSpace(preview.String())
+		bodyText := sanitizeChannelProbePreview(req, preview.String())
 		if limitedBody.N == 0 {
 			parseErr = fmt.Errorf("read response body: response body exceeds %d bytes", channelProbeMaxResponseBodyBytes)
 			markSystemProbeBodyIncomplete(resp, parseErr)
 			return resp.StatusCode, bodyText, parseErr
 		}
-		if decodeErr == nil && len(envelope.Error) > 0 && string(envelope.Error) != "null" {
+		if parseErr != nil {
+			return resp.StatusCode, bodyText, parseErr
+		}
+		if len(envelope.Error) > 0 && strings.TrimSpace(string(envelope.Error)) != "null" {
 			parseErr = fmt.Errorf("fetch models failed: upstream error envelope present")
+			return resp.StatusCode, bodyText, parseErr
+		}
+		modelList := envelope.Data
+		if modelsField == "models" {
+			modelList = envelope.Models
+		}
+		if parseErr = validateModelListField(modelsField, modelList); parseErr != nil {
 			return resp.StatusCode, bodyText, parseErr
 		}
 		return resp.StatusCode, bodyText, nil
@@ -226,9 +252,9 @@ func doChannelProbeRequest(client *http.Client, req *http.Request) (int, string,
 		var preview boundedProbePreview
 		if _, err := io.Copy(io.Discard, io.TeeReader(limitedBody, &preview)); err != nil {
 			parseErr = fmt.Errorf("read response body: %w", err)
-			return resp.StatusCode, strings.TrimSpace(preview.String()), parseErr
+			return resp.StatusCode, sanitizeChannelProbePreview(req, preview.String()), parseErr
 		}
-		bodyText := strings.TrimSpace(preview.String())
+		bodyText := sanitizeChannelProbePreview(req, preview.String())
 		if limitedBody.N == 0 {
 			parseErr = fmt.Errorf("read response body: response body exceeds %d bytes", channelProbeMaxResponseBodyBytes)
 			markSystemProbeBodyIncomplete(resp, parseErr)
@@ -241,13 +267,63 @@ func doChannelProbeRequest(client *http.Client, req *http.Request) (int, string,
 	if err != nil {
 		return resp.StatusCode, "", fmt.Errorf("read response body: %w", err)
 	}
-	bodyText := strings.TrimSpace(string(body))
+	bodyText := sanitizeChannelProbePreview(req, string(body))
 	if bodyText == "" {
 		bodyText = resp.Status
 	}
 	return resp.StatusCode, bodyText, fmt.Errorf("upstream error: %d", resp.StatusCode)
 }
 
+func validateModelListField(field string, raw json.RawMessage) error {
+	if len(raw) == 0 {
+		return fmt.Errorf("fetch models failed: response is missing %s", field)
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil || items == nil {
+		return fmt.Errorf("fetch models failed: response field %s must be an array", field)
+	}
+	return nil
+}
+
+func sanitizeChannelProbePreview(req *http.Request, body string) string {
+	secrets := make([]string, 0, len(req.Header)+4)
+	for headerName, values := range req.Header {
+		secrets = append(secrets, values...)
+		if !strings.EqualFold(headerName, "Authorization") {
+			continue
+		}
+		for _, value := range values {
+			if scheme, credential, found := strings.Cut(strings.TrimSpace(value), " "); found &&
+				(strings.EqualFold(scheme, "Bearer") || strings.EqualFold(scheme, "Basic")) {
+				secrets = append(secrets, strings.TrimSpace(credential))
+			}
+		}
+	}
+	if req.URL != nil {
+		for _, values := range req.URL.Query() {
+			secrets = append(secrets, values...)
+		}
+		if userInfo := req.URL.User; userInfo != nil {
+			if username := userInfo.Username(); username != "" {
+				secrets = append(secrets, username)
+			}
+			if credential, ok := userInfo.Password(); ok && credential != "" {
+				secrets = append(secrets, credential)
+			}
+		}
+	}
+	for _, secret := range secrets {
+		trimmed := strings.TrimSpace(secret)
+		if len(trimmed) < 8 {
+			continue
+		}
+		encoded, err := json.Marshal(trimmed)
+		if err == nil && len(encoded) >= 2 {
+			secrets = append(secrets, string(encoded[1:len(encoded)-1]))
+		}
+	}
+	return truncateProbeText(redactProbeDetail(body, secrets...), 4096)
+}
 type boundedProbePreview struct {
 	buffer bytes.Buffer
 }
