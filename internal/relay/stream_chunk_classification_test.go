@@ -101,6 +101,23 @@ func TestStreamChunkClassificationDoesNotTreatWhitespaceAsVisibleOutput(t *testi
 	}
 }
 
+func TestStreamChunkClassificationPreservesWhitespaceMultimodalTextAsData(t *testing.T) {
+	whitespace := " \n\t"
+	chunk := &model.InternalLLMResponse{Choices: []model.Choice{{
+		Index: 0,
+		Delta: &model.Message{Content: model.MessageContent{MultipleContent: []model.MessageContentPart{{
+			Type: "text",
+			Text: &whitespace,
+		}}}},
+	}}}
+	if streamChunkIsEmptyControl(chunk) || streamChunkHasEffectiveOutput(chunk) {
+		t.Fatalf("multimodal whitespace classification = control:%v output:%v", streamChunkIsEmptyControl(chunk), streamChunkHasEffectiveOutput(chunk))
+	}
+	if got := streamChunkVisibleBytes(chunk); got != 0 {
+		t.Fatalf("multimodal whitespace visible bytes = %d, want 0", got)
+	}
+}
+
 func TestStreamChunkClassificationPreservesVisibleTextAroundWhitespace(t *testing.T) {
 	content := "  answer  "
 	chunk := &model.InternalLLMResponse{Choices: []model.Choice{{
