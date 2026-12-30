@@ -22,8 +22,10 @@ import (
 )
 
 var (
-	errRelayConversationBusy    = errors.New("conversation already has an active generation")
-	errRelayReplayWindowExpired = errors.New("relay stream replay window expired")
+	errRelayConversationBusy     = errors.New("conversation already has an active generation")
+	errRelayReplayWindowExpired  = errors.New("relay stream replay window expired")
+	errRelayReplayCursorInvalid  = errors.New("invalid relay stream replay cursor")
+	errRelayReplayCursorFuture   = errors.New("relay stream replay cursor is beyond the latest event")
 
 	// errRelayStreamSessionEvicted 表示会话因为会话总数超过硬上限而被强制驱逐。
 	// 只会发生在内存保护兜底路径上（见 enforceSessionLimitLocked）。
@@ -218,6 +220,25 @@ func acquireRelayStreamSession(conversationID string, apiKeyID int, requestHash 
 	store.activeByConversation[conversationScope] = key
 	store.enforceSessionLimitLocked()
 	return session, true, nil
+}
+
+func findRelayStreamSession(conversationID string, apiKeyID int, requestHash uint64) (*relayStreamSession, bool) {
+	conversationID = strings.TrimSpace(conversationID)
+	if conversationID == "" || requestHash == 0 {
+		return nil, false
+	}
+
+	now := time.Now()
+	store := &relayStreamSessions
+	conversationScope := buildRelayConversationScope(conversationID, apiKeyID)
+	key := buildRelayStreamSessionKey(conversationScope, requestHash)
+
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	store.cleanupLocked(now)
+
+	session, ok := store.byKey[key]
+	return session, ok
 }
 
 // enforceSessionLimitLocked 在会话总数超过上限时驱逐旧会话，防止全局 map 无界
@@ -548,8 +569,19 @@ func (s *relayStreamSession) Snapshot(afterSeq int64) ([]relayStreamEvent, bool,
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
+	if afterSeq < 0 {
+		return nil, s.done, errRelayReplayCursorInvalid
+	}
 	if afterSeq < s.droppedBeforeSeq {
 		return nil, s.done, errRelayReplayWindowExpired
+	}
+
+	latestSequence := s.droppedBeforeSeq
+	if len(s.events) > 0 && s.events[len(s.events)-1].Sequence > latestSequence {
+		latestSequence = s.events[len(s.events)-1].Sequence
+	}
+	if afterSeq > latestSequence {
+		return nil, s.done, errRelayReplayCursorFuture
 	}
 
 	idx := 0
@@ -787,9 +819,15 @@ func serveRelayStreamSession(c *gin.Context, req *relayRequest) {
 
 	for {
 		events, done, sessionErr := req.streamSession.Snapshot(lastSeq)
-		if errors.Is(sessionErr, errRelayReplayWindowExpired) {
+		if errors.Is(sessionErr, errRelayReplayWindowExpired) ||
+			errors.Is(sessionErr, errRelayReplayCursorInvalid) ||
+			errors.Is(sessionErr, errRelayReplayCursorFuture) {
+			statusCode := http.StatusConflict
+			if errors.Is(sessionErr, errRelayReplayCursorInvalid) {
+				statusCode = http.StatusBadRequest
+			}
 			if !headersWritten {
-				resp.Error(c, http.StatusConflict, sessionErr.Error())
+				resp.Error(c, statusCode, sessionErr.Error())
 			} else {
 				writeHeaders()
 				writeSSEErrorEvent(c.Writer, sessionErr.Error())

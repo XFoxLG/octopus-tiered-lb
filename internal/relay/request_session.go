@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -19,16 +20,26 @@ func populateRelayRequestSessionFields(c *gin.Context, req *transmodel.InternalL
 
 	req.RawRequest = append([]byte(nil), body...)
 	req.ConversationID = strings.TrimSpace(c.GetHeader("X-Conversation-ID"))
-	req.ResumeFromEventID = parseRelayEventSequence(c.GetHeader("Last-Event-ID"))
+	req.ResumeFromEventID = 0
+	req.ResumeCursorPresent = false
+	req.ResumeCursorValid = true
 
 	if req.ConversationID == "" {
 		req.ConversationID = strings.TrimSpace(c.Query("conversation_id"))
 	}
-	if req.ResumeFromEventID == 0 {
-		req.ResumeFromEventID = parseRelayEventSequence(c.Query("last_event_id"))
-	}
-	if req.ResumeFromEventID == 0 {
-		req.ResumeFromEventID = parseRelayEventSequence(c.Query("resume_from_sequence"))
+
+	if values, present := c.Request.Header[http.CanonicalHeaderKey("Last-Event-ID")]; present {
+		req.ResumeCursorPresent = true
+		req.ResumeFromEventID, req.ResumeCursorValid = parseRelayCursorValues(values)
+	} else {
+		query := c.Request.URL.Query()
+		if values, present := query["last_event_id"]; present {
+			req.ResumeCursorPresent = true
+			req.ResumeFromEventID, req.ResumeCursorValid = parseRelayCursorValues(values)
+		} else if values, present := query["resume_from_sequence"]; present {
+			req.ResumeCursorPresent = true
+			req.ResumeFromEventID, req.ResumeCursorValid = parseRelayCursorValues(values)
+		}
 	}
 
 	var raw map[string]RawMessage
@@ -39,11 +50,14 @@ func populateRelayRequestSessionFields(c *gin.Context, req *transmodel.InternalL
 	if req.ConversationID == "" {
 		req.ConversationID = parseRelayRawStringField(raw, "conversation_id")
 	}
-	if req.ResumeFromEventID == 0 {
-		req.ResumeFromEventID = parseRelayRawIntField(raw, "last_event_id")
-	}
-	if req.ResumeFromEventID == 0 {
-		req.ResumeFromEventID = parseRelayRawIntField(raw, "resume_from_sequence")
+	if !req.ResumeCursorPresent {
+		if _, present := raw["last_event_id"]; present {
+			req.ResumeCursorPresent = true
+			req.ResumeFromEventID, req.ResumeCursorValid = parseRelayRawIntField(raw, "last_event_id")
+		} else if _, present := raw["resume_from_sequence"]; present {
+			req.ResumeCursorPresent = true
+			req.ResumeFromEventID, req.ResumeCursorValid = parseRelayRawIntField(raw, "resume_from_sequence")
+		}
 	}
 
 	// 会话 ID 来自客户端（头/query/body），会被写回响应头并作为会话 map key：
@@ -83,35 +97,42 @@ func parseRelayRawStringField(raw map[string]RawMessage, field string) string {
 	return ""
 }
 
-func parseRelayRawIntField(raw map[string]RawMessage, field string) int64 {
+func parseRelayCursorValues(values []string) (int64, bool) {
+	if len(values) != 1 {
+		return 0, false
+	}
+	return parseRelayEventSequence(values[0])
+}
+
+func parseRelayRawIntField(raw map[string]RawMessage, field string) (int64, bool) {
 	value, ok := raw[field]
 	if !ok || len(value) == 0 {
-		return 0
+		return 0, false
 	}
 
 	var n int64
-	if err := jsonAPI.Unmarshal(value, &n); err == nil && n > 0 {
-		return n
+	if err := jsonAPI.Unmarshal(value, &n); err == nil && n >= 0 {
+		return n, true
 	}
 
 	var s string
 	if err := jsonAPI.Unmarshal(value, &s); err == nil {
 		return parseRelayEventSequence(s)
 	}
-	return 0
+	return 0, false
 }
 
-func parseRelayEventSequence(value string) int64 {
+func parseRelayEventSequence(value string) (int64, bool) {
 	trimmed := strings.TrimSpace(value)
 	if trimmed == "" {
-		return 0
+		return 0, false
 	}
 
 	n, err := strconv.ParseInt(trimmed, 10, 64)
 	if err != nil || n < 0 {
-		return 0
+		return 0, false
 	}
-	return n
+	return n, true
 }
 
 func shouldUseRelayStreamSession(req *transmodel.InternalLLMRequest) bool {
