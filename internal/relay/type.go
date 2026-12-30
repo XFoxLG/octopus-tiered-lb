@@ -354,12 +354,12 @@ func streamChunkVisibleBytes(resp *model.InternalLLMResponse) int {
 		if choice.Delta == nil {
 			continue
 		}
-		if choice.Delta.Content.Content != nil {
+		if choice.Delta.Content.Content != nil && strings.TrimSpace(*choice.Delta.Content.Content) != "" {
 			total += len([]byte(*choice.Delta.Content.Content))
 		}
 		total += len([]byte(choice.Delta.Refusal))
 		for _, part := range choice.Delta.Content.MultipleContent {
-			if (part.Type == "text" || part.Type == "output_text") && part.Text != nil {
+			if (part.Type == "text" || part.Type == "output_text") && part.Text != nil && strings.TrimSpace(*part.Text) != "" {
 				total += len([]byte(*part.Text))
 			}
 		}
