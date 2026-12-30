@@ -297,6 +297,12 @@ type InternalLLMRequest struct {
 	// ResumeFromEventID tells the relay to replay SSE events after the given
 	// sequence when reconnecting to an existing ConversationID stream.
 	ResumeFromEventID int64 `json:"-"`
+
+	// ResumeCursorPresent distinguishes an explicit replay from an ordinary
+	// generation request. ResumeCursorValid is false when the supplied cursor
+	// cannot be parsed as a non-negative event sequence.
+	ResumeCursorPresent bool `json:"-"`
+	ResumeCursorValid   bool `json:"-"`
 }
 
 func (r *InternalLLMRequest) Validate() error {

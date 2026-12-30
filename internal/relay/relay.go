@@ -406,8 +406,30 @@ func Handler(endpointType string, inboundType inbound.InboundType, c *gin.Contex
 
 	// Explicit replay is admitted only after authentication and routing preflight.
 	// Ordinary requests keep the actual HTTP context for their entire lifecycle.
+	if internalRequest.ResumeCursorPresent {
+		if !internalRequest.ResumeCursorValid {
+			resp.Error(c, http.StatusBadRequest, "invalid relay stream resume cursor")
+			return
+		}
+		if !shouldUseRelayStreamSession(internalRequest) {
+			resp.Error(c, http.StatusBadRequest, "stream resume requires a valid conversation_id")
+			return
+		}
+	}
 	if conversationID, sessionHash, ok := resolveRelayStreamSessionIdentity(endpointType, int(inboundType), apiKeyID, internalRequest); ok {
-		session, created, sessionErr := acquireRelayStreamSession(conversationID, apiKeyID, sessionHash)
+		var session *relayStreamSession
+		var created bool
+		var sessionErr error
+		if internalRequest.ResumeCursorPresent {
+			var found bool
+			session, found = findRelayStreamSession(conversationID, apiKeyID, sessionHash)
+			if !found {
+				resp.Error(c, http.StatusConflict, "relay stream session not found for resume")
+				return
+			}
+		} else {
+			session, created, sessionErr = acquireRelayStreamSession(conversationID, apiKeyID, sessionHash)
+		}
 		if sessionErr != nil {
 			resp.Error(c, http.StatusConflict, sessionErr.Error())
 			return
@@ -437,6 +459,9 @@ func Handler(endpointType string, inboundType inbound.InboundType, c *gin.Contex
 				session.Finish(lastErr)
 			}
 		}()
+	} else if internalRequest.ResumeCursorPresent {
+		resp.Error(c, http.StatusBadRequest, "invalid relay stream resume identity")
+		return
 	}
 	if !startKeepalive() {
 		return
