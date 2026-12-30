@@ -11,7 +11,7 @@ import { Badge } from '@/components/ui/badge';
 import { cn, formatCount, formatMoney } from '@/lib/utils';
 import { formatUnixSeconds } from '@/lib/time';
 import { endpointTypeLabelKey } from '@/components/modules/group/utils';
-import { formatLogDuration, isUpstreamModelMismatch, isReportedTokenUsage, reportedIPSourceToken, resolveEffectiveTokenCounts, resolveFirstTokenMilestones, resolveLogDisplayFields, resolveLogInvestigationMarkers, resolveNonChatTokenDisplay, type RelayLogInvestigationMarker } from './display';
+import { formatLogDuration, formatLogTPS, isUpstreamModelMismatch, isReportedTokenUsage, reportedIPSourceToken, resolveEffectiveTokenCounts, resolveFirstTokenMilestones, resolveLogDisplayFields, resolveLogInvestigationMarkers, resolveNonChatTokenDisplay, type RelayLogInvestigationMarker } from './display';
 import { NonChatUsage } from './NonChatUsage';
 import { BoundaryDetails } from './BoundaryDetails';
 import { logIssueSummary } from './body-preview';
@@ -62,16 +62,6 @@ function formatTime(timestamp: number): string {
 function formatDuration(ms: number): string {
     if (ms < 1000) return `${ms}ms`;
     return `${(ms / 1000).toFixed(2)}s`;
-}
-
-/** Format tokens-per-second for display. */
-function formatTPS(tokens: number, timeMs: number): string {
-    if (tokens <= 0 || timeMs <= 0) return '- tk/s';
-    const seconds = timeMs / 1000;
-    const tps = tokens / seconds;
-    if (tps >= 100) return `${tps.toFixed(0)} tk/s`;
-    if (tps >= 10) return `${tps.toFixed(1)} tk/s`;
-    return `${tps.toFixed(2)} tk/s`;
 }
 
 /** 客户端主动断开的错误文本（relay 后端 errClientDisconnected 的固定文案）。
@@ -543,7 +533,7 @@ export const LogCard = memo(function LogCard({ log, channelNameById, channelKeyL
                                 {vis.tps && !nonChatTokens.nonChat && log.transport !== 'catie_tasks' && (
                                     <div className="flex items-center gap-1.5">
                                         <Gauge className="size-3.5 shrink-0 text-lime-500" />
-                                        <span title={t('tpsHint')}>{t('tps')} {formatTPS(tokenCounts.outputTokens, log.use_time)}</span>
+                                        <span title={t('tpsHint')}>{t('tps')} {formatLogTPS(tokenCounts.outputTokens, log.use_time, tokenCounts.outputEstimated)}</span>
                                     </div>
                                 )}
                                 {vis.cacheHitRate && cacheReadTokens > 0 && (
@@ -985,7 +975,7 @@ export const LogCard = memo(function LogCard({ log, channelNameById, channelKeyL
                             {vis.tps && !nonChatTokens.nonChat && log.transport !== 'catie_tasks' && detail?.diagnostics?.task?.transport !== 'catie_tasks' && (
                                 <div className="flex items-center gap-1.5">
                                     <Gauge className="size-3.5 text-lime-500" />
-                                    <span title={t('tpsHint')}>{t('tps')}: {formatTPS(tokenCounts.outputTokens, log.use_time)}</span>
+                                    <span title={t('tpsHint')}>{t('tps')}: {formatLogTPS(tokenCounts.outputTokens, log.use_time, tokenCounts.outputEstimated)}</span>
                                 </div>
                             )}
                             {vis.cacheHitRate && cacheReadTokens > 0 && (

@@ -50,6 +50,21 @@ export function formatLogDuration(ms: number | null | undefined): string {
     return `${(ms / 1000).toFixed(2)}s`;
 }
 
+/** Format full-request output-token throughput, marking gateway estimates as approximate. */
+export function formatLogTPS(tokens: number, timeMs: number, estimated: boolean): string {
+    if (tokens <= 0 || timeMs <= 0) return '- tk/s';
+    const tps = tokens / (timeMs / 1000);
+    let formattedTps: string;
+    if (tps >= 100) {
+        formattedTps = tps.toFixed(0);
+    } else if (tps >= 10) {
+        formattedTps = tps.toFixed(1);
+    } else {
+        formattedTps = tps.toFixed(2);
+    }
+    return `${estimated ? '≈' : ''}${formattedTps} tk/s`;
+}
+
 export interface RelayLogFirstTokenMilestones {
     /** 上游首个可见内容相对请求开始的毫秒数；0 表示未观测到。 */
     upstreamFirstVisibleMs: number;
