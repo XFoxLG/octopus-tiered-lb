@@ -93,7 +93,7 @@ func TestStreamChunkClassificationDoesNotTreatWhitespaceAsVisibleOutput(t *testi
 		Index: 0,
 		Delta: &model.Message{Content: model.MessageContent{Content: &whitespace}},
 	}}}
-	if !streamChunkIsEmptyControl(chunk) || streamChunkHasEffectiveOutput(chunk) {
+	if streamChunkIsEmptyControl(chunk) || streamChunkHasEffectiveOutput(chunk) {
 		t.Fatalf("whitespace classification = control:%v output:%v", streamChunkIsEmptyControl(chunk), streamChunkHasEffectiveOutput(chunk))
 	}
 	if got := streamChunkVisibleBytes(chunk); got != 0 {
