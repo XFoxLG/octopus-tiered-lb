@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -235,10 +236,16 @@ func doChannelProbeRequest(client *http.Client, req *http.Request, modelsField s
 			return resp.StatusCode, bodyText, parseErr
 		}
 		modelList := envelope.Data
+		modelListField := "data"
 		if modelsField == "models" {
 			modelList = envelope.Models
+			modelListField = "models"
+			if len(modelList) == 0 && len(envelope.Data) > 0 {
+				modelList = envelope.Data
+				modelListField = "data"
+			}
 		}
-		if parseErr = validateModelListField(modelsField, modelList); parseErr != nil {
+		if parseErr = validateModelListField(modelListField, modelList); parseErr != nil {
 			return resp.StatusCode, bodyText, parseErr
 		}
 		return resp.StatusCode, bodyText, nil
@@ -287,43 +294,71 @@ func validateModelListField(field string, raw json.RawMessage) error {
 
 func sanitizeChannelProbePreview(req *http.Request, body string) string {
 	secrets := make([]string, 0, len(req.Header)+4)
+	shortSecrets := make([]string, 0, 4)
+	addCredential := func(credential string) {
+		secrets, shortSecrets = appendProbeCredentialVariants(secrets, shortSecrets, credential)
+	}
 	for headerName, values := range req.Header {
-		secrets = append(secrets, values...)
-		if !strings.EqualFold(headerName, "Authorization") {
-			continue
-		}
 		for _, value := range values {
+			addCredential(value)
+			if !strings.EqualFold(headerName, "Authorization") {
+				continue
+			}
 			if scheme, credential, found := strings.Cut(strings.TrimSpace(value), " "); found &&
 				(strings.EqualFold(scheme, "Bearer") || strings.EqualFold(scheme, "Basic")) {
-				secrets = append(secrets, strings.TrimSpace(credential))
+				addCredential(credential)
 			}
 		}
 	}
 	if req.URL != nil {
 		for _, values := range req.URL.Query() {
-			secrets = append(secrets, values...)
+			for _, value := range values {
+				addCredential(value)
+			}
+		}
+		for _, parameter := range strings.Split(req.URL.RawQuery, "&") {
+			_, rawValue, hasValue := strings.Cut(parameter, "=")
+			if hasValue {
+				addCredential(rawValue)
+			}
 		}
 		if userInfo := req.URL.User; userInfo != nil {
-			if username := userInfo.Username(); username != "" {
-				secrets = append(secrets, username)
-			}
-			if credential, ok := userInfo.Password(); ok && credential != "" {
-				secrets = append(secrets, credential)
+			addCredential(userInfo.String())
+			addCredential(userInfo.Username())
+			if credential, ok := userInfo.Password(); ok {
+				addCredential(credential)
 			}
 		}
 	}
-	for _, secret := range secrets {
-		trimmed := strings.TrimSpace(secret)
-		if len(trimmed) < 8 {
-			continue
-		}
-		encoded, err := json.Marshal(trimmed)
-		if err == nil && len(encoded) >= 2 {
-			secrets = append(secrets, string(encoded[1:len(encoded)-1]))
-		}
+	redacted := redactProbeDetail(body, secrets...)
+	for _, secret := range shortSecrets {
+		redacted = strings.ReplaceAll(redacted, secret, "[redacted]")
 	}
-	return truncateProbeText(redactProbeDetail(body, secrets...), 4096)
+	return truncateProbeText(redacted, 4096)
 }
+
+func appendProbeCredentialVariants(secrets, shortSecrets []string, credential string) ([]string, []string) {
+	trimmed := strings.TrimSpace(credential)
+	if trimmed == "" {
+		return secrets, shortSecrets
+	}
+	appendVariant := func(value string) {
+		if len(value) < 8 {
+			shortSecrets = append(shortSecrets, value)
+		} else {
+			secrets = append(secrets, value)
+		}
+	}
+	appendVariant(trimmed)
+	encodedJSON, err := json.Marshal(trimmed)
+	if err == nil && len(encodedJSON) >= 2 {
+		appendVariant(string(encodedJSON[1 : len(encodedJSON)-1]))
+	}
+	appendVariant(url.QueryEscape(trimmed))
+	appendVariant(url.PathEscape(trimmed))
+	return secrets, shortSecrets
+}
+
 type boundedProbePreview struct {
 	buffer bytes.Buffer
 }
