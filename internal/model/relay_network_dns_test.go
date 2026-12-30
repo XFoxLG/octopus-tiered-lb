@@ -122,8 +122,13 @@ func TestRelayNetworkObserverRecordsDNSOverUDPAndTCPFallback(t *testing.T) {
 		t.Fatalf("DNS fallback transports were not both used: UDP=%d TCP=%d", udpQueries.Load(), tcpQueries.Load())
 	}
 	got := observer.Snapshot()
-	if got.DNSStartAt == 0 || got.DNSEndAt == 0 || got.DialStartAt == 0 || got.DialEndAt == 0 ||
-		got.ResponseHeadersAt == 0 || got.FirstBodyByteAt == 0 || got.DNSStartAt > got.DNSEndAt || got.DNSEndAt > got.DialStartAt {
+	if got.DispatchAt == 0 || got.DNSStartAt == 0 || got.DNSEndAt == 0 || got.DialStartAt == 0 ||
+		got.DialEndAt == 0 || got.HeaderFirstByteAt == 0 || got.ResponseHeadersAt == 0 || got.FirstBodyByteAt == 0 {
+		t.Fatalf("DNS and HTTP phases are missing: %+v", got)
+	}
+	if got.DispatchAt > got.DNSStartAt || got.DNSStartAt > got.DNSEndAt || got.DNSEndAt > got.DialStartAt ||
+		got.DialStartAt > got.DialEndAt || got.DialEndAt > got.HeaderFirstByteAt ||
+		got.HeaderFirstByteAt > got.ResponseHeadersAt || got.ResponseHeadersAt > got.FirstBodyByteAt {
 		t.Fatalf("DNS and HTTP phases were not recorded in order: %+v", got)
 	}
 }
