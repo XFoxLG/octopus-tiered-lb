@@ -24,12 +24,17 @@ func TestChannelProbeDrainsSuccessfulLargeResponses(t *testing.T) {
 
 	const key = "fixture-large-response-key"
 	body := strings.Repeat("x", 16*1024)
+	successBody := `{"data":[{"id":"` + body + `"}]}`
 	for _, statusCode := range []int{http.StatusOK, http.StatusTooManyRequests} {
 		t.Run(http.StatusText(statusCode), func(t *testing.T) {
 			relaylog.SetCacheForTest(nil)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(statusCode)
-				_, _ = io.WriteString(w, body)
+				responseBody := body
+				if statusCode == http.StatusOK {
+					responseBody = successBody
+				}
+				_, _ = io.WriteString(w, responseBody)
 			}))
 			t.Cleanup(server.Close)
 

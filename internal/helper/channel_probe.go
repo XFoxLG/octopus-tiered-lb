@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -163,7 +165,7 @@ func performOpenAICompatibleConnectivityRequest(ctx context.Context, client *htt
 			req.Header.Set(header.HeaderKey, header.HeaderValue)
 		}
 	}
-	return doChannelProbeRequest(client, req)
+	return doChannelProbeRequest(client, req, "data")
 }
 
 func performGeminiConnectivityRequest(ctx context.Context, client *http.Client, request appmodel.Channel, baseURL, apiKey string) (int, string, error) {
@@ -178,15 +180,15 @@ func performGeminiConnectivityRequest(ctx context.Context, client *http.Client, 
 			req.Header.Set(header.HeaderKey, header.HeaderValue)
 		}
 	}
-	return doChannelProbeRequest(client, req)
+	return doChannelProbeRequest(client, req, "models")
 }
 
 const channelProbeMaxResponseBodyBytes int64 = 1 << 20
 
-func doChannelProbeRequest(client *http.Client, req *http.Request) (int, string, error) {
+func doChannelProbeRequest(client *http.Client, req *http.Request, modelsField string) (int, string, error) {
 	resp, err := doSystemProbeRequest(client, req)
 	if err != nil {
-		return 0, "", err
+		return 0, "", sanitizeUpstreamRequestError(err)
 	}
 	defer resp.Body.Close()
 
@@ -198,21 +200,52 @@ func doChannelProbeRequest(client *http.Client, req *http.Request) (int, string,
 		var preview boundedProbePreview
 		reader := io.TeeReader(limitedBody, &preview)
 		var envelope struct {
-			Error json.RawMessage `json:"error"`
+			Error  json.RawMessage `json:"error"`
+			Data   json.RawMessage `json:"data"`
+			Models json.RawMessage `json:"models"`
 		}
-		decodeErr := json.NewDecoder(reader).Decode(&envelope)
-		if _, err := io.Copy(io.Discard, reader); err != nil {
+		decoder := json.NewDecoder(reader)
+		decodeErr := decoder.Decode(&envelope)
+		if decodeErr == nil {
+			var trailing any
+			trailingErr := decoder.Decode(&trailing)
+			if trailingErr == nil {
+				decodeErr = fmt.Errorf("unexpected trailing JSON value")
+			} else if !errors.Is(trailingErr, io.EOF) {
+				decodeErr = trailingErr
+			}
+		}
+		if decodeErr != nil {
+			parseErr = fmt.Errorf("decode response body: %w", decodeErr)
+		}
+		if _, err := io.Copy(io.Discard, io.MultiReader(decoder.Buffered(), reader)); err != nil {
 			parseErr = fmt.Errorf("read response body: %w", err)
-			return resp.StatusCode, preview.String(), parseErr
+			return resp.StatusCode, sanitizeChannelProbePreview(req, preview.String()), parseErr
 		}
-		bodyText := strings.TrimSpace(preview.String())
+		bodyText := sanitizeChannelProbePreview(req, preview.String())
 		if limitedBody.N == 0 {
 			parseErr = fmt.Errorf("read response body: response body exceeds %d bytes", channelProbeMaxResponseBodyBytes)
 			markSystemProbeBodyIncomplete(resp, parseErr)
 			return resp.StatusCode, bodyText, parseErr
 		}
-		if decodeErr == nil && len(envelope.Error) > 0 && string(envelope.Error) != "null" {
+		if parseErr != nil {
+			return resp.StatusCode, bodyText, parseErr
+		}
+		if len(envelope.Error) > 0 && strings.TrimSpace(string(envelope.Error)) != "null" {
 			parseErr = fmt.Errorf("fetch models failed: upstream error envelope present")
+			return resp.StatusCode, bodyText, parseErr
+		}
+		modelList := envelope.Data
+		modelListField := "data"
+		if modelsField == "models" {
+			modelList = envelope.Models
+			modelListField = "models"
+			if len(modelList) == 0 && len(envelope.Data) > 0 {
+				modelList = envelope.Data
+				modelListField = "data"
+			}
+		}
+		if parseErr = validateModelListField(modelListField, modelList); parseErr != nil {
 			return resp.StatusCode, bodyText, parseErr
 		}
 		return resp.StatusCode, bodyText, nil
@@ -226,9 +259,9 @@ func doChannelProbeRequest(client *http.Client, req *http.Request) (int, string,
 		var preview boundedProbePreview
 		if _, err := io.Copy(io.Discard, io.TeeReader(limitedBody, &preview)); err != nil {
 			parseErr = fmt.Errorf("read response body: %w", err)
-			return resp.StatusCode, strings.TrimSpace(preview.String()), parseErr
+			return resp.StatusCode, sanitizeChannelProbePreview(req, preview.String()), parseErr
 		}
-		bodyText := strings.TrimSpace(preview.String())
+		bodyText := sanitizeChannelProbePreview(req, preview.String())
 		if limitedBody.N == 0 {
 			parseErr = fmt.Errorf("read response body: response body exceeds %d bytes", channelProbeMaxResponseBodyBytes)
 			markSystemProbeBodyIncomplete(resp, parseErr)
@@ -241,11 +274,115 @@ func doChannelProbeRequest(client *http.Client, req *http.Request) (int, string,
 	if err != nil {
 		return resp.StatusCode, "", fmt.Errorf("read response body: %w", err)
 	}
-	bodyText := strings.TrimSpace(string(body))
+	bodyText := sanitizeChannelProbePreview(req, string(body))
 	if bodyText == "" {
 		bodyText = resp.Status
 	}
 	return resp.StatusCode, bodyText, fmt.Errorf("upstream error: %d", resp.StatusCode)
+}
+
+func validateModelListField(field string, raw json.RawMessage) error {
+	if len(raw) == 0 {
+		return fmt.Errorf("fetch models failed: response is missing %s", field)
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil || items == nil {
+		return fmt.Errorf("fetch models failed: response field %s must be an array", field)
+	}
+	return nil
+}
+
+func sanitizeChannelProbePreview(req *http.Request, body string) string {
+	secrets := make([]string, 0, len(req.Header)+4)
+	shortSecrets := make([]string, 0, 4)
+	addCredential := func(credential string) {
+		secrets, shortSecrets = appendProbeCredentialVariants(secrets, shortSecrets, credential)
+	}
+	for headerName, values := range req.Header {
+		for _, value := range values {
+			addCredential(value)
+			if !strings.EqualFold(headerName, "Authorization") {
+				continue
+			}
+			if scheme, credential, found := strings.Cut(strings.TrimSpace(value), " "); found &&
+				(strings.EqualFold(scheme, "Bearer") || strings.EqualFold(scheme, "Basic")) {
+				addCredential(credential)
+			}
+		}
+	}
+	if req.URL != nil {
+		for _, values := range req.URL.Query() {
+			for _, value := range values {
+				addCredential(value)
+			}
+		}
+		for _, parameter := range strings.Split(req.URL.RawQuery, "&") {
+			_, rawValue, hasValue := strings.Cut(parameter, "=")
+			if hasValue {
+				addCredential(rawValue)
+			}
+		}
+		if userInfo := req.URL.User; userInfo != nil {
+			addCredential(userInfo.String())
+			addCredential(userInfo.Username())
+			if credential, ok := userInfo.Password(); ok {
+				addCredential(credential)
+			}
+		}
+	}
+	redacted := body
+	for _, secret := range shortSecrets {
+		redacted = strings.ReplaceAll(redacted, secret, "[redacted]")
+	}
+	redacted = redactProbeDetail(redacted, secrets...)
+	return truncateProbeText(redacted, 4096)
+}
+
+func appendProbeCredentialVariants(secrets, shortSecrets []string, credential string) ([]string, []string) {
+	trimmed := strings.TrimSpace(credential)
+	if trimmed == "" {
+		return secrets, shortSecrets
+	}
+	appendVariant := func(value string) {
+		if len(value) < 8 {
+			shortSecrets = append(shortSecrets, value)
+		} else {
+			secrets = append(secrets, value)
+		}
+	}
+	appendVariant(trimmed)
+	encodedJSON, err := json.Marshal(trimmed)
+	if err == nil && len(encodedJSON) >= 2 {
+		appendVariant(string(encodedJSON[1 : len(encodedJSON)-1]))
+	}
+	queryEscaped := url.QueryEscape(trimmed)
+	appendVariant(queryEscaped)
+	if lowercaseQueryEscaped := lowercasePercentEscapes(queryEscaped); lowercaseQueryEscaped != queryEscaped {
+		appendVariant(lowercaseQueryEscaped)
+	}
+	pathEscaped := url.PathEscape(trimmed)
+	appendVariant(pathEscaped)
+	if lowercasePathEscaped := lowercasePercentEscapes(pathEscaped); lowercasePathEscaped != pathEscaped {
+		appendVariant(lowercasePathEscaped)
+	}
+	return secrets, shortSecrets
+}
+
+func lowercasePercentEscapes(value string) string {
+	encoded := []byte(value)
+	for index := 0; index+2 < len(encoded); index++ {
+		if encoded[index] != '%' {
+			continue
+		}
+		if encoded[index+1] >= 'A' && encoded[index+1] <= 'F' {
+			encoded[index+1] += 'a' - 'A'
+		}
+		if encoded[index+2] >= 'A' && encoded[index+2] <= 'F' {
+			encoded[index+2] += 'a' - 'A'
+		}
+		index += 2
+	}
+	return string(encoded)
 }
 
 type boundedProbePreview struct {

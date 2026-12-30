@@ -92,7 +92,7 @@ func fetchConnectionModels(client *http.Client, ctx context.Context, channel mod
 		}
 		response, err := doSystemProbeRequest(client, req)
 		if err != nil {
-			return nil, err
+			return nil, sanitizeUpstreamRequestError(err)
 		}
 		pageModels, nextCursor, totalPages, parseErr := parseConnectionCatalogResponse(response, cfg.Catalog.Format)
 		if parseErr != nil {
