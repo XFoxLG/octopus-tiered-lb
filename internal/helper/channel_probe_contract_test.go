@@ -173,6 +173,31 @@ func TestChannelProbePreviewRedactsShortCredentialAndRawQueryEncoding(t *testing
 	}
 }
 
+func TestChannelProbePreviewRedactsLowercaseURLEncodingOfHeaderCredential(t *testing.T) {
+	const secret = "fixture-header/value-with-slash"
+	encodedCredential := strings.ReplaceAll(url.QueryEscape(secret), "%2F", "%2f")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, encodedCredential)
+	}))
+	defer server.Close()
+
+	request, err := http.NewRequest(http.MethodGet, server.URL+"/models", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("X-Probe-Key", secret)
+	_, preview, requestErr := doChannelProbeRequest(server.Client(), request, "data")
+	if requestErr == nil {
+		t.Fatal("doChannelProbeRequest() error = nil, want invalid catalog response error")
+	}
+	if strings.Contains(preview, encodedCredential) {
+		t.Fatalf("response preview exposes lowercase URL-encoded credential: %q", preview)
+	}
+	if !strings.Contains(preview, "[redacted]") {
+		t.Fatalf("response preview has no redaction marker: %q", preview)
+	}
+}
+
 type probeErrorRoundTripper func(*http.Request) (*http.Response, error)
 
 func (roundTrip probeErrorRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {

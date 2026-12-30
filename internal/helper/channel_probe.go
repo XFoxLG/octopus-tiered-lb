@@ -330,10 +330,11 @@ func sanitizeChannelProbePreview(req *http.Request, body string) string {
 			}
 		}
 	}
-	redacted := redactProbeDetail(body, secrets...)
+	redacted := body
 	for _, secret := range shortSecrets {
 		redacted = strings.ReplaceAll(redacted, secret, "[redacted]")
 	}
+	redacted = redactProbeDetail(redacted, secrets...)
 	return truncateProbeText(redacted, 4096)
 }
 
@@ -354,9 +355,34 @@ func appendProbeCredentialVariants(secrets, shortSecrets []string, credential st
 	if err == nil && len(encodedJSON) >= 2 {
 		appendVariant(string(encodedJSON[1 : len(encodedJSON)-1]))
 	}
-	appendVariant(url.QueryEscape(trimmed))
-	appendVariant(url.PathEscape(trimmed))
+	queryEscaped := url.QueryEscape(trimmed)
+	appendVariant(queryEscaped)
+	if lowercaseQueryEscaped := lowercasePercentEscapes(queryEscaped); lowercaseQueryEscaped != queryEscaped {
+		appendVariant(lowercaseQueryEscaped)
+	}
+	pathEscaped := url.PathEscape(trimmed)
+	appendVariant(pathEscaped)
+	if lowercasePathEscaped := lowercasePercentEscapes(pathEscaped); lowercasePathEscaped != pathEscaped {
+		appendVariant(lowercasePathEscaped)
+	}
 	return secrets, shortSecrets
+}
+
+func lowercasePercentEscapes(value string) string {
+	encoded := []byte(value)
+	for index := 0; index+2 < len(encoded); index++ {
+		if encoded[index] != '%' {
+			continue
+		}
+		if encoded[index+1] >= 'A' && encoded[index+1] <= 'F' {
+			encoded[index+1] += 'a' - 'A'
+		}
+		if encoded[index+2] >= 'A' && encoded[index+2] <= 'F' {
+			encoded[index+2] += 'a' - 'A'
+		}
+		index += 2
+	}
+	return string(encoded)
 }
 
 type boundedProbePreview struct {
