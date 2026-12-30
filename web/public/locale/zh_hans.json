@@ -2965,6 +2965,7 @@
       "clientDisconnectedHint": "这次请求是客户端自己取消的，不是渠道故障",
       "firstToken": "首字",
       "totalTime": "总耗时",
+      "tpsHint": "输出 Token ÷ 整个请求耗时，包含排队、网络和重试。这是请求吞吐，不代表模型计算速度。",
       "nonChatOutputUnspecifiedHint": "这条记录没有单独的输出 Token 计数。嵌入返回向量，重排返回分数；维度和结果条数不是输出 Token。已报告的输入用量仍计入统计。",
       "input": "输入",
       "totalTokens": "总消耗",
@@ -3031,7 +3032,7 @@
         "gemini": "Gemini",
         "volcengine": "Volcengine"
       },
-      "tps": "TPS",
+      "tps": "请求 TPS",
       "cacheHitRate": "缓存命中率",
       "reasoningEffort": "思考强度",
       "reasoningTokens": "思考",
