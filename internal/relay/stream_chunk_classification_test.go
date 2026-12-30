@@ -86,3 +86,31 @@ func TestStreamChunkClassificationDoesNotTreatMetadataOrUsageAsVisibleOutput(t *
 			streamChunkIsEmptyControl(terminal), streamChunkHasEffectiveOutput(terminal))
 	}
 }
+
+func TestStreamChunkClassificationDoesNotTreatWhitespaceAsVisibleOutput(t *testing.T) {
+	whitespace := " \n\t"
+	chunk := &model.InternalLLMResponse{Choices: []model.Choice{{
+		Index: 0,
+		Delta: &model.Message{Content: model.MessageContent{Content: &whitespace}},
+	}}}
+	if streamChunkIsEmptyControl(chunk) || streamChunkHasEffectiveOutput(chunk) {
+		t.Fatalf("whitespace classification = control:%v output:%v", streamChunkIsEmptyControl(chunk), streamChunkHasEffectiveOutput(chunk))
+	}
+	if got := streamChunkVisibleBytes(chunk); got != 0 {
+		t.Fatalf("whitespace visible bytes = %d, want 0", got)
+	}
+}
+
+func TestStreamChunkClassificationPreservesVisibleTextAroundWhitespace(t *testing.T) {
+	content := "  answer  "
+	chunk := &model.InternalLLMResponse{Choices: []model.Choice{{
+		Index: 0,
+		Delta: &model.Message{Content: model.MessageContent{Content: &content}},
+	}}}
+	if streamChunkIsEmptyControl(chunk) || !streamChunkHasEffectiveOutput(chunk) {
+		t.Fatalf("text classification = control:%v output:%v", streamChunkIsEmptyControl(chunk), streamChunkHasEffectiveOutput(chunk))
+	}
+	if got := streamChunkVisibleBytes(chunk); got != len(content) {
+		t.Fatalf("visible bytes = %d, want %d", got, len(content))
+	}
+}

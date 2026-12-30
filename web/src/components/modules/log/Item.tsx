@@ -543,7 +543,7 @@ export const LogCard = memo(function LogCard({ log, channelNameById, channelKeyL
                                 {vis.tps && !nonChatTokens.nonChat && log.transport !== 'catie_tasks' && (
                                     <div className="flex items-center gap-1.5">
                                         <Gauge className="size-3.5 shrink-0 text-lime-500" />
-                                        <span>{t('tps')} {formatTPS(tokenCounts.outputTokens, log.use_time)}</span>
+                                        <span title={t('tpsHint')}>{t('tps')} {formatTPS(tokenCounts.outputTokens, log.use_time)}</span>
                                     </div>
                                 )}
                                 {vis.cacheHitRate && cacheReadTokens > 0 && (
@@ -985,7 +985,7 @@ export const LogCard = memo(function LogCard({ log, channelNameById, channelKeyL
                             {vis.tps && !nonChatTokens.nonChat && log.transport !== 'catie_tasks' && detail?.diagnostics?.task?.transport !== 'catie_tasks' && (
                                 <div className="flex items-center gap-1.5">
                                     <Gauge className="size-3.5 text-lime-500" />
-                                    <span>{t('tps')}: {formatTPS(tokenCounts.outputTokens, log.use_time)}</span>
+                                    <span title={t('tpsHint')}>{t('tps')}: {formatTPS(tokenCounts.outputTokens, log.use_time)}</span>
                                 </div>
                             )}
                             {vis.cacheHitRate && cacheReadTokens > 0 && (

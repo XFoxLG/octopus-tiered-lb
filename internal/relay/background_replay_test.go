@@ -82,6 +82,20 @@ func TestBackgroundQueueBufferReleasesOrdinaryTextWithoutChangingFrames(t *testi
 	}
 }
 
+func TestBackgroundQueueBufferRecognizesNoticeSplitPerRune(t *testing.T) {
+	const notice = "✅ 请求已进入后台并发处理（并发路数：10），请稍后重新发送本条消息获取结果。"
+	var buffer backgroundQueueBuffer
+	for _, character := range notice {
+		part := string(character)
+		if held, err := buffer.observe(part, false, []byte("data: "+part+"\n\n")); !held || err != nil {
+			t.Fatalf("rune %q was released: held=%t err=%v text=%q", part, held, err, buffer.text)
+		}
+	}
+	if !buffer.matches() || buffer.text != notice {
+		t.Fatalf("per-rune notice did not match: text=%q matches=%t", buffer.text, buffer.matches())
+	}
+}
+
 func TestBackgroundQueueBufferLimitFailsWithoutReleasingNotice(t *testing.T) {
 	var buffer backgroundQueueBuffer
 	held, err := buffer.observe("✅ 请求已进入后台", false, make([]byte, backgroundQueueFrameMaxBytes+1))
