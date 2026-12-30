@@ -5,6 +5,7 @@ import type { RelayLog, RelayLogDetail } from '@/api/endpoints/log';
 import {
     formatJsonForCopy,
     formatLogDuration,
+    formatLogTPS,
     isUpstreamModelMismatch,
     resolveEffectiveTokenCounts,
     reportedIPSourceToken,
@@ -50,6 +51,16 @@ test('formatLogDuration renders a dash when the metric was not recorded', () => 
 test('formatLogDuration keeps millisecond and second rendering for recorded values', () => {
     assert.equal(formatLogDuration(850), '850ms');
     assert.equal(formatLogDuration(1500), '1.50s');
+});
+
+test('formatLogTPS marks estimated output-token throughput as approximate', () => {
+    assert.equal(formatLogTPS(120, 1000, true), '≈120 tk/s');
+    assert.equal(formatLogTPS(120, 1000, false), '120 tk/s');
+});
+
+test('formatLogTPS hides output throughput when output tokens or request time are missing', () => {
+    assert.equal(formatLogTPS(0, 1000, true), '- tk/s');
+    assert.equal(formatLogTPS(120, 0, true), '- tk/s');
 });
 
 test('resolveFirstTokenMilestones converts absolute timestamps to request-relative values', () => {
