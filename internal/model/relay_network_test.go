@@ -69,6 +69,84 @@ func TestRelayNetworkObserverSeparatesHeadersBodyAndReusedPhases(t *testing.T) {
 	}
 }
 
+func TestRelayNetworkObserverRecordsRealHTTPSDialTLSAndBodyPhases(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("safe body"))
+	}))
+	defer server.Close()
+
+	baseTransport := server.Client().Transport.(*http.Transport)
+	transport := baseTransport.Clone()
+	transport.DisableKeepAlives = true
+	client := &http.Client{Transport: transport}
+
+	observer := NewRelayNetworkObserver("direct")
+	request, err := http.NewRequestWithContext(observer.Context(context.Background()), http.MethodGet, server.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observer.Dispatch()
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observer.Headers()
+	body, err := io.ReadAll(observer.Body(response.Body))
+	_ = response.Body.Close()
+	if err != nil || string(body) != "safe body" {
+		t.Fatalf("response body = %q, err=%v", body, err)
+	}
+
+	got := observer.Snapshot()
+	if got.DispatchAt == 0 || got.DialStartAt == 0 || got.DialEndAt == 0 ||
+		got.TLSStartAt == 0 || got.TLSEndAt == 0 || got.HeaderFirstByteAt == 0 ||
+		got.ResponseHeadersAt == 0 || got.FirstBodyByteAt == 0 {
+		t.Fatalf("HTTPS phases missing: %+v", got)
+	}
+	if got.DNSStartAt != 0 || got.DNSEndAt != 0 {
+		t.Fatalf("literal HTTPS address fabricated DNS phases: %+v", got)
+	}
+	if got.ConnectionReused == nil || *got.ConnectionReused {
+		t.Fatalf("fresh HTTPS connection reuse state = %v, want false", got.ConnectionReused)
+	}
+}
+
+func TestRelayNetworkObserverRecordsCancellationWithoutBodyByte(t *testing.T) {
+	headersSent := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		close(headersSent)
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+
+	observer := NewRelayNetworkObserver("direct")
+	ctx, cancel := context.WithCancel(observer.Context(context.Background()))
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observer.Dispatch()
+	response, err := server.Client().Do(request)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	<-headersSent
+	observer.Headers()
+	cancel()
+	observer.Cancelled()
+	_, _ = io.ReadAll(observer.Body(response.Body))
+	_ = response.Body.Close()
+
+	got := observer.Snapshot()
+	if got.ResponseHeadersAt == 0 || got.CancelledAt == 0 || got.FirstBodyByteAt != 0 {
+		t.Fatalf("cancellation phases = %+v", got)
+	}
+}
+
 func TestRelayNetworkObserverTaskPollsDoNotReplaceSubmission(t *testing.T) {
 	observer := NewRelayNetworkObserver("task_submission")
 	ctx := observer.Context(context.Background())
