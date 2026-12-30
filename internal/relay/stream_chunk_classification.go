@@ -30,7 +30,7 @@ func streamChunkIsEmptyControl(resp *model.InternalLLMResponse) bool {
 			return false
 		}
 		d := choice.Delta
-		if d == nil || d.Role != "" || d.GetReasoningContent() != "" || d.ReasoningSignature != nil || d.Refusal != "" || len(d.ToolCalls) > 0 || len(d.Images) > 0 || len(d.ImageGenerationCalls) > 0 || d.Audio != nil || len(d.Annotations) > 0 || d.ErrorMessage != "" || multipleContentHasOutput(d.Content.MultipleContent) || (d.Content.Content != nil && *d.Content.Content != "") {
+		if d == nil || d.Role != "" || d.GetReasoningContent() != "" || d.ReasoningSignature != nil || d.Refusal != "" || len(d.ToolCalls) > 0 || len(d.Images) > 0 || len(d.ImageGenerationCalls) > 0 || d.Audio != nil || len(d.Annotations) > 0 || d.ErrorMessage != "" || multipleContentHasData(d.Content.MultipleContent) || (d.Content.Content != nil && *d.Content.Content != "") {
 			return false
 		}
 	}
@@ -40,10 +40,10 @@ func streamChunkHasEffectiveOutput(resp *model.InternalLLMResponse) bool {
 	return streamChunkHasOutput(resp, true)
 }
 
-func multipleContentHasOutput(parts []model.MessageContentPart) bool {
+func multipleContentHasData(parts []model.MessageContentPart) bool {
 	for _, part := range parts {
 		if (part.Type == "text" || part.Type == "output_text") && part.Text != nil {
-			if strings.TrimSpace(*part.Text) != "" {
+			if *part.Text != "" {
 				return true
 			}
 			continue
