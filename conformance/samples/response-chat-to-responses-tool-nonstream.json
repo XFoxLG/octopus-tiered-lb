@@ -1,0 +1,78 @@
+{
+  "id": "response-chat-to-responses-tool-nonstream",
+  "class": "response-tool-call",
+  "side": "response",
+  "phase": 2,
+  "inbound": "openai_responses",
+  "outbound": "chat",
+  "model": "conformance-fixture-model",
+  "stream": false,
+  "source": {
+    "kind": "synthetic",
+    "note": "手工构造的 OpenAI Chat function-call 响应，用于离线核对 OpenAI Responses 客户端输出中的 function_call item、稳定 call ID、arguments、completed 状态与 usage，不来源于任何真实上游回包。"
+  },
+  "request": {
+    "model": "conformance-fixture-model",
+    "input": "fixture input",
+    "stream": false,
+    "tools": [
+      {
+        "type": "function",
+        "name": "lookup_weather",
+        "description": "Return weather for one city.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            },
+            "unit": {
+              "type": "string",
+              "enum": [
+                "celsius",
+                "fahrenheit"
+              ]
+            }
+          },
+          "required": [
+            "city",
+            "unit"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ],
+    "tool_choice": "required"
+  },
+  "upstream_response": {
+    "id": "chatcmpl-fixture-tool-nonstream",
+    "object": "chat.completion",
+    "created": 1767139200,
+    "model": "conformance-fixture-model",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_fixture_weather",
+              "type": "function",
+              "function": {
+                "name": "lookup_weather",
+                "arguments": "{\"city\":\"Seattle\",\"unit\":\"celsius\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 12,
+      "completion_tokens": 7,
+      "total_tokens": 19
+    }
+  }
+}
