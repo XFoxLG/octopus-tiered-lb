@@ -20,11 +20,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	// The builtin package is the official SDK registration entry point
 	// ("exposes the built-in translator registrations for SDK users").
@@ -140,13 +142,79 @@ func runResponse(in oracleInput) oracleOutput {
 			ctx, upstreamFormat, clientFormat, in.Model, in.Request, in.Request, sseData, &state,
 		)
 		for _, chunk := range chunks {
-			if !json.Valid(chunk) {
-				return oracleOutput{OK: false, Error: fmt.Sprintf("stream translator returned invalid JSON at upstream_stream[%d]", i)}
+			chunkEvents, err := parseResponseStreamChunk(chunk)
+			if err != nil {
+				return oracleOutput{OK: false, Error: fmt.Sprintf("stream translator returned invalid output at upstream_stream[%d]: %v", i, err)}
 			}
-			events = append(events, responseStreamEvent{Data: json.RawMessage(chunk)})
+			events = append(events, chunkEvents...)
 		}
 	}
 	return oracleOutput{OK: true, Events: events}
+}
+
+func parseResponseStreamChunk(chunk []byte) ([]responseStreamEvent, error) {
+	trimmed := bytes.TrimSpace(chunk)
+	if len(trimmed) == 0 {
+		return nil, fmt.Errorf("empty chunk")
+	}
+	if json.Valid(trimmed) {
+		return []responseStreamEvent{{Data: append(json.RawMessage(nil), trimmed...)}}, nil
+	}
+	if bytes.Equal(trimmed, []byte("[DONE]")) {
+		return []responseStreamEvent{{Data: normalizeResponseStreamData(trimmed)}}, nil
+	}
+
+	text := strings.ReplaceAll(string(chunk), "\r\n", "\n")
+	var events []responseStreamEvent
+	var eventName string
+	var dataLines []string
+	flush := func() {
+		if eventName == "" && dataLines == nil {
+			return
+		}
+		data := strings.Join(dataLines, "\n")
+		events = append(events, responseStreamEvent{
+			Event: eventName,
+			Data:  normalizeResponseStreamData([]byte(data)),
+		})
+		eventName = ""
+		dataLines = nil
+	}
+
+	for _, line := range strings.Split(text, "\n") {
+		if line == "" {
+			flush()
+			continue
+		}
+		if strings.HasPrefix(line, ":") {
+			continue
+		}
+		field, value, hasColon := strings.Cut(line, ":")
+		if !hasColon {
+			value = ""
+		}
+		value = strings.TrimPrefix(value, " ")
+		switch field {
+		case "event":
+			eventName = value
+		case "data":
+			dataLines = append(dataLines, value)
+		}
+	}
+	flush()
+	if len(events) == 0 {
+		return nil, fmt.Errorf("chunk contained no JSON value or SSE data field")
+	}
+	return events, nil
+}
+
+func normalizeResponseStreamData(data []byte) json.RawMessage {
+	trimmed := bytes.TrimSpace(data)
+	if json.Valid(trimmed) {
+		return append(json.RawMessage(nil), trimmed...)
+	}
+	encoded, _ := json.Marshal(string(data))
+	return encoded
 }
 
 func decodeResponseStreamData(raw json.RawMessage) ([]byte, error) {

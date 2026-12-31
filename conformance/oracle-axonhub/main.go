@@ -189,16 +189,22 @@ func run(in oracleInput) oracleOutput {
 }
 
 func runResponse(in oracleInput) oracleOutput {
-	if in.From != "openai_chat" || in.To != "chat" {
+	inbound, okIn := newInbound(in.From)
+	if !okIn {
 		return oracleOutput{OK: false, Unsupported: true}
+	}
+	outbound, okOut, err := newOutbound(in.To)
+	if !okOut {
+		return oracleOutput{OK: false, Unsupported: true}
+	}
+	if err != nil {
+		return oracleOutput{OK: false, Error: fmt.Sprintf("build outbound %q: %v", in.To, err)}
+	}
+	if outbound == nil {
+		return oracleOutput{OK: false, Error: fmt.Sprintf("outbound %q returned nil", in.To)}
 	}
 
 	ctx := context.Background()
-	inbound := txopenai.NewInboundTransformer()
-	outbound, err := txopenai.NewOutboundTransformer(upstreamBaseURL, upstreamAPIKey)
-	if err != nil {
-		return oracleOutput{OK: false, Error: fmt.Sprintf("build chat response translator: %v", err)}
-	}
 
 	if !in.Stream {
 		if len(in.UpstreamResponse) == 0 || !json.Valid(in.UpstreamResponse) {

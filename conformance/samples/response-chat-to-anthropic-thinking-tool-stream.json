@@ -1,0 +1,107 @@
+{
+  "id": "response-chat-to-anthropic-thinking-tool-stream",
+  "class": "response-stream",
+  "side": "response",
+  "phase": 2,
+  "inbound": "anthropic",
+  "outbound": "chat",
+  "model": "conformance-fixture-model",
+  "stream": true,
+  "source": {
+    "kind": "synthetic",
+    "note": "手工构造的 OpenAI Chat SSE 帧，按 thinking、正文、单个工具调用、终止 usage 与 [DONE] 顺序排列，不来源于真实上游回包。"
+  },
+  "request": {
+    "model": "conformance-fixture-model",
+    "max_tokens": 128,
+    "stream": true,
+    "thinking": {"type": "enabled", "budget_tokens": 64},
+    "messages": [
+      {"role": "user", "content": "Look up the fixture value."}
+    ],
+    "tools": [
+      {
+        "name": "lookup_value",
+        "description": "Look up one fixture value.",
+        "input_schema": {
+          "type": "object",
+          "properties": {"key": {"type": "string"}},
+          "required": ["key"],
+          "additionalProperties": false
+        }
+      }
+    ]
+  },
+  "upstream_stream": [
+    {
+      "data": {
+        "id": "chatcmpl-fixture-anthropic-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139204,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {"index": 0, "delta": {"role": "assistant"}, "finish_reason": null}
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-anthropic-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139204,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {"index": 0, "delta": {"reasoning_content": "Checking the requested fixture value."}, "finish_reason": null}
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-anthropic-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139204,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {"index": 0, "delta": {"content": "The fixture value is ready."}, "finish_reason": null}
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-anthropic-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139204,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 0,
+                  "id": "call_fixture_lookup",
+                  "type": "function",
+                  "function": {"name": "lookup_value", "arguments": "{\"key\":\"status\"}"}
+                }
+              ]
+            },
+            "finish_reason": null
+          }
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-anthropic-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139204,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {"index": 0, "delta": {}, "finish_reason": "tool_calls"}
+        ],
+        "usage": {"prompt_tokens": 18, "completion_tokens": 11, "total_tokens": 29}
+      }
+    },
+    {"data": "[DONE]"}
+  ]
+}
