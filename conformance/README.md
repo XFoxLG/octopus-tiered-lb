@@ -38,7 +38,7 @@ docs/conformance/audit/     四源经验审计笔记（new-api / higress / CLIPr
 `outbound`、`model`、`stream`、`source`（出处：issue / test / baseline / synthetic）、
 `request`（客户端请求体）。`side=response` 的样本标注 `phase: 2`，非流式响应体放在
 `upstream_response`，流式响应按顺序放在 `upstream_stream`，每个 `data` 可为 JSON 值或
-字符串（用于 `[DONE]`）。当前执行 OpenAI Chat 上游 → OpenAI Chat 客户端的合成非流和 SSE 响应样本，以及 OpenAI Chat 上游 → Anthropic Messages 客户端的 SSE 样本。Chat → Chat 并行工具样本覆盖两个工具调用交错参数、`tool_calls` 终止帧、usage 帧和 `[DONE]`。Chat → Anthropic 样本覆盖 thinking、文本、一个工具块、`tool_calls` 终止、终帧 usage 和 `[DONE]`。其他 phase-2 响应样本仍保持登记状态。
+字符串（用于 `[DONE]`）。当前执行 OpenAI Chat 上游 → OpenAI Chat 客户端的合成非流和 SSE 响应样本，以及 OpenAI Chat 上游 → Anthropic Messages 客户端的 SSE 样本。Chat → Chat 并行工具样本覆盖两个工具调用交错参数、`tool_calls` 终止帧、usage 帧和 `[DONE]`。Chat → Anthropic thinking/tool 样本覆盖 thinking、文本、一个工具块、`tool_calls` 终止、终帧 usage 和 `[DONE]`。Chat → Anthropic cached-usage 样本覆盖 `prompt_tokens_details.cached_tokens` 到 `cache_read_input_tokens` / `input_tokens` 的拆分和 `[DONE]`。其他 phase-2 响应样本仍保持登记状态。
 
 ## 运行方式
 
