@@ -6,9 +6,9 @@
 
 ## 结论摘要
 
-1. 矩阵是「注册制」：`Registry.requests[from][to]` / `Registry.responses[from][to]` 两张表，无注册时请求侧回退原报文（只归一 model 字段）；响应侧按对应的注册能力判定是否 unsupported。请求方向以 `HasRequestTransformer` 识别。到 2026-12-31，`deviations.json` 登记 5 条样本级 unsupported，分别对应 Claude→Claude 与 X→OpenAI Responses 请求转换能力边界；Chat Completions 上游→OpenAI Responses 客户端非流响应已实测可转换，具体字段差异另行登记。
+1. 矩阵是「注册制」：`Registry.requests[from][to]` / `Registry.responses[from][to]` 两张表，无注册时请求侧回退原报文（只归一 model 字段）；响应侧按对应的注册能力判定是否 unsupported。请求方向以 `HasRequestTransformer` 识别。到 2026-12-31，`deviations.json` 登记 5 条样本级 unsupported，分别对应 Claude→Claude 与 X→OpenAI Responses 请求转换能力边界；Chat Completions 上游→OpenAI Responses 客户端的非流与流式响应均由合成 fixture 实测可转换，具体字段差异另行登记。
 2. 同协议对：OpenAI→OpenAI 与 Gemini→Gemini 有注册（Gemini 的用于归一化非法 role）；**Claude→Claude 没有**（其设计选择：同协议不再序列化）。
-3. `X→OpenaiResponse` 仅 `Interactions→OpenaiResponse` 有请求侧转换器；`openai/openai/responses` 的请求转换方向为 OpenaiResponse→OpenAI chat。该注册项同时提供 Chat Completions 上游→OpenAI Responses 客户端的响应转换器，响应能力查询按客户端格式、上游格式查注册表；`claude/openai/responses` 只有响应侧转换（请求侧 nil，配合别的路径使用）。
+3. `X→OpenaiResponse` 仅 `Interactions→OpenaiResponse` 有请求侧转换器；`openai/openai/responses` 的请求转换方向为 OpenaiResponse→OpenAI chat。该注册项同时提供 Chat Completions 上游→OpenAI Responses 客户端的非流与流式响应转换器，响应能力查询按客户端格式、上游格式查注册表；`claude/openai/responses` 只有响应侧转换（请求侧 nil，配合别的路径使用）。
 4. thinking 子系统明显比我们现有实现更「**集中**」：所有 provider 的 thinking 配置抽取/校验/钳制走同一条流水线（`ApplyThinking`），并引入 **模型名后缀** 语法与 **每模型能力表**（levels/min/max）。
 5. 值得吸收的：thinking level↔budget 表（比我们 anthropic 出站的固定表更细）、每模型钳制、后缀语法（可选）、`includeThoughts` 的显式化。
 6. 明确不吸收：把未知模型一律「当用户自定义模型、交给上游校验」（我们没有 per-model 能力表，贸然透传会把 400 留给用户）；对 Claude `system`/`tool_calls` 的表示取舍（差异见 deviations.json 对应条目）。
@@ -65,7 +65,7 @@
 
 - 当前 CLIProxyAPI `unsupported` 样本级条目共 5 条：`baseline-anthropic-to-anthropic`、`baseline-anthropic-to-responses`、`baseline-chat-to-responses`、`baseline-responses-to-responses`、`scenario-thinking-budget-vs-max-tokens`。
 - 这些条目覆盖两类能力边界：Claude→Claude 请求转换未注册；样本矩阵中的 X→OpenAI Responses 请求转换未注册。`unsupported` 只记录裁判能力，不表示 Octopus 失败。
-- `response-chat-to-responses-tool-nonstream` 在 CI run 53030342696 的精确 head `8492060450e9756f0c99801c9eccf830ae2a5236` 上返回可解析的 CLIProxyAPI 非流响应，观察到 8 项字段差异，已按 Actions artifact digest `79fc1f6f15a66d6029b0c669d7577c4e3b629c44c78631b5fc1129098ed14ddf` 登记为 `diff`。
+- `response-chat-to-responses-tool-nonstream` 与 `response-chat-to-responses-tool-stream` 均在精确 head `e0cdec35124325ec2b247ffe3a2a4a4c9d9c68db` 上由 CI 实测返回可解析的转换结果。run 53032451281 的 artifact digest 为 `a9ec422a7c3ff3cac3ac48fa0d908b7cfa6ea832df762ef2997d3fb77a67b6c0`；非流样本记录 8 项 CLIProxyAPI 差异，流式样本记录 15 项 AxonHub 和 32 项 CLIProxyAPI 差异，已按路径登记为 `diff`。
 
 ## triage 汇总
 
