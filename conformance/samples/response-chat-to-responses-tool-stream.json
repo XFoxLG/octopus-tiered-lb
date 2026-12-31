@@ -23,10 +23,21 @@
         "parameters": {
           "type": "object",
           "properties": {
-            "city": {"type": "string"},
-            "unit": {"type": "string", "enum": ["celsius", "fahrenheit"]}
+            "city": {
+              "type": "string"
+            },
+            "unit": {
+              "type": "string",
+              "enum": [
+                "celsius",
+                "fahrenheit"
+              ]
+            }
           },
-          "required": ["city", "unit"],
+          "required": [
+            "city",
+            "unit"
+          ],
           "additionalProperties": false
         }
       }
@@ -40,25 +51,15 @@
         "object": "chat.completion.chunk",
         "created": 1767139205,
         "model": "conformance-fixture-model",
-        "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": null}]
-      }
-    },
-    {
-      "data": {
-        "id": "chatcmpl-fixture-responses-tool-stream",
-        "object": "chat.completion.chunk",
-        "created": 1767139205,
-        "model": "conformance-fixture-model",
-        "choices": [{
-          "index": 0,
-          "delta": {"tool_calls": [{
+        "choices": [
+          {
             "index": 0,
-            "id": "call_fixture_weather_stream",
-            "type": "function",
-            "function": {"name": "lookup_weather", "arguments": "{\"city\":\"Seattle\","}
-          }]},
-          "finish_reason": null
-        }]
+            "delta": {
+              "role": "assistant"
+            },
+            "finish_reason": null
+          }
+        ]
       }
     },
     {
@@ -67,11 +68,25 @@
         "object": "chat.completion.chunk",
         "created": 1767139205,
         "model": "conformance-fixture-model",
-        "choices": [{
-          "index": 0,
-          "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "\"unit\":\"celsius\"}"}}]},
-          "finish_reason": null
-        }]
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 0,
+                  "id": "call_fixture_weather_stream",
+                  "type": "function",
+                  "function": {
+                    "name": "lookup_weather",
+                    "arguments": "{\"city\":\"Seattle\","
+                  }
+                }
+              ]
+            },
+            "finish_reason": null
+          }
+        ]
       }
     },
     {
@@ -80,10 +95,55 @@
         "object": "chat.completion.chunk",
         "created": 1767139205,
         "model": "conformance-fixture-model",
-        "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}],
-        "usage": {"prompt_tokens": 13, "completion_tokens": 8, "total_tokens": 21}
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\"unit\":\"celsius\"}"
+                  }
+                }
+              ]
+            },
+            "finish_reason": null
+          }
+        ]
       }
     },
-    {"data": "[DONE]"}
+    {
+      "data": {
+        "id": "chatcmpl-fixture-responses-tool-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139205,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {},
+            "finish_reason": "tool_calls"
+          }
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-responses-tool-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139205,
+        "model": "conformance-fixture-model",
+        "choices": [],
+        "usage": {
+          "prompt_tokens": 13,
+          "completion_tokens": 8,
+          "total_tokens": 21
+        }
+      }
+    },
+    {
+      "data": "[DONE]"
+    }
   ]
 }
