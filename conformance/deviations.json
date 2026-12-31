@@ -456,6 +456,65 @@
         "/events/2/data/choices/0/delta/content|only_ours"
       ],
       "note": "CI run 52916160357 exact head f4d9c3355f530088b8cd7b907e0481beedccf492：CLIProxyAPI v8.0.29 的 OpenAI→OpenAI stream normalizer 省略 [DONE]，并省略 role/结束 chunk 的 delta.content:null；它在前两帧显式输出 finish_reason:null，Octopus 省略这些 nullable 字段。双方保留 role、正文与 stop。"
+    },
+    {
+      "sample": "response-chat-to-chat-parallel-tool-stream",
+      "oracle": "axonhub",
+      "outcome": "diff",
+      "diff_paths": [
+        "/events/0/data/choices/0/delta/content|value_diff",
+        "/events/0/data/choices/0/finish_reason|only_oracle",
+        "/events/0/data/choices/0/logprobs|only_oracle",
+        "/events/0/data/usage|only_oracle",
+        "/events/1/data/choices/0/delta/content|value_diff",
+        "/events/1/data/choices/0/finish_reason|only_oracle",
+        "/events/1/data/choices/0/logprobs|only_oracle",
+        "/events/1/data/usage|only_oracle",
+        "/events/2/data/choices/0/delta/content|value_diff",
+        "/events/2/data/choices/0/finish_reason|only_oracle",
+        "/events/2/data/choices/0/logprobs|only_oracle",
+        "/events/2/data/usage|only_oracle",
+        "/events/3/data/choices/0/delta/content|value_diff",
+        "/events/3/data/choices/0/delta/tool_calls/0/function/name|only_ours",
+        "/events/3/data/choices/0/finish_reason|only_oracle",
+        "/events/3/data/choices/0/logprobs|only_oracle",
+        "/events/3/data/usage|only_oracle",
+        "/events/4/data/choices/0/delta/content|value_diff",
+        "/events/4/data/choices/0/delta/tool_calls/0/function/name|only_ours",
+        "/events/4/data/choices/0/finish_reason|only_oracle",
+        "/events/4/data/choices/0/logprobs|only_oracle",
+        "/events/4/data/usage|only_oracle",
+        "/events/5/data/choices/0/delta/content|only_ours",
+        "/events/5/data/choices/0/logprobs|only_oracle",
+        "/events/5/data/usage|only_oracle",
+        "/events/6/data/usage/completion_tokens_details|value_diff",
+        "/events/6/data/usage/prompt_tokens_details|value_diff"
+      ],
+      "note": "PR #146 calibration run 52930682878 exact head 6631cda3a8c613fe99c325e090f5f14e9fb484f1; conformance-report artifact SHA-256 d378350fa143f9190f0b52fb5bfdfd8095da50d3513ad9b24699d0350fa58fe7. AxonHub retains the same two-tool index/argument order, tool_calls finish reason, usage totals and [DONE]. It emits empty-string delta.content where Octopus emits null, includes null finish_reason, logprobs and usage fields on choice frames, and sends zero-valued usage detail objects where Octopus sends null. On continuation deltas it omits function.name while Octopus serializes an empty string. These are exact wire-shape differences, with no claim of downstream client equivalence."
+    },
+    {
+      "sample": "response-chat-to-chat-parallel-tool-stream",
+      "oracle": "cliproxyapi",
+      "outcome": "diff",
+      "diff_paths": [
+        "/events|length_diff",
+        "/events/0/data/choices/0/delta/content|only_ours",
+        "/events/0/data/choices/0/finish_reason|only_oracle",
+        "/events/1/data/choices/0/delta/content|only_ours",
+        "/events/1/data/choices/0/finish_reason|only_oracle",
+        "/events/2/data/choices/0/delta/content|only_ours",
+        "/events/2/data/choices/0/finish_reason|only_oracle",
+        "/events/3/data/choices/0/delta/content|only_ours",
+        "/events/3/data/choices/0/delta/tool_calls/0/function/name|only_ours",
+        "/events/3/data/choices/0/finish_reason|only_oracle",
+        "/events/4/data/choices/0/delta/content|only_ours",
+        "/events/4/data/choices/0/delta/tool_calls/0/function/name|only_ours",
+        "/events/4/data/choices/0/finish_reason|only_oracle",
+        "/events/5/data/choices/0/delta/content|only_ours",
+        "/events/6/data/usage/completion_tokens_details|only_ours",
+        "/events/6/data/usage/prompt_tokens_details|only_ours"
+      ],
+      "note": "PR #146 calibration run 52930682878 exact head 6631cda3a8c613fe99c325e090f5f14e9fb484f1; conformance-report artifact SHA-256 d378350fa143f9190f0b52fb5bfdfd8095da50d3513ad9b24699d0350fa58fe7. CLIProxyAPI v8.0.29 preserves both interleaved tool calls, finish reason and usage totals, but emits seven events and omits [DONE]. It omits null delta.content and null finish_reason fields, omits continuation function.name values that Octopus serializes as empty strings, and omits the null usage detail fields. These remain exact observed wire-shape differences."
     }
   ]
 }
