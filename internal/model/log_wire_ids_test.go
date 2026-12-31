@@ -25,6 +25,30 @@ func TestLogWireIDsPreserveExactIdentity(t *testing.T) {
 	}
 }
 
+func TestLogListWireProjectsTaskTransportForTPSFiltering(t *testing.T) {
+	for _, transport := range []string{
+		EndpointTransportCatieTasks,
+		EndpointTransportLupiImageTasks,
+		EndpointTransportPipiImageTasks,
+		EndpointTransportSub2APIImageTasks,
+	} {
+		item := RelayLogListItem{Diagnostics: &RelayDiagnostics{Task: &RelayTaskDiagnostics{Transport: transport}}}
+		body, err := json.Marshal(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded struct {
+			Transport string `json:"transport"`
+		}
+		if err := json.Unmarshal(body, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if decoded.Transport != transport {
+			t.Fatalf("task transport = %q, want %q: %s", decoded.Transport, transport, body)
+		}
+	}
+}
+
 func TestCapturedContentWireIDDoesNotHideText(t *testing.T) {
 	body, err := json.Marshal(RelayLogCapturedContent{RelayLogContentRef: RelayLogContentRef{ID: 42, RelayLogID: 117392002743437824}, Text: "visible", Data: []byte("private")})
 	if err != nil {

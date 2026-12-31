@@ -11,7 +11,7 @@ import { Badge } from '@/components/ui/badge';
 import { cn, formatCount, formatMoney } from '@/lib/utils';
 import { formatUnixSeconds } from '@/lib/time';
 import { endpointTypeLabelKey } from '@/components/modules/group/utils';
-import { formatLogDuration, formatLogTPS, isUpstreamModelMismatch, isReportedTokenUsage, reportedIPSourceToken, resolveEffectiveTokenCounts, resolveFirstTokenMilestones, resolveLogDisplayFields, resolveLogInvestigationMarkers, resolveNonChatTokenDisplay, type RelayLogInvestigationMarker } from './display';
+import { formatLogDuration, formatLogTPS, isTaskTransport, isUpstreamModelMismatch, isReportedTokenUsage, reportedIPSourceToken, resolveEffectiveTokenCounts, resolveFirstTokenMilestones, resolveLogDisplayFields, resolveLogInvestigationMarkers, resolveNonChatTokenDisplay, resolveOutputPhaseDurationMs, type RelayLogInvestigationMarker } from './display';
 import { NonChatUsage } from './NonChatUsage';
 import { BoundaryDetails } from './BoundaryDetails';
 import { logIssueSummary } from './body-preview';
@@ -301,6 +301,8 @@ export const LogCard = memo(function LogCard({ log, channelNameById, channelKeyL
     // v2.8.13：上游漏报的方向优先使用网关估算值（est > 0），其余显示上报值。
     const tokenCounts = resolveEffectiveTokenCounts(log);
     const nonChatTokens = resolveNonChatTokenDisplay(log);
+    const isTaskRequest = isTaskTransport(log.transport) || isTaskTransport(detail?.diagnostics?.task?.transport);
+    const outputPhaseDurationMs = resolveOutputPhaseDurationMs(detail?.diagnostics?.network);
     const effectiveInputTokens = Math.max(0, tokenCounts.inputTokens - cacheReadTokens);
     const inputLabel = cacheReadTokens > 0 ? t('realInput') : t('input');
     const displayChannelName = displayFields.channelName || '-';
@@ -530,7 +532,7 @@ export const LogCard = memo(function LogCard({ log, channelNameById, channelKeyL
                                     <Cpu className="size-3.5 shrink-0 text-blue-500" />
                                     <span>{t('totalTime')} {formatDuration(log.use_time)}</span>
                                 </div>
-                                {vis.tps && !nonChatTokens.nonChat && log.transport !== 'catie_tasks' && (
+                                {vis.tps && !nonChatTokens.nonChat && !isTaskTransport(log.transport) && (
                                     <div className="flex items-center gap-1.5">
                                         <Gauge className="size-3.5 shrink-0 text-lime-500" />
                                         <span title={t('tpsHint')}>{t('tps')} {formatLogTPS(tokenCounts.outputTokens, log.use_time, tokenCounts.outputEstimated)}</span>
@@ -972,10 +974,18 @@ export const LogCard = memo(function LogCard({ log, channelNameById, channelKeyL
                                 <Cpu className="size-3.5 text-blue-500" />
                                 <span>{t('totalTime')}: {formatDuration(log.use_time)}</span>
                             </div>
-                            {vis.tps && !nonChatTokens.nonChat && log.transport !== 'catie_tasks' && detail?.diagnostics?.task?.transport !== 'catie_tasks' && (
+                            {vis.tps && !nonChatTokens.nonChat && !isTaskRequest && (
                                 <div className="flex items-center gap-1.5">
                                     <Gauge className="size-3.5 text-lime-500" />
                                     <span title={t('tpsHint')}>{t('tps')}: {formatLogTPS(tokenCounts.outputTokens, log.use_time, tokenCounts.outputEstimated)}</span>
+                                </div>
+                            )}
+                            {vis.tps && !nonChatTokens.nonChat && !isTaskRequest && outputPhaseDurationMs > 0 && (
+                                <div className="flex items-center gap-1.5">
+                                    <Gauge className="size-3.5 text-cyan-500" />
+                                    <span title={t('outputPhaseTpsHint')}>
+                                        {t('outputPhaseTps')}: {formatLogTPS(tokenCounts.outputTokens, outputPhaseDurationMs, tokenCounts.outputEstimated)}
+                                    </span>
                                 </div>
                             )}
                             {vis.cacheHitRate && cacheReadTokens > 0 && (

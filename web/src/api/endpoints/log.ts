@@ -1,5 +1,5 @@
 import type { NonChatMetrics, NonChatUsageSummary, NonChatUsageEvidence } from '../nonchat';
-import type { ChannelProbeEvidence } from './channel';
+import type { ChannelEndpointTransport, ChannelProbeEvidence } from './channel';
 import type { InfiniteData } from '@tanstack/react-query';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClient, API_BASE_URL } from '../client';
@@ -45,7 +45,7 @@ export interface ChannelAttempt {
  * 日志数据（列表条目，不含 request_content / response_content）
  */
 export interface RelayLog extends NonChatMetrics {
-	transport?: 'catie_tasks' | 'direct';
+	transport?: ChannelEndpointTransport;
     non_chat_usage?: NonChatUsageSummary;
     id: string | number;
     id_str?: string;
