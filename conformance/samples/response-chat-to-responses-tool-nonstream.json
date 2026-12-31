@@ -9,7 +9,7 @@
   "stream": false,
   "source": {
     "kind": "synthetic",
-    "note": "手工构造的 OpenAI Chat function-call 响应，用于离线核对 OpenAI Responses 客户端输出中的 function_call item、稳定 call ID、arguments、completed 状态与 usage；不来源于任何真实上游回包。"
+    "note": "手工构造的 OpenAI Chat function-call 响应，用于离线核对 OpenAI Responses 客户端输出中的 function_call item、稳定 call ID、arguments、completed 状态与 usage，不来源于任何真实上游回包。"
   },
   "request": {
     "model": "conformance-fixture-model",
