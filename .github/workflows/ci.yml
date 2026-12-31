@@ -136,6 +136,11 @@ jobs:
           (cd conformance/oracle-axonhub && go build -o ../bin/oracle-axonhub .)
           (cd conformance/oracle-cliproxyapi && go build -o ../bin/oracle-cliproxyapi .)
 
+      - name: Oracle adapter tests
+        run: |
+          (cd conformance/oracle-axonhub && go test ./...)
+          (cd conformance/oracle-cliproxyapi && go test ./...)
+
       - name: Three-way conformance（ours vs axonhub vs cliproxyapi）
         env:
           CONFORMANCE_ORACLE_AXONHUB: ${{ github.workspace }}/conformance/bin/oracle-axonhub

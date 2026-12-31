@@ -163,7 +163,7 @@ func validateSample(s sample, file string) error {
 			return fmt.Errorf("non-stream response 样本需要合法 upstream_response 且不得包含 upstream_stream")
 		}
 		if isResponseConformanceSample(s) && (len(s.Request) == 0 || !json.Valid(s.Request)) {
-			return fmt.Errorf("OpenAI Chat → Chat response 样本需要合法 request 字段")
+			return fmt.Errorf("当前 response conformance 样本需要合法 request 字段")
 		}
 	default:
 		return fmt.Errorf("未知 side %q（应为 request 或 response）", s.Side)
@@ -172,7 +172,8 @@ func validateSample(s sample, file string) error {
 }
 
 func isResponseConformanceSample(s sample) bool {
-	return s.Side == "response" && s.Inbound == "openai_chat" && s.Outbound == "chat"
+	return s.Side == "response" && s.Outbound == "chat" &&
+		(s.Inbound == "openai_chat" || s.Inbound == "anthropic")
 }
 
 func inboundTypeByName(name string) (inbound.InboundType, bool) {
@@ -256,15 +257,26 @@ func runOurs(ctx context.Context, s sample) outcome {
 
 func runResponseOurs(ctx context.Context, s sample) outcome {
 	if !isResponseConformanceSample(s) {
-		return outcome{Kind: "unsupported", Error: "当前响应对拍仅执行 OpenAI Chat → Chat"}
+		return outcome{Kind: "unsupported", Error: "当前响应对拍未启用该方向"}
 	}
-	outAdapter := outbound.Get(outbound.OutboundTypeOpenAIChat)
+	outType, ok := outboundTypeByName(s.Outbound)
+	if !ok {
+		return outcome{Kind: "error", Error: fmt.Sprintf("未知 outbound %q", s.Outbound)}
+	}
+	outAdapter := outbound.Get(outType)
 	if outAdapter == nil {
-		return outcome{Kind: "error", Error: "chat 出站适配器不存在"}
+		return outcome{Kind: "error", Error: fmt.Sprintf("outbound %q 无适配器", s.Outbound)}
 	}
-	inAdapter := inbound.Get(inbound.InboundTypeOpenAIChat)
+	inType, ok := inboundTypeByName(s.Inbound)
+	if !ok {
+		return outcome{Kind: "error", Error: fmt.Sprintf("未知 inbound %q", s.Inbound)}
+	}
+	inAdapter := inbound.Get(inType)
 	if inAdapter == nil {
-		return outcome{Kind: "error", Error: "OpenAI Chat 入站适配器不存在"}
+		return outcome{Kind: "error", Error: fmt.Sprintf("inbound %q 无适配器", s.Inbound)}
+	}
+	if _, err := inAdapter.TransformRequest(ctx, s.Request); err != nil {
+		return outcome{Kind: "error", Error: fmt.Sprintf("inbound request setup: %v", err)}
 	}
 
 	if !s.Stream {
@@ -302,6 +314,9 @@ func runResponseOurs(ctx context.Context, s sample) outcome {
 		clientFrame, err := inAdapter.TransformStream(ctx, internalResponse)
 		if err != nil {
 			return outcome{Kind: "error", Error: fmt.Sprintf("inbound stream frame %d: %v", i, err)}
+		}
+		if len(clientFrame) == 0 {
+			continue
 		}
 		frameEvents, err := parseSSEEvents(clientFrame)
 		if err != nil {
