@@ -10,6 +10,7 @@ import (
 
 	in "github.com/lingyuins/octopus/internal/transformer/inbound/openai"
 	"github.com/lingyuins/octopus/internal/transformer/model"
+	"github.com/lingyuins/octopus/internal/transformer/outbound/anthropic"
 	out "github.com/lingyuins/octopus/internal/transformer/outbound/openai"
 )
 
@@ -110,6 +111,166 @@ func TestResponsesMixedNativeOutputKeepsSourceOrder(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestAnthropicMessagesToResponsesPreservesTextAndToolOrder(t *testing.T) {
+	type expectedItem struct {
+		kind string
+		text string
+	}
+	for _, tc := range []struct {
+		name    string
+		content string
+		want    []expectedItem
+	}{
+		{
+			name:    "text_then_tool_use",
+			content: `[{"type":"text","text":"before"},{"type":"tool_use","id":"toolu_fixture","name":"lookup","input":{"query":"blue"}}]`,
+			want:    []expectedItem{{kind: "message", text: "before"}, {kind: "function_call"}},
+		},
+		{
+			name:    "tool_use_then_text",
+			content: `[{"type":"tool_use","id":"toolu_fixture","name":"lookup","input":{"query":"blue"}},{"type":"text","text":"after"}]`,
+			want:    []expectedItem{{kind: "function_call"}, {kind: "message", text: "after"}},
+		},
+		{
+			name:    "text_then_tool_use_then_text",
+			content: `[{"type":"text","text":"before"},{"type":"tool_use","id":"toolu_fixture","name":"lookup","input":{"query":"blue"}},{"type":"text","text":"after"}]`,
+			want: []expectedItem{
+				{kind: "message", text: "before"},
+				{kind: "function_call"},
+				{kind: "message", text: "after"},
+			},
+		},
+		{
+			name:    "adjacent_text_blocks",
+			content: `[{"type":"text","text":"before"},{"type":"text","text":" tool"},{"type":"tool_use","id":"toolu_fixture","name":"lookup","input":{"query":"blue"}},{"type":"text","text":"after"},{"type":"text","text":" tool"}]`,
+			want: []expectedItem{
+				{kind: "message", text: "before tool"},
+				{kind: "function_call"},
+				{kind: "message", text: "after tool"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"id":"msg_fixture","type":"message","role":"assistant","model":"claude-fixture","content":` + tc.content + `,"stop_reason":"tool_use","usage":{"input_tokens":1,"output_tokens":2}}`
+			provider, err := (&anthropic.MessageOutbound{}).TransformResponse(context.Background(), &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(body)),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			message := provider.Choices[0].Message
+			if len(message.ResponseOutputOrder) == 0 {
+				t.Fatal("Anthropic source output order was lost before Responses conversion")
+			}
+			if message.ToolCalls[0].Index != 0 {
+				t.Fatalf("public tool index=%d, want 0", message.ToolCalls[0].Index)
+			}
+			encodedMessage, err := json.Marshal(message)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(encodedMessage), "ResponseOutputOrder") {
+				t.Fatalf("source order metadata was serialized: %s", encodedMessage)
+			}
+
+			wire, err := (&in.ResponseInbound{}).TransformResponse(context.Background(), provider)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var envelope in.ResponsesResponse
+			if err := json.Unmarshal(wire, &envelope); err != nil {
+				t.Fatal(err)
+			}
+			if envelope.ID != "msg_fixture" || envelope.Model != "claude-fixture" {
+				t.Fatalf("response identity changed: id=%q model=%q", envelope.ID, envelope.Model)
+			}
+			if len(envelope.Output) != len(tc.want) {
+				t.Fatalf("output item count=%d, want %d: %s", len(envelope.Output), len(tc.want), wire)
+			}
+
+			messageIDs := make(map[string]bool)
+			for index, want := range tc.want {
+				item := envelope.Output[index]
+				if item.Type != want.kind {
+					t.Errorf("output[%d].type=%q, want %q", index, item.Type, want.kind)
+				}
+				switch want.kind {
+				case "message":
+					if item.ID == "" || item.ID == "toolu_fixture" || messageIDs[item.ID] {
+						t.Errorf("output[%d] has invalid or repeated message id %q", index, item.ID)
+					}
+					messageIDs[item.ID] = true
+					if item.Role != "assistant" || item.Content == nil || len(item.Content.Items) != 1 {
+						t.Fatalf("output[%d] message role/content changed: %#v", index, item)
+					}
+					content := item.Content.Items[0]
+					if content.Type != "output_text" || content.Text == nil || *content.Text != want.text {
+						t.Errorf("output[%d] text changed: %#v, want %q", index, content, want.text)
+					}
+				case "function_call":
+					if item.ID != "toolu_fixture" || item.CallID != "toolu_fixture" || item.Name != "lookup" {
+						t.Errorf("output[%d] tool identity changed: %#v", index, item)
+					}
+					if item.Arguments != `{"query":"blue"}` {
+						t.Errorf("output[%d] tool arguments=%q", index, item.Arguments)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestResponsesWithoutOutputOrderMetadataKeepsExistingToolThenText(t *testing.T) {
+	text := "plain text"
+	for _, tc := range []struct {
+		name    string
+		content model.MessageContent
+	}{
+		{name: "simple_text", content: model.MessageContent{Content: &text}},
+		{name: "text_part", content: model.MessageContent{MultipleContent: []model.MessageContentPart{{Type: "text", Text: &text}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := &model.InternalLLMResponse{Choices: []model.Choice{{
+				Message: &model.Message{
+					Role:    "assistant",
+					Content: tc.content,
+					ToolCalls: []model.ToolCall{{
+						ID:   "call_fixture",
+						Type: "function",
+						Function: model.FunctionCall{
+							Name:      "lookup",
+							Arguments: "{}",
+						},
+					}},
+				},
+			}}}
+			wire, err := (&in.ResponseInbound{}).TransformResponse(context.Background(), response)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var envelope in.ResponsesResponse
+			if err := json.Unmarshal(wire, &envelope); err != nil {
+				t.Fatal(err)
+			}
+			if len(envelope.Output) != 2 {
+				t.Fatalf("output item count=%d, want 2", len(envelope.Output))
+			}
+			tool, message := envelope.Output[0], envelope.Output[1]
+			if tool.Type != "function_call" || tool.ID != "call_fixture" || tool.CallID != "call_fixture" {
+				t.Errorf("tool item changed without order metadata: %#v", tool)
+			}
+			if message.Type != "message" || message.Content == nil || len(message.Content.Items) != 1 {
+				t.Fatalf("message changed without order metadata: %#v", message)
+			}
+			content := message.Content.Items[0]
+			if content.Type != "output_text" || content.Text == nil || *content.Text != text {
+				t.Errorf("message text changed without order metadata: %#v", content)
+			}
+		})
 	}
 }
 

@@ -1033,11 +1033,12 @@ func convertToLLMResponse(resp *anthropicModel.Message) *model.InternalLLMRespon
 	}
 
 	var (
-		content           model.MessageContent
-		thinkingText      *string
-		thinkingSignature *string
-		toolCalls         []model.ToolCall
-		textParts         []string
+		content             model.MessageContent
+		thinkingText        *string
+		thinkingSignature   *string
+		toolCalls           []model.ToolCall
+		textParts           []string
+		responseOutputOrder []model.ResponseOutputOrderEntry
 	)
 
 	for _, block := range resp.Content {
@@ -1049,6 +1050,10 @@ func convertToLLMResponse(resp *anthropicModel.Message) *model.InternalLLMRespon
 					Type: "text",
 					Text: block.Text,
 				})
+				responseOutputOrder = append(responseOutputOrder, model.ResponseOutputOrderEntry{
+					Kind: model.ResponseOutputOrderText,
+					Text: *block.Text,
+				})
 			}
 		case "tool_use":
 			if block.ID != "" && block.Name != nil {
@@ -1056,6 +1061,7 @@ func convertToLLMResponse(resp *anthropicModel.Message) *model.InternalLLMRespon
 				if len(block.Input) > 0 {
 					input = string(block.Input)
 				}
+				toolCallIndex := len(toolCalls)
 				toolCalls = append(toolCalls, model.ToolCall{
 					ID:   block.ID,
 					Type: "function",
@@ -1063,6 +1069,10 @@ func convertToLLMResponse(resp *anthropicModel.Message) *model.InternalLLMRespon
 						Name:      *block.Name,
 						Arguments: input,
 					},
+				})
+				responseOutputOrder = append(responseOutputOrder, model.ResponseOutputOrderEntry{
+					Kind:          model.ResponseOutputOrderToolCall,
+					ToolCallIndex: toolCallIndex,
 				})
 			}
 		case "thinking":
@@ -1086,6 +1096,9 @@ func convertToLLMResponse(resp *anthropicModel.Message) *model.InternalLLMRespon
 		ToolCalls:          toolCalls,
 		ReasoningContent:   thinkingText,
 		ReasoningSignature: thinkingSignature,
+	}
+	if len(textParts) > 0 && len(toolCalls) > 0 {
+		message.ResponseOutputOrder = responseOutputOrder
 	}
 
 	termination := model.TerminationFromAnthropicStopReason(resp.StopReason, resp.StopSequence)

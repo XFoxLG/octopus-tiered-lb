@@ -1600,6 +1600,15 @@ func convertToResponsesAPIResponse(resp *model.InternalLLMResponse) (*ResponsesR
 			})
 		}
 
+		if len(message.ResponseOutputOrder) > 0 {
+			orderedItems, err := responseItemsFromMessageOutputOrder(message, termination)
+			if err != nil {
+				return nil, err
+			}
+			result.Output = append(result.Output, orderedItems...)
+			continue
+		}
+
 		// Handle tool calls
 		if len(message.ToolCalls) > 0 {
 			for _, toolCall := range message.ToolCalls {
