@@ -9,7 +9,7 @@
   "stream": true,
   "source": {
     "kind": "synthetic",
-    "note": "手工构造的 OpenAI Chat SSE 帧，终帧 usage 的 prompt_tokens_details.cached_tokens 为 7，用于核对 Anthropic cache_read_input_tokens 与 input_tokens 拆分，不来源于真实上游回包。"
+    "note": "手工构造的 OpenAI Chat SSE 帧，包含空 choices 的终帧 usage，prompt_tokens_details.cached_tokens 为 7，随后发送 [DONE]，用于核对 Anthropic cache_read_input_tokens 与 input_tokens 拆分，不来源于真实上游回包。"
   },
   "request": {
     "model": "conformance-fixture-model",
@@ -28,7 +28,8 @@
         "model": "conformance-fixture-model",
         "choices": [
           {"index": 0, "delta": {"role": "assistant"}, "finish_reason": null}
-        ]
+        ],
+        "usage": null
       }
     },
     {
@@ -39,7 +40,8 @@
         "model": "conformance-fixture-model",
         "choices": [
           {"index": 0, "delta": {"content": "Cached usage fixture."}, "finish_reason": null}
-        ]
+        ],
+        "usage": null
       }
     },
     {
@@ -51,6 +53,16 @@
         "choices": [
           {"index": 0, "delta": {}, "finish_reason": "stop"}
         ],
+        "usage": null
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-cached-usage",
+        "object": "chat.completion.chunk",
+        "created": 1767139205,
+        "model": "conformance-fixture-model",
+        "choices": [],
         "usage": {
           "prompt_tokens": 18,
           "completion_tokens": 11,
