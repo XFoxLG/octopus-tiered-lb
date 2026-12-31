@@ -1,17 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import type { RelayLog, RelayLogDetail } from '@/api/endpoints/log';
+import type { RelayLog, RelayLogDetail, RelayNetworkDiagnostics } from '@/api/endpoints/log';
 import {
     formatJsonForCopy,
     formatLogDuration,
     formatLogTPS,
+    isTaskTransport,
     isUpstreamModelMismatch,
     resolveEffectiveTokenCounts,
     reportedIPSourceToken,
     resolveFirstTokenMilestones,
     resolveLogDisplayFields,
     resolveLogInvestigationMarkers,
+    resolveOutputPhaseDurationMs,
     resolveOutboundMaxTokens,
     resolveTokenLimitEvidence,
     resolveNonChatTokenDisplay,
@@ -61,6 +63,40 @@ test('formatLogTPS marks estimated output-token throughput as approximate', () =
 test('formatLogTPS hides output throughput when output tokens or request time are missing', () => {
     assert.equal(formatLogTPS(0, 1000, true), '- tk/s');
     assert.equal(formatLogTPS(120, 0, true), '- tk/s');
+});
+
+test('isTaskTransport recognizes every built-in task transport', () => {
+    for (const transport of ['catie_tasks', 'lupi_image_tasks', 'pipi_image_tasks', 'sub2api_image_tasks']) {
+        assert.equal(isTaskTransport(transport), true, transport);
+    }
+    assert.equal(isTaskTransport('direct'), false);
+    assert.equal(isTaskTransport('future_transport'), false);
+    assert.equal(isTaskTransport(undefined), false);
+});
+
+test('resolveOutputPhaseDurationMs uses upstream output-to-terminal time for buffered logs', () => {
+    const network: RelayNetworkDiagnostics = {
+        first_effective_output_at: 2000,
+        terminal_at: 10000,
+    };
+    const bufferedLog = {
+        use_time: 10000,
+        ftut: 9500,
+        client_first_flush_at: 1_700_000_009_500,
+        diagnostics: {version: 1, network},
+    } as RelayLogDetail;
+
+    const outputPhaseMs = resolveOutputPhaseDurationMs(bufferedLog.diagnostics?.network);
+    assert.equal(outputPhaseMs, 8000);
+    assert.equal(formatLogTPS(100, bufferedLog.use_time, true), '≈10.0 tk/s');
+    assert.equal(formatLogTPS(100, outputPhaseMs, true), '≈12.5 tk/s');
+});
+
+test('resolveOutputPhaseDurationMs hides absent or invalid boundaries', () => {
+    assert.equal(resolveOutputPhaseDurationMs(undefined), 0);
+    assert.equal(resolveOutputPhaseDurationMs({first_effective_output_at: 2000}), 0);
+    assert.equal(resolveOutputPhaseDurationMs({first_effective_output_at: 0, terminal_at: 10000}), 0);
+    assert.equal(resolveOutputPhaseDurationMs({first_effective_output_at: 10000, terminal_at: 2000}), 0);
 });
 
 test('resolveFirstTokenMilestones converts absolute timestamps to request-relative values', () => {

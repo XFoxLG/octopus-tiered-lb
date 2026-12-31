@@ -94,6 +94,21 @@ func TestApplyUsageEstimateTriggerMatrix(t *testing.T) {
 		}
 	})
 
+	t.Run("not_reported_with_whitespace_only_output_skips", func(t *testing.T) {
+		metrics := NewRelayMetrics(1, "gemini-3.1-pro", "chat", "chat", "", "", &transformerModel.InternalLLMRequest{})
+		metrics.SetInternalResponse(&transformerModel.InternalLLMResponse{Choices: []transformerModel.Choice{{
+			Message: &transformerModel.Message{Role: "assistant", Content: transformerModel.MessageContent{
+				Content:         strPtr(" \t\n "),
+				MultipleContent: []transformerModel.MessageContentPart{{Type: "text", Text: strPtr("\n \t")}},
+			}},
+		}}}, "gemini-3.1-pro")
+		relayLog := model.RelayLog{UsageState: model.RelayLogUsageNotReported}
+		applyUsageEstimate(&relayLog, metrics, "gemini-3.1-pro")
+		if relayLog.InputTokensEst != 0 || relayLog.OutputTokensEst != 0 {
+			t.Fatalf("role and whitespace-only output must not produce estimates: %+v", relayLog)
+		}
+	})
+
 	for _, usageState := range []string{
 		model.RelayLogUsageClientDisconnect,
 		model.RelayLogUsageMissingTerminal,
@@ -168,11 +183,13 @@ func TestEstimateTextExtraction(t *testing.T) {
 	if !strings.Contains(responseText, "visible answer") || !strings.Contains(responseText, `{"q":"x"}`) {
 		t.Fatalf("response text must include visible content and tool arguments, got %q", responseText)
 	}
+	if strings.Contains(responseText, "assistant") {
+		t.Fatalf("response role labels must not be estimated as generated output: %q", responseText)
+	}
 	if strings.Contains(responseText, "hidden chain of thought") {
 		t.Fatalf("reasoning text must not be counted as output tokens: %q", responseText)
 	}
 }
-
 func TestEstimateSampleSegmentsAreRuneAligned(t *testing.T) {
 	text := strings.Repeat("a你好", 1000) // 9 bytes per unit → 9000 bytes of valid UTF-8
 	cfg := usageEstimateSampleConfig{thresholdBytes: 100, segments: 5, segmentBytes: 64}

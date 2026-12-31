@@ -121,12 +121,14 @@ func writeMessageEstimateText(builder *strings.Builder, msg *transformerModel.Me
 	if msg == nil {
 		return
 	}
-	if role := strings.TrimSpace(msg.Role); role != "" {
+	// Request estimates include lightweight roles. Response estimates count only
+	// visible output and tool arguments, never role labels or whitespace-only parts.
+	if role := strings.TrimSpace(msg.Role); role != "" && !includeToolCalls {
 		builder.WriteString(role)
 		builder.WriteByte('\n')
 	}
 	if msg.Content.Content != nil {
-		if content := *msg.Content.Content; content != "" {
+		if content := *msg.Content.Content; content != "" && (!includeToolCalls || strings.TrimSpace(content) != "") {
 			builder.WriteString(content)
 			builder.WriteByte('\n')
 		}
@@ -136,7 +138,7 @@ func writeMessageEstimateText(builder *strings.Builder, msg *transformerModel.Me
 		if part.Type != "text" || part.Text == nil {
 			continue
 		}
-		if text := *part.Text; text != "" {
+		if text := *part.Text; text != "" && (!includeToolCalls || strings.TrimSpace(text) != "") {
 			builder.WriteString(text)
 			builder.WriteByte('\n')
 		}
