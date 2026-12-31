@@ -1,0 +1,187 @@
+{
+  "id": "response-chat-to-chat-parallel-tool-stream",
+  "class": "response-stream",
+  "side": "response",
+  "phase": 2,
+  "inbound": "openai_chat",
+  "outbound": "chat",
+  "model": "conformance-fixture-model",
+  "stream": true,
+  "source": {
+    "kind": "synthetic",
+    "note": "手工构造的 OpenAI Chat SSE 帧。两个并行工具调用的参数片段按交错顺序输出，随后输出 tool_calls 终止帧、usage 帧和 [DONE]，不来源于任何真实上游回包。"
+  },
+  "request": {
+    "model": "conformance-fixture-model",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Check the weather in San Francisco and provide the current UTC time in 24-hour format."
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "description": "Return the weather for one city.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "city": {"type": "string"}
+            },
+            "required": ["city"],
+            "additionalProperties": false
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "get_utc_time",
+          "description": "Return the current time in one timezone.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "timezone": {"type": "string"},
+              "format": {"type": "string", "enum": ["24-hour"]}
+            },
+            "required": ["timezone", "format"],
+            "additionalProperties": false
+          }
+        }
+      }
+    ],
+    "tool_choice": "auto",
+    "parallel_tool_calls": true,
+    "stream": true,
+    "stream_options": {"include_usage": true}
+  },
+  "upstream_stream": [
+    {
+      "data": {
+        "id": "chatcmpl-fixture-parallel-tool-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139202,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {"index": 0, "delta": {"role": "assistant"}, "finish_reason": null}
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-parallel-tool-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139202,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 0,
+                  "id": "call_weather_fixture",
+                  "type": "function",
+                  "function": {"name": "get_weather", "arguments": "{\"city\":\"San"}
+                }
+              ]
+            },
+            "finish_reason": null
+          }
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-parallel-tool-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139202,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 1,
+                  "id": "call_time_fixture",
+                  "type": "function",
+                  "function": {"name": "get_utc_time", "arguments": "{\"timezone\":\"UTC\",\"format\":\""}
+                }
+              ]
+            },
+            "finish_reason": null
+          }
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-parallel-tool-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139202,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 0,
+                  "function": {"arguments": " Francisco\"}"}
+                }
+              ]
+            },
+            "finish_reason": null
+          }
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-parallel-tool-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139202,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 1,
+                  "function": {"arguments": "24-hour\"}"}
+                }
+              ]
+            },
+            "finish_reason": null
+          }
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-parallel-tool-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139202,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {"index": 0, "delta": {}, "finish_reason": "tool_calls"}
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-parallel-tool-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139202,
+        "model": "conformance-fixture-model",
+        "choices": [],
+        "usage": {"prompt_tokens": 18, "completion_tokens": 12, "total_tokens": 30}
+      }
+    },
+    {"data": "[DONE]"}
+  ]
+}
