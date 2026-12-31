@@ -115,7 +115,8 @@ func runResponse(in oracleInput) oracleOutput {
 		if len(in.UpstreamResponse) == 0 || !json.Valid(in.UpstreamResponse) {
 			return oracleOutput{OK: false, Error: "upstream_response is empty or invalid JSON"}
 		}
-		if !sdktranslator.HasNonStreamResponseTransformer(upstreamFormat, clientFormat) {
+		// CLIProxyAPI keys response registrations by client format then upstream format.
+		if !sdktranslator.HasNonStreamResponseTransformer(clientFormat, upstreamFormat) {
 			return oracleOutput{OK: false, Unsupported: true}
 		}
 		body := sdktranslator.TranslateNonStream(
@@ -127,7 +128,8 @@ func runResponse(in oracleInput) oracleOutput {
 		return oracleOutput{OK: true, Body: json.RawMessage(body)}
 	}
 
-	if !sdktranslator.HasStreamResponseTransformer(upstreamFormat, clientFormat) {
+	// Keep the same client-to-upstream ordering used by the response registry.
+	if !sdktranslator.HasStreamResponseTransformer(clientFormat, upstreamFormat) {
 		return oracleOutput{OK: false, Unsupported: true}
 	}
 	var state any

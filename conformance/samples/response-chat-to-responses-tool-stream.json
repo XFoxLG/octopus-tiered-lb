@@ -1,0 +1,149 @@
+{
+  "id": "response-chat-to-responses-tool-stream",
+  "class": "response-stream",
+  "side": "response",
+  "phase": 2,
+  "inbound": "openai_responses",
+  "outbound": "chat",
+  "model": "conformance-fixture-model",
+  "stream": true,
+  "source": {
+    "kind": "synthetic",
+    "note": "手工构造的 OpenAI Chat SSE 工具调用帧，用于核对 Chat 上游到 OpenAI Responses 客户端的流式转换，不来源于真实上游回包。"
+  },
+  "request": {
+    "model": "conformance-fixture-model",
+    "input": "fixture input",
+    "stream": true,
+    "tools": [
+      {
+        "type": "function",
+        "name": "lookup_weather",
+        "description": "Return weather for one city.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            },
+            "unit": {
+              "type": "string",
+              "enum": [
+                "celsius",
+                "fahrenheit"
+              ]
+            }
+          },
+          "required": [
+            "city",
+            "unit"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ],
+    "tool_choice": "required"
+  },
+  "upstream_stream": [
+    {
+      "data": {
+        "id": "chatcmpl-fixture-responses-tool-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139205,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "role": "assistant"
+            },
+            "finish_reason": null
+          }
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-responses-tool-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139205,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 0,
+                  "id": "call_fixture_weather_stream",
+                  "type": "function",
+                  "function": {
+                    "name": "lookup_weather",
+                    "arguments": "{\"city\":\"Seattle\","
+                  }
+                }
+              ]
+            },
+            "finish_reason": null
+          }
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-responses-tool-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139205,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\"unit\":\"celsius\"}"
+                  }
+                }
+              ]
+            },
+            "finish_reason": null
+          }
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-responses-tool-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139205,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {},
+            "finish_reason": "tool_calls"
+          }
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-responses-tool-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139205,
+        "model": "conformance-fixture-model",
+        "choices": [],
+        "usage": {
+          "prompt_tokens": 13,
+          "completion_tokens": 8,
+          "total_tokens": 21
+        }
+      }
+    },
+    {
+      "data": "[DONE]"
+    }
+  ]
+}

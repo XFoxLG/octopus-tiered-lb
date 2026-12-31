@@ -747,8 +747,81 @@
     {
       "sample": "response-chat-to-responses-tool-nonstream",
       "oracle": "cliproxyapi",
-      "outcome": "unsupported",
-      "note": "The pinned CLIProxyAPI v8.0.29 SDK has no non-stream response transformer for Chat Completions upstream to OpenAI Responses client. The exact direction was reported unsupported by CI run 53022146005. See docs/conformance/audit/cliproxyapi-translation-matrix.md, section 3. This is a registered oracle capability gap, not a claim that Octopus failed."
+      "outcome": "diff",
+      "note": "CI run 53032451281 exact head e0cdec35124325ec2b247ffe3a2a4a4c9d9c68db; Actions artifact digest sha256:a9ec422a7c3ff3cac3ac48fa0d908b7cfa6ea832df762ef2997d3fb77a67b6c0. CLIProxyAPI produced a non-stream response for Chat Completions upstream to OpenAI Responses client. The exact-head report records the eight JSON paths listed here, so this sample is supported with wire-shape differences rather than unsupported.",
+      "diff_paths": [
+        "/background|only_oracle",
+        "/error|only_oracle",
+        "/incomplete_details|only_oracle",
+        "/output/0/id|value_diff",
+        "/tool_choice|only_oracle",
+        "/tools|only_oracle",
+        "/usage/input_tokens_details|only_ours",
+        "/usage/output_tokens_details|only_ours"
+      ]
+    },
+    {
+      "sample": "response-chat-to-responses-tool-stream",
+      "oracle": "axonhub",
+      "outcome": "diff",
+      "diff_paths": [
+        "/events/0/event|value_diff",
+        "/events/0/data/output_index|only_oracle",
+        "/events/1/event|value_diff",
+        "/events/1/data/output_index|only_oracle",
+        "/events/2/event|value_diff",
+        "/events/2/data/item/arguments|only_oracle",
+        "/events/3/event|value_diff",
+        "/events/4/event|value_diff",
+        "/events/5/event|value_diff",
+        "/events/5/data/call_id|only_oracle",
+        "/events/5/data/name|only_oracle",
+        "/events/6/event|value_diff",
+        "/events/7/event|value_diff",
+        "/events/7/data/output_index|only_oracle",
+        "/events/7/data/response/usage|only_oracle"
+      ],
+      "note": "Earlier exact-head run 53032451281 on e0cdec35124325ec2b247ffe3a2a4a4c9d9c68db recorded this synthetic stream as supported with 15 wire-shape differences. Latest exact-head conformance run 53035347776 on 6e3b7a59e61e2abb33246a1ff7f4dcc2c6a692e0 passed and produced artifact digest sha256:3dfa65e13211c5bde33f57df1f0c7cea66b0e29b5763f622eeaa20eb3a585d2e. The current terminal usage difference is the whole response.usage object at /events/7/data/response/usage|only_oracle. The tool call and completed argument string are present; the other registered paths capture event-name/shape and output_index differences."
+    },
+    {
+      "sample": "response-chat-to-responses-tool-stream",
+      "oracle": "cliproxyapi",
+      "outcome": "diff",
+      "diff_paths": [
+        "/events/0/event|value_diff",
+        "/events/0/data/response/background|only_oracle",
+        "/events/0/data/response/error|only_oracle",
+        "/events/0/data/sequence_number|value_diff",
+        "/events/1/event|value_diff",
+        "/events/1/data/sequence_number|value_diff",
+        "/events/2/event|value_diff",
+        "/events/2/data/item/arguments|only_oracle",
+        "/events/2/data/item/id|value_diff",
+        "/events/2/data/sequence_number|value_diff",
+        "/events/3/event|value_diff",
+        "/events/3/data/content_index|only_ours",
+        "/events/3/data/item_id|value_diff",
+        "/events/3/data/sequence_number|value_diff",
+        "/events/4/event|value_diff",
+        "/events/4/data/content_index|only_ours",
+        "/events/4/data/item_id|value_diff",
+        "/events/4/data/sequence_number|value_diff",
+        "/events/5/event|value_diff",
+        "/events/5/data/item_id|value_diff",
+        "/events/5/data/sequence_number|value_diff",
+        "/events/6/event|value_diff",
+        "/events/6/data/item/id|value_diff",
+        "/events/6/data/sequence_number|value_diff",
+        "/events/7/event|value_diff",
+        "/events/7/data/response/background|only_oracle",
+        "/events/7/data/response/error|only_oracle",
+        "/events/7/data/response/output/0/id|value_diff",
+        "/events/7/data/response/tool_choice|only_oracle",
+        "/events/7/data/response/tools|only_oracle",
+        "/events/7/data/response/usage|only_oracle",
+        "/events/7/data/sequence_number|value_diff"
+      ],
+      "note": "Earlier exact-head run 53032451281 on e0cdec35124325ec2b247ffe3a2a4a4c9d9c68db recorded this synthetic stream as supported with 32 wire-shape differences. Latest exact-head conformance run 53035347776 on 6e3b7a59e61e2abb33246a1ff7f4dcc2c6a692e0 passed and produced artifact digest sha256:3dfa65e13211c5bde33f57df1f0c7cea66b0e29b5763f622eeaa20eb3a585d2e. The current terminal usage difference is the whole response.usage object at /events/7/data/response/usage|only_oracle. The tool call, completed arguments and usage are preserved; the other registered paths capture event names, sequence numbers, item IDs and optional response fields."
     }
   ]
 }
