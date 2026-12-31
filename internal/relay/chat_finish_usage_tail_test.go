@@ -24,26 +24,36 @@ data: {"id":"cached-usage-fixture","object":"chat.completion.chunk","model":"fix
 	const usageOnlyTail = `data: {"id":"cached-usage-fixture","object":"chat.completion.chunk","model":"fixture","choices":[],"usage":{"prompt_tokens":18,"completion_tokens":11,"total_tokens":29,"prompt_tokens_details":{"cached_tokens":7}}}
 
 `
+	const duplicateUsageOnlyTail = `data: {"id":"cached-usage-fixture","object":"chat.completion.chunk","model":"fixture","choices":[],"usage":{"prompt_tokens":20,"completion_tokens":12,"total_tokens":32,"prompt_tokens_details":{"cached_tokens":8}}}
+
+`
 
 	for _, tc := range []struct {
-		name      string
-		tail      string
-		wantUsage bool
+		name            string
+		tail            string
+		wantOutputUsage []string
 	}{
 		{
-			name:      "usage-only tail before done",
-			tail:      usageOnlyTail + `data: [DONE]
+			name:            "usage-only tail before done",
+			tail:            usageOnlyTail + `data: [DONE]
 
 `,
-			wantUsage: true,
+			wantOutputUsage: []string{`"input_tokens":11`, `"output_tokens":11`, `"cache_read_input_tokens":7`},
 		},
 		{
 			name: "finish chunk followed by clean EOF",
 		},
 		{
-			name:      "usage-only tail followed by clean EOF without done",
-			tail:      usageOnlyTail,
-			wantUsage: true,
+			name:            "usage-only tail followed by clean EOF without done",
+			tail:            usageOnlyTail,
+			wantOutputUsage: []string{`"input_tokens":11`, `"output_tokens":11`, `"cache_read_input_tokens":7`},
+		},
+		{
+			name:            "repeated usage tail does not change final usage",
+			tail:            usageOnlyTail + duplicateUsageOnlyTail + `data: [DONE]
+
+`,
+			wantOutputUsage: []string{`"input_tokens":11`, `"output_tokens":11`, `"cache_read_input_tokens":7`},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -70,11 +80,9 @@ data: {"id":"cached-usage-fixture","object":"chat.completion.chunk","model":"fix
 			if got := strings.Count(output, "event:message_stop"); got != 1 {
 				t.Fatalf("message_stop count = %d, want 1: %s", got, output)
 			}
-			if tc.wantUsage {
-				for _, field := range []string{`"input_tokens":11`, `"output_tokens":11`, `"cache_read_input_tokens":7`} {
-					if !strings.Contains(output, field) {
-						t.Fatalf("final Anthropic usage lacks %s: %s", field, output)
-					}
+			for _, field := range tc.wantOutputUsage {
+				if !strings.Contains(output, field) {
+					t.Fatalf("final Anthropic usage lacks %s: %s", field, output)
 				}
 			}
 		})
