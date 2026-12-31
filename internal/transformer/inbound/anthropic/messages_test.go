@@ -118,7 +118,11 @@ func TestMessagesInboundTransformStreamFinishesWithoutUsage(t *testing.T) {
 		t.Fatalf("transform stream: %v", err)
 	}
 
-	streamText := string(streamPayload)
+	donePayload, err := inbound.TransformStream(context.Background(), &model.InternalLLMResponse{Object: "[DONE]"})
+	if err != nil {
+		t.Fatalf("finalize stream: %v", err)
+	}
+	streamText := string(streamPayload) + string(donePayload)
 	if !strings.Contains(streamText, `"type":"message_delta"`) {
 		t.Fatalf("stream payload lacks message_delta: %s", streamText)
 	}
@@ -229,6 +233,11 @@ func TestMessagesInboundTransformStreamAggregatesRefusalAndPreservesUsage(t *tes
 		}
 		streamText.Write(payload)
 	}
+	donePayload, err := inbound.TransformStream(context.Background(), &model.InternalLLMResponse{Object: "[DONE]"})
+	if err != nil {
+		t.Fatalf("finalize stream: %v", err)
+	}
+	streamText.Write(donePayload)
 	payload := streamText.String()
 
 	if !strings.Contains(payload, `"type":"text_delta","text":"I cannot "`) ||
@@ -293,7 +302,11 @@ func TestMessagesInboundPromptBlockStreamTerminatesWithoutText(t *testing.T) {
 		t.Fatalf("TransformStream() error = %v", err)
 	}
 
-	streamText := string(streamPayload)
+	donePayload, err := inbound.TransformStream(context.Background(), &model.InternalLLMResponse{Object: "[DONE]"})
+	if err != nil {
+		t.Fatalf("finalize stream: %v", err)
+	}
+	streamText := string(streamPayload) + string(donePayload)
 	if !strings.Contains(streamText, `"type":"message_start"`) {
 		t.Fatalf("prompt-blocked stream lacks message_start: %s", streamText)
 	}

@@ -26,6 +26,7 @@ import (
 	"github.com/lingyuins/octopus/internal/relay/condition"
 	"github.com/lingyuins/octopus/internal/server/resp"
 	"github.com/lingyuins/octopus/internal/transformer/inbound"
+	inanthropic "github.com/lingyuins/octopus/internal/transformer/inbound/anthropic"
 	inopenai "github.com/lingyuins/octopus/internal/transformer/inbound/openai"
 	"github.com/lingyuins/octopus/internal/transformer/model"
 	"github.com/lingyuins/octopus/internal/transformer/outbound"
@@ -1961,10 +1962,12 @@ func (ra *relayAttempt) handleStreamResponse(ctx context.Context, response *http
 				ra.metrics.SetInternalResponse(ra.metrics.InternalResponse, ra.internalRequest.Model)
 			}
 		}
-		// Native protocols have their own final event. Chat consumers also need
-		// exactly one [DONE], including conversions from message_stop/completed.
+		// Chat and Anthropic Messages adapters finalize their wire streams from a
+		// terminal marker. Synthesize that internal marker when the provider
+		// ended cleanly without sending Chat's [DONE].
 		if !sawDoneMarker && !ra.canPassthroughStream() {
-			if _, chat := ra.inAdapter.(*inopenai.ChatInbound); chat {
+			switch ra.inAdapter.(type) {
+			case *inopenai.ChatInbound, *inanthropic.MessagesInbound:
 				payload, err := ra.inAdapter.TransformStream(ctx, &model.InternalLLMResponse{Object: "[DONE]", SawTerminalEvent: true})
 				if err != nil {
 					return err
