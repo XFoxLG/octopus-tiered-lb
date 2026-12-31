@@ -6,7 +6,7 @@
 
 ## 结论摘要
 
-1. 矩阵是「注册制」：`Registry.requests[from][to]` / `Registry.responses[from][to]` 两张表，无注册即**回退原报文**（只归一 model 字段）——对拍时用 `HasRequestTransformer` 区分 `unsupported`（我们的 deviations.json 4 条 unsupported 即由此而来）。
+1. 矩阵是「注册制」：`Registry.requests[from][to]` / `Registry.responses[from][to]` 两张表，无注册时请求侧回退原报文（只归一 model 字段）；响应侧按对应的注册能力判定是否 unsupported。请求方向以 `HasRequestTransformer` 识别。到 2026-12-31，deviations.json 登记了 6 条样本级 unsupported，属于裁判能力边界。
 2. 同协议对：OpenAI→OpenAI 与 Gemini→Gemini 有注册（Gemini 的用于归一化非法 role）；**Claude→Claude 没有**（其设计选择：同协议不再序列化）。
 3. `X→OpenaiResponse` 仅 `Interactions→OpenaiResponse` 有请求侧转换器；`openai/openai/responses` 是反方向（OpenaiResponse→OpenAI chat）；`claude/openai/responses` 只有响应侧转换（请求侧 nil，配合别的路径使用）。
 4. thinking 子系统明显比我们现有实现更「**集中**」：所有 provider 的 thinking 配置抽取/校验/钳制走同一条流水线（`ApplyThinking`），并引入 **模型名后缀** 语法与 **每模型能力表**（levels/min/max）。
@@ -63,8 +63,8 @@
 
 ### 5. 对拍矩阵缺口（登记簿已记录） [no-change]
 
-- `baseline-anthropic-to-anthropic` / `-to-responses`、`baseline-chat-to-responses`、`baseline-responses-to-responses` → CLIProxyAPI `unsupported`（无 Claude→Claude、无 X→OpenaiResponse）。
-- 说明：这不是缺陷，是其矩阵设计；登记为 `unsupported` 只为了 CI 语义完整（其余 16 个样本走三方 diff）。
+- 当前 CLIProxyAPI `unsupported` 样本级条目共 6 条：`baseline-anthropic-to-anthropic`、`baseline-anthropic-to-responses`、`baseline-chat-to-responses`、`baseline-responses-to-responses`、`scenario-thinking-budget-vs-max-tokens`、`response-chat-to-responses-tool-nonstream`。
+- 这些条目覆盖三类能力边界：Claude→Claude 请求转换未注册；样本矩阵中的 X→OpenAI Responses 请求转换未注册；Chat Completions 上游→OpenAI Responses 客户端的非流响应转换未注册。`unsupported` 只记录裁判能力，不表示 Octopus 失败。
 
 ## triage 汇总
 
