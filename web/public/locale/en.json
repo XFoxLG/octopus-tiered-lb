@@ -3010,6 +3010,8 @@
       "firstToken": "TTFT",
       "totalTime": "Total",
       "tpsHint": "Output tokens divided by total request time, including queueing, network and retries. This is request throughput, not model compute speed.",
+      "outputPhaseTps": "Output phase",
+      "outputPhaseTpsHint": "Output tokens divided by time from the upstream's first effective output to its terminal event. This is output-phase throughput, not model compute speed.",
       "nonChatOutputUnspecifiedHint": "No separate output-token count was recorded. Embeddings return vectors and reranking returns scores; their dimensions and result counts are not output tokens. Reported input usage remains counted.",
       "input": "Input",
       "output": "Output",
