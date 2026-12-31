@@ -515,6 +515,67 @@
         "/events/6/data/usage/prompt_tokens_details|only_ours"
       ],
       "note": "PR #146 calibration run 52930682878 exact head 6631cda3a8c613fe99c325e090f5f14e9fb484f1; conformance-report artifact SHA-256 d378350fa143f9190f0b52fb5bfdfd8095da50d3513ad9b24699d0350fa58fe7. CLIProxyAPI v8.0.29 preserves both interleaved tool calls, finish reason and usage totals, but emits seven events and omits [DONE]. It omits null delta.content and null finish_reason fields, omits continuation function.name values that Octopus serializes as empty strings, and omits the null usage detail fields. These remain exact observed wire-shape differences."
+    },
+    {
+      "sample": "response-chat-to-anthropic-thinking-tool-stream",
+      "oracle": "axonhub",
+      "outcome": "diff",
+      "diff_paths": [
+        "/events/0/data/message/usage/cache_creation_input_tokens|only_oracle",
+        "/events/0/data/message/usage/cache_creation|only_oracle",
+        "/events/0/data/message/usage/cache_read_input_tokens|only_oracle",
+        "/events/0/data/message/usage/input_tokens|value_diff",
+        "/events/10/data/delta|only_ours",
+        "/events/10/data/index|only_oracle",
+        "/events/10/data/type|value_diff",
+        "/events/10/data/usage|only_ours",
+        "/events/10/event|value_diff",
+        "/events/11/data/delta|only_oracle",
+        "/events/11/data/type|value_diff",
+        "/events/11/data/usage|only_oracle",
+        "/events/11/event|value_diff",
+        "/events/3/data/delta|only_oracle",
+        "/events/3/data/type|value_diff",
+        "/events/3/event|value_diff",
+        "/events/4/data/content_block|only_ours",
+        "/events/4/data/index|value_diff",
+        "/events/4/data/type|value_diff",
+        "/events/4/event|value_diff",
+        "/events/5/data/content_block|only_oracle",
+        "/events/5/data/delta|only_ours",
+        "/events/5/data/type|value_diff",
+        "/events/5/event|value_diff",
+        "/events/6/data/delta|only_oracle",
+        "/events/6/data/type|value_diff",
+        "/events/6/event|value_diff",
+        "/events/7/data/content_block|only_ours",
+        "/events/7/data/index|value_diff",
+        "/events/7/data/type|value_diff",
+        "/events/7/event|value_diff",
+        "/events/8/data/content_block|only_oracle",
+        "/events/8/data/delta|only_ours",
+        "/events/8/data/type|value_diff",
+        "/events/8/event|value_diff",
+        "/events/9/data/delta|only_oracle",
+        "/events/9/data/type|value_diff",
+        "/events/9/event|value_diff",
+        "/events|length_diff"
+      ],
+      "note": "PR #147 initial CI run 52948245113, exact head 27dcf7fd092984813eac6a288760992c5be1d47a, conformance-report artifact SHA-256 c5396d20311ffe327954ddbd7ae845d1274a01e3a1136d477d591d69cf002e49. The synthetic Anthropic SSE sample preserves thinking, text, tool input, tool_use stop reason, terminal usage totals, and message_stop in all three outputs. AxonHub inserts a signature_delta after thinking, shifting subsequent event indices, includes zero-valued cache usage fields, and starts input_tokens at 1 while Octopus uses the parsed request estimate 54. Tool-block order and content are preserved. This records the observed wire differences only and does not claim downstream client equivalence or a normative usage decision."
+    },
+    {
+      "sample": "response-chat-to-anthropic-thinking-tool-stream",
+      "oracle": "cliproxyapi",
+      "outcome": "diff",
+      "diff_paths": [
+        "/events/0/data/message/stop_reason|only_oracle",
+        "/events/0/data/message/stop_sequence|only_oracle",
+        "/events/0/data/message/usage/input_tokens|value_diff",
+        "/events/0/data/message/usage/output_tokens|value_diff",
+        "/events/1/data/content_block/signature|only_ours",
+        "/events/10/data/delta/stop_sequence|only_oracle"
+      ],
+      "note": "PR #147 initial CI run 52948245113, exact head 27dcf7fd092984813eac6a288760992c5be1d47a, conformance-report artifact SHA-256 c5396d20311ffe327954ddbd7ae845d1274a01e3a1136d477d591d69cf002e49. CLIProxyAPI v8.0.29 omits the initial thinking signature field that Octopus emits as an empty signature, includes null stop_reason and stop_sequence in message_start, includes null stop_sequence in message_delta, and starts usage at 0/0 while Octopus uses the parsed request estimate 54/1. It preserves the same content-block order, tool input, terminal usage totals and message_stop. This records the observed wire differences only and does not claim downstream client equivalence or a normative usage decision."
     }
   ]
 }
