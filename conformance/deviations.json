@@ -43,6 +43,26 @@
       "note": "run 52998663189 exact head fc71643be5d4b3e692eda32524dfddc93f763a86; conformance-report.json SHA-256 cac0e13b32e86a2d3a3ee50f2e0cb419bd8661bb788b2e8bf94d86ab9b21790f. Octopus and both oracles agree on the tool_use content block, parsed input, end_turn semantics? No: all report stop_reason=tool_use, and input/output token totals. CLIProxyAPI adds stop_sequence: null."
     },
     {
+      "sample": "response-chat-to-anthropic-length-nonstream",
+      "oracle": "axonhub",
+      "outcome": "diff",
+      "diff_paths": [
+        "/usage/cache_creation|only_oracle",
+        "/usage/cache_creation_input_tokens|only_oracle",
+        "/usage/cache_read_input_tokens|only_oracle"
+      ],
+      "note": "run 53007651847 exact head f54f880650de1dd8708fc5775e64ce8b6fc1e9d6; artifact zip SHA-256 2d02df0505886e5120cabba76fba5d8742a932916b1746a5167f2409cc9f7bcb; conformance-report.json SHA-256 b01b8251e7ed0a3a7618ed1a7b9964acf7643e6d388fc9e4d88883855a685007. Octopus and AxonHub agree on retained partial text, stop_reason=max_tokens, and input/output token totals. AxonHub additionally emits three zero-valued cache usage fields."
+    },
+    {
+      "sample": "response-chat-to-anthropic-length-nonstream",
+      "oracle": "cliproxyapi",
+      "outcome": "diff",
+      "diff_paths": [
+        "/stop_sequence|only_oracle"
+      ],
+      "note": "run 53007651847 exact head f54f880650de1dd8708fc5775e64ce8b6fc1e9d6; artifact zip SHA-256 2d02df0505886e5120cabba76fba5d8742a932916b1746a5167f2409cc9f7bcb; conformance-report.json SHA-256 b01b8251e7ed0a3a7618ed1a7b9964acf7643e6d388fc9e4d88883855a685007. Octopus and CLIProxyAPI agree on retained partial text, stop_reason=max_tokens, and input/output token totals. CLIProxyAPI additionally emits stop_sequence: null."
+    },
+    {
       "sample": "scenario-thinking-effort-minimal",
       "oracle": "axonhub",
       "outcome": "diff",
