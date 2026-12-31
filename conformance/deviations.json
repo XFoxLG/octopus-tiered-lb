@@ -3,6 +3,26 @@
   "notes": "三方对拍偏差登记簿：记录每一条『已接受的三方差异』。CI（conformance-oracle job）遇到未登记差异即红。条目由 CI artifact conformance-report.json 校准生成；outcome=unsupported 表示该 oracle 没有这个方向的转换器（显式登记，不是缺陷）。详细字段语义见 conformance/README.md 与 internal/conformance/registry_test.go。",
   "entries": [
     {
+      "sample": "response-chat-to-anthropic-nonstream",
+      "oracle": "axonhub",
+      "outcome": "diff",
+      "diff_paths": [
+        "/usage/cache_creation|only_oracle",
+        "/usage/cache_creation_input_tokens|only_oracle",
+        "/usage/cache_read_input_tokens|only_oracle"
+      ],
+      "note": "run 52990922546 exact head 50b4cb129b10812eaadf52e3e6cff5eaf1aaf416; conformance-report.json SHA-256 7e56d8b79151e44d2a3101b9d881f1649d2454f5fd2f86cb6f82a5c66ddde527. Octopus matches the oracle assistant text, end_turn stop reason, and input/output token totals. AxonHub additionally emits zero-valued cache_creation, cache_creation_input_tokens, and cache_read_input_tokens fields."
+    },
+    {
+      "sample": "response-chat-to-anthropic-nonstream",
+      "oracle": "cliproxyapi",
+      "outcome": "diff",
+      "diff_paths": [
+        "/stop_sequence|only_oracle"
+      ],
+      "note": "run 52990922546 exact head 50b4cb129b10812eaadf52e3e6cff5eaf1aaf416; conformance-report.json SHA-256 7e56d8b79151e44d2a3101b9d881f1649d2454f5fd2f86cb6f82a5c66ddde527. Octopus matches the oracle assistant text, end_turn stop reason, and input/output token totals. CLIProxyAPI additionally emits stop_sequence: null."
+    },
+    {
       "sample": "scenario-thinking-effort-minimal",
       "oracle": "axonhub",
       "outcome": "diff",
