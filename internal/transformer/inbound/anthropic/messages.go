@@ -547,9 +547,10 @@ func (i *MessagesInbound) TransformResponse(ctx context.Context, response *model
 }
 
 func (i *MessagesInbound) TransformStream(ctx context.Context, stream *model.InternalLLMResponse) ([]byte, error) {
-	// Handle [DONE] marker
+	// Final usage can arrive after Chat's finish-reason chunk, so emit the
+	// Anthropic terminal events only when the relay reaches the stream end.
 	if stream.Object == "[DONE]" {
-		return nil, nil
+		return i.finishStream()
 	}
 
 	// Store the chunk for aggregation
@@ -970,44 +971,8 @@ func (i *MessagesInbound) TransformStream(ctx context.Context, stream *model.Int
 		i.setStreamTermination(termination, nil)
 	}
 
-	// Emit terminal events as soon as a terminal reason arrives. Some proxy
-	// chains drop the trailing usage frame, and waiting for it leaves strict
-	// Anthropic clients without message_delta/message_stop. Use the latest real
-	// usage if one was observed; otherwise omit usage rather than invent it.
-	if i.hasFinished && !i.messageStopped {
-		msgDeltaEvent := StreamEvent{
-			Type: "message_delta",
-		}
-
-		if i.stopReason != nil {
-			msgDeltaEvent.Delta = &StreamDelta{
-				StopReason:   i.stopReason,
-				StopSequence: i.stopSequence,
-			}
-		}
-
-		if i.lastUsage != nil {
-			msgDeltaEvent.Usage = i.lastUsage
-		}
-
-		data, err := transformer.Marshal(msgDeltaEvent)
-		if err != nil {
-			return nil, fmt.Errorf("failed to marshal message_delta event: %w", err)
-		}
-		events = append(events, formatSSEEvent("message_delta", data))
-
-		// Generate message_stop
-		msgStopEvent := StreamEvent{
-			Type: "message_stop",
-		}
-		data, err = transformer.Marshal(msgStopEvent)
-		if err != nil {
-			return nil, fmt.Errorf("failed to marshal message_stop event: %w", err)
-		}
-		events = append(events, formatSSEEvent("message_stop", data))
-
-		i.messageStopped = true
-	}
+	// Chat usage-only tail chunks arrive after finish_reason. Keep the terminal
+	// events pending until [DONE] so message_delta carries the final usage.
 
 	if len(events) == 0 {
 		return nil, nil
@@ -1022,6 +987,44 @@ func (i *MessagesInbound) TransformStream(ctx context.Context, stream *model.Int
 		result = append(result, event...)
 	}
 
+	return result, nil
+}
+
+func (i *MessagesInbound) finishStream() ([]byte, error) {
+	if !i.hasFinished || i.messageStopped {
+		return nil, nil
+	}
+
+	msgDeltaEvent := StreamEvent{Type: "message_delta"}
+	if i.stopReason != nil {
+		msgDeltaEvent.Delta = &StreamDelta{
+			StopReason:   i.stopReason,
+			StopSequence: i.stopSequence,
+		}
+	}
+	if i.lastUsage != nil {
+		msgDeltaEvent.Usage = i.lastUsage
+	}
+	data, err := transformer.Marshal(msgDeltaEvent)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal message_delta event: %w", err)
+	}
+	events := [][]byte{formatSSEEvent("message_delta", data)}
+
+	data, err = transformer.Marshal(StreamEvent{Type: "message_stop"})
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal message_stop event: %w", err)
+	}
+	events = append(events, formatSSEEvent("message_stop", data))
+	i.messageStopped = true
+
+	result := make([]byte, 0)
+	for index, event := range events {
+		if index > 0 {
+			result = append(result, '\n')
+		}
+		result = append(result, event...)
+	}
 	return result, nil
 }
 
