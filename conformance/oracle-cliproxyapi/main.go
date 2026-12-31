@@ -46,7 +46,8 @@ type oracleInput struct {
 }
 
 type responseStreamFrame struct {
-	Data json.RawMessage `json:"data"`
+	Event string          `json:"event,omitempty"`
+	Data  json.RawMessage `json:"data"`
 }
 
 type responseStreamEvent struct {
@@ -139,6 +140,7 @@ func runResponse(in oracleInput) oracleOutput {
 		if err != nil {
 			return oracleOutput{OK: false, Error: fmt.Sprintf("upstream_stream[%d].data: %v", i, err)}
 		}
+		// The pinned SDK dispatches on Anthropic JSON `type` and requires `data:` at byte zero.
 		sseData := append([]byte("data: "), data...)
 		chunks := sdktranslator.TranslateStream(
 			ctx, upstreamFormat, clientFormat, in.Model, in.Request, in.Request, sseData, &state,

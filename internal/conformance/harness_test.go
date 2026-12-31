@@ -48,7 +48,8 @@ type sample struct {
 }
 
 type upstreamStreamFrame struct {
-	Data json.RawMessage `json:"data"`
+	Event string          `json:"event,omitempty"`
+	Data  json.RawMessage `json:"data"`
 }
 
 type streamEvent struct {
@@ -310,7 +311,7 @@ func runResponseOurs(ctx context.Context, s sample) outcome {
 			return outcome{Kind: "error", Error: fmt.Sprintf("outbound stream frame %d: %v", i, err)}
 		}
 		if internalResponse == nil {
-			return outcome{Kind: "error", Error: fmt.Sprintf("outbound stream frame %d returned nil", i)}
+			continue
 		}
 		clientFrame, err := inAdapter.TransformStream(ctx, internalResponse)
 		if err != nil {

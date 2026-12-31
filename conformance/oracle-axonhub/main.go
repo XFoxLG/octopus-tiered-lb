@@ -58,7 +58,8 @@ type oracleInput struct {
 }
 
 type responseStreamFrame struct {
-	Data json.RawMessage `json:"data"`
+	Event string          `json:"event,omitempty"`
+	Data  json.RawMessage `json:"data"`
 }
 
 type responseStreamEvent struct {
@@ -233,7 +234,7 @@ func runResponse(in oracleInput) oracleOutput {
 		if err != nil {
 			return oracleOutput{OK: false, Error: fmt.Sprintf("upstream_stream[%d].data: %v", i, err)}
 		}
-		upstreamEvents = append(upstreamEvents, &httpclient.StreamEvent{Data: data})
+		upstreamEvents = append(upstreamEvents, &httpclient.StreamEvent{Type: frame.Event, Data: data})
 	}
 
 	upstreamStream := newSliceStream(upstreamEvents)

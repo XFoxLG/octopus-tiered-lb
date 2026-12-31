@@ -50,9 +50,7 @@
         "type": "tool_use",
         "id": "toolu_fixture_status_nonstream",
         "name": "lookup_status",
-        "input": {
-          "key": "status"
-        }
+        "input": {"key":"status"}
       }
     ],
     "stop_reason": "tool_use",
