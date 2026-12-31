@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
+	"testing"
 )
 
 // deviationsFile 是 conformance/deviations.json 的模型：登记簿记录每一条
@@ -21,7 +23,6 @@ type deviationEntry struct {
 	Oracle string `json:"oracle"`
 	// Outcome 取值：
 	//   diff                   双方都成功、存在差异（差异项登记在 DiffPaths）
-	//   pending                首次校准尚未完成：容忍一切差异（CI 会告警）
 	//   unsupported            oracle 没有该方向的转换器（非差异，显式登记）
 	//   ours_error_oracle_ok   我方转换失败、oracle 成功
 	//   ours_ok_oracle_error   我方成功、oracle 失败
@@ -34,7 +35,6 @@ type deviationEntry struct {
 
 var validRegistryOutcomes = map[string]bool{
 	"diff":                 true,
-	"pending":              true,
 	"unsupported":          true,
 	"ours_error_oracle_ok": true,
 	"ours_ok_oracle_error": true,
@@ -99,9 +99,6 @@ func (r *registry) check(sampleID, oracle string, ours, orc outcome, diffs []dif
 		}
 		return "registered", nil
 	}
-	if has && entry.Outcome == "pending" {
-		return "pending", nil
-	}
 
 	oursFailed := ours.Kind != "ok"
 	oracleFailed := orc.Kind != "ok"
@@ -142,30 +139,118 @@ func (r *registry) check(sampleID, oracle string, ours, orc outcome, diffs []dif
 			"%s vs %s: 存在未登记差异（%d 项，endpoint_diff=%v）：%s\n请从 CI artifact conformance-report.json 校准 conformance/deviations.json",
 			sampleID, oracle, len(diffs), endpointDiff, summarizeDiffKeys(diffKeys(diffs), endpointDiff))
 	}
-	observed := append([]string{}, diffKeys(diffs)...)
+	observed := map[string]bool{}
+	for _, key := range diffKeys(diffs) {
+		observed[key] = true
+	}
 	if endpointDiff {
-		observed = append(observed, "endpoint|diff")
+		observed["endpoint|diff"] = true
 	}
 	registered := map[string]bool{}
 	for _, p := range entry.DiffPaths {
 		registered[p] = true
 	}
-	if endpointDiff && entry.EndpointDiff {
+	if entry.EndpointDiff {
 		registered["endpoint|diff"] = true
 	}
-	var missing []string
-	for _, o := range observed {
-		if !registered[o] {
-			missing = append(missing, o)
+	var missing, stale []string
+	for key := range observed {
+		if !registered[key] {
+			missing = append(missing, key)
 		}
 	}
-	if len(missing) > 0 {
+	for key := range registered {
+		if !observed[key] {
+			stale = append(stale, key)
+		}
+	}
+	if len(missing) > 0 || len(stale) > 0 {
 		sort.Strings(missing)
+		sort.Strings(stale)
+		var problems []string
+		if len(missing) > 0 {
+			problems = append(problems, "登记簿缺少："+strings.Join(missing, ", "))
+		}
+		if len(stale) > 0 {
+			problems = append(problems, "登记簿包含当前未观察到的差异："+strings.Join(stale, ", "))
+		}
 		return "mismatch", fmt.Errorf(
-			"%s vs %s: 出现登记簿未登记的新差异项：%s\n请重新校准 conformance/deviations.json（或修复转换）",
-			sampleID, oracle, strings.Join(missing, ", "))
+			"%s vs %s: 差异登记与当前观测不一致：%s\n请重新校准 conformance/deviations.json（或修复转换）",
+			sampleID, oracle, strings.Join(problems, "；"))
 	}
 	return "registered", nil
+}
+
+func TestRegistryRequiresExactObservedDiffs(t *testing.T) {
+	observedDiffs := []diffEntry{{Path: "/value", Kind: "value_diff"}}
+	tests := []struct {
+		name               string
+		registeredPaths    []string
+		registeredEndpoint bool
+		endpointDiff       bool
+		wantStatus         string
+		wantErrorText      string
+	}{
+		{
+			name:            "exact registration",
+			registeredPaths: []string{"/value|value_diff"},
+			wantStatus:      "registered",
+		},
+		{
+			name:            "stale path remains beside observed path",
+			registeredPaths: []string{"/value|value_diff", "/old|value_diff"},
+			wantStatus:      "mismatch",
+			wantErrorText:   "/old|value_diff",
+		},
+		{
+			name:               "stale endpoint remains beside observed path",
+			registeredPaths:    []string{"/value|value_diff"},
+			registeredEndpoint: true,
+			wantStatus:         "mismatch",
+			wantErrorText:      "endpoint|diff",
+		},
+		{
+			name:            "observed endpoint is missing",
+			registeredPaths: []string{"/value|value_diff"},
+			endpointDiff:    true,
+			wantStatus:      "mismatch",
+			wantErrorText:   "endpoint|diff",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			reg := &registry{byKey: map[string]deviationEntry{
+				"sample|axonhub": {
+					Outcome: "diff", DiffPaths: test.registeredPaths, EndpointDiff: test.registeredEndpoint,
+				},
+			}}
+			status, err := reg.check("sample", "axonhub", outcome{Kind: "ok"}, outcome{Kind: "ok"}, observedDiffs, test.endpointDiff)
+			if status != test.wantStatus {
+				t.Fatalf("registry status = %q, want %q (error: %v)", status, test.wantStatus, err)
+			}
+			if test.wantErrorText == "" {
+				if err != nil {
+					t.Fatalf("registry error = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), test.wantErrorText) {
+				t.Fatalf("registry error = %v, want it to contain %q", err, test.wantErrorText)
+			}
+		})
+	}
+}
+
+func TestLoadRegistryRejectsPendingOutcome(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "deviations.json")
+	content := []byte(`{"version":1,"entries":[{"sample":"response-chat-to-chat","oracle":"axonhub","outcome":"pending"}]}`)
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatalf("write registry: %v", err)
+	}
+	if _, err := loadRegistry(path, []sample{{ID: "response-chat-to-chat"}}); err == nil || !strings.Contains(err.Error(), "pending") {
+		t.Fatalf("loadRegistry error = %v, want pending outcome rejection", err)
+	}
 }
 
 func summarizeDiffKeys(keys []string, endpointDiff bool) string {

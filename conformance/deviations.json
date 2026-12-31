@@ -412,10 +412,50 @@
       "outcome": "diff",
       "diff_paths": [
         "/messages|length_diff",
-        "/messages/0/content|value_diff",
         "/stream|only_oracle"
       ],
-      "note": "裁判分歧：CLIProxyAPI 与两方旧行为一致——把 reasoning-only 回合整条丢弃（消息数 4 vs 3）；我方按 axonhub/higress 口径保留（避免 user→user 断裂，strict OpenAI 上游更安全）。system 字符串 vs text 块数组、显式 stream=false 为既有已知差异。[no-change，人工裁决采纳 axonhub]"
+      "note": "CLIProxyAPI 与两方旧行为一致：丢弃 reasoning-only 回合，消息数 4 vs 3；当前 JSON diff 以数组长度差异记录，长度不一致时不展开元素差异。我方保留 reasoning-only assistant 以避免 user→user 断裂；显式 stream=false 仍是另一项差异。[no-change，人工裁决采纳 axonhub]"
+    },
+    {
+      "sample": "response-chat-to-chat",
+      "oracle": "axonhub",
+      "outcome": "diff",
+      "diff_paths": [
+        "/choices/0/logprobs|only_oracle",
+        "/usage|only_oracle"
+      ],
+      "note": "CI run 52916160357 exact head f4d9c3355f530088b8cd7b907e0481beedccf492：AxonHub 为未提供的可选字段序列化 logprobs:null 与 usage:null；Octopus 省略这些未提供字段。OpenAI Chat 响应对象定义 logprobs 可为空、usage 可选，属于响应形状差异，不影响内容或终态。"
+    },
+    {
+      "sample": "response-chat-to-chat-stream",
+      "oracle": "axonhub",
+      "outcome": "diff",
+      "diff_paths": [
+        "/events/0/data/choices/0/delta/content|value_diff",
+        "/events/0/data/choices/0/finish_reason|only_oracle",
+        "/events/0/data/choices/0/logprobs|only_oracle",
+        "/events/0/data/usage|only_oracle",
+        "/events/1/data/choices/0/finish_reason|only_oracle",
+        "/events/1/data/choices/0/logprobs|only_oracle",
+        "/events/1/data/usage|only_oracle",
+        "/events/2/data/choices/0/delta/content|only_ours",
+        "/events/2/data/choices/0/logprobs|only_oracle",
+        "/events/2/data/usage|only_oracle"
+      ],
+      "note": "CI run 52916160357 exact head f4d9c3355f530088b8cd7b907e0481beedccf492：AxonHub 在 role chunk 输出 delta.content 为空字符串，结束 chunk 输出空 delta；Octopus 在 role/结束 chunk 输出 delta.content:null。AxonHub 同时显式输出 nullable finish_reason、logprobs 与 usage 字段。双方保持 role、正文、stop 和 [DONE] 的顺序。"
+    },
+    {
+      "sample": "response-chat-to-chat-stream",
+      "oracle": "cliproxyapi",
+      "outcome": "diff",
+      "diff_paths": [
+        "/events|length_diff",
+        "/events/0/data/choices/0/delta/content|only_ours",
+        "/events/0/data/choices/0/finish_reason|only_oracle",
+        "/events/1/data/choices/0/finish_reason|only_oracle",
+        "/events/2/data/choices/0/delta/content|only_ours"
+      ],
+      "note": "CI run 52916160357 exact head f4d9c3355f530088b8cd7b907e0481beedccf492：CLIProxyAPI v8.0.29 的 OpenAI→OpenAI stream normalizer 省略 [DONE]，并省略 role/结束 chunk 的 delta.content:null；它在前两帧显式输出 finish_reason:null，Octopus 省略这些 nullable 字段。双方保留 role、正文与 stop。"
     }
   ]
 }
