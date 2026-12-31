@@ -597,6 +597,9 @@ type Message struct {
 	ToolCallIsError *bool      `json:"-"`
 	ToolCalls       []ToolCall `json:"tool_calls,omitempty"`
 
+	// ResponseOutputOrder retains source text/tool interleaving for non-stream Responses conversion.
+	ResponseOutputOrder []ResponseOutputOrderEntry `json:"-"`
+
 	// Images is used by some providers (e.g., Gemini via OpenAI compat) for image generation responses.
 	// Images will be merged into Content.MultipleContent during response processing.
 	Images []MessageContentPart `json:"images,omitempty"`
@@ -629,6 +632,22 @@ type Message struct {
 	// CacheControl is used for provider-specific cache control (e.g., Anthropic).
 	// This field is not serialized in JSON.
 	CacheControl *CacheControl `json:"-"`
+}
+
+// ResponseOutputOrderKind identifies a source text block or tool call.
+type ResponseOutputOrderKind uint8
+
+const (
+	ResponseOutputOrderText ResponseOutputOrderKind = iota + 1
+	ResponseOutputOrderToolCall
+)
+
+// ResponseOutputOrderEntry preserves text blocks before flattening and refers to
+// tool calls by their position in Message.ToolCalls.
+type ResponseOutputOrderEntry struct {
+	Kind          ResponseOutputOrderKind
+	Text          string
+	ToolCallIndex int
 }
 
 func (m *Message) ClearHelpFields() {
