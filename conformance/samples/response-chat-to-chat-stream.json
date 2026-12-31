@@ -1,0 +1,59 @@
+{
+  "id": "response-chat-to-chat-stream",
+  "class": "response-stream",
+  "side": "response",
+  "phase": 2,
+  "inbound": "openai_chat",
+  "outbound": "chat",
+  "model": "conformance-fixture-model",
+  "stream": true,
+  "source": {
+    "kind": "synthetic",
+    "note": "手工构造的有序 OpenAI Chat SSE data 帧，包含角色、文本、结束原因和 [DONE]，不来源于任何真实上游回包。"
+  },
+  "request": {
+    "model": "conformance-fixture-model",
+    "messages": [
+      {"role": "user", "content": "fixture input"}
+    ],
+    "stream": true
+  },
+  "upstream_stream": [
+    {
+      "data": {
+        "id": "chatcmpl-fixture-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139201,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {"index": 0, "delta": {"role": "assistant"}, "finish_reason": null}
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139201,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {"index": 0, "delta": {"content": "fixture stream"}, "finish_reason": null}
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139201,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {"index": 0, "delta": {}, "finish_reason": "stop"}
+        ]
+      }
+    },
+    {
+      "data": "[DONE]"
+    }
+  ]
+}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,28 +31,39 @@ const (
 	oracleTimeout = 90 * time.Second
 )
 
-// sample 是 conformance/samples 下的一份对拍样本。
 type sample struct {
-	ID       string          `json:"id"`
-	Class    string          `json:"class"`
-	Side     string          `json:"side"`
-	Phase    int             `json:"phase"`
-	Inbound  string          `json:"inbound"`
-	Outbound string          `json:"outbound"`
-	Model    string          `json:"model"`
-	Stream   bool            `json:"stream"`
-	Source   json.RawMessage `json:"source"`
-	Request  json.RawMessage `json:"request"`
-	Note     string          `json:"note"`
+	ID               string                `json:"id"`
+	Class            string                `json:"class"`
+	Side             string                `json:"side"`
+	Phase            int                   `json:"phase"`
+	Inbound          string                `json:"inbound"`
+	Outbound         string                `json:"outbound"`
+	Model            string                `json:"model"`
+	Stream           bool                  `json:"stream"`
+	Source           json.RawMessage       `json:"source"`
+	Request          json.RawMessage       `json:"request"`
+	UpstreamResponse json.RawMessage       `json:"upstream_response"`
+	UpstreamStream   []upstreamStreamFrame `json:"upstream_stream"`
+	Note             string                `json:"note"`
 }
 
-// outcome 统一表示「我方 / 某个 oracle」对同一请求的转换结果。
+type upstreamStreamFrame struct {
+	Data json.RawMessage `json:"data"`
+}
+
+type streamEvent struct {
+	Event string          `json:"event,omitempty"`
+	Data  json.RawMessage `json:"data"`
+}
+
 type outcome struct {
 	Kind   string          `json:"kind"` // ok | error | unsupported | not_provided
 	Error  string          `json:"error,omitempty"`
 	Method string          `json:"method,omitempty"`
 	Path   string          `json:"path,omitempty"`
 	Body   json.RawMessage `json:"body,omitempty"`
+	Stream bool            `json:"stream,omitempty"`
+	Events []streamEvent   `json:"events,omitempty"`
 }
 
 type oracleSpec struct {
@@ -135,10 +147,32 @@ func validateSample(s sample, file string) error {
 		if s.Phase < 2 {
 			return fmt.Errorf("response 样本应标注 phase >= 2")
 		}
+		if s.Inbound == "" || s.Outbound == "" || s.Model == "" {
+			return fmt.Errorf("response 样本需要 inbound/outbound/model")
+		}
+		if s.Stream {
+			if len(s.UpstreamStream) == 0 || len(s.UpstreamResponse) > 0 {
+				return fmt.Errorf("stream response 样本需要 upstream_stream 且不得包含 upstream_response")
+			}
+			for i, frame := range s.UpstreamStream {
+				if len(frame.Data) == 0 || !json.Valid(frame.Data) {
+					return fmt.Errorf("upstream_stream[%d].data 缺失或不是合法 JSON 值", i)
+				}
+			}
+		} else if len(s.UpstreamResponse) == 0 || !json.Valid(s.UpstreamResponse) || len(s.UpstreamStream) > 0 {
+			return fmt.Errorf("non-stream response 样本需要合法 upstream_response 且不得包含 upstream_stream")
+		}
+		if isResponseConformanceSample(s) && (len(s.Request) == 0 || !json.Valid(s.Request)) {
+			return fmt.Errorf("OpenAI Chat → Chat response 样本需要合法 request 字段")
+		}
 	default:
 		return fmt.Errorf("未知 side %q（应为 request 或 response）", s.Side)
 	}
 	return nil
+}
+
+func isResponseConformanceSample(s sample) bool {
+	return s.Side == "response" && s.Inbound == "openai_chat" && s.Outbound == "chat"
 }
 
 func inboundTypeByName(name string) (inbound.InboundType, bool) {
@@ -220,6 +254,127 @@ func runOurs(ctx context.Context, s sample) outcome {
 	return outcome{Kind: "ok", Method: httpReq.Method, Path: path, Body: body}
 }
 
+func runResponseOurs(ctx context.Context, s sample) outcome {
+	if !isResponseConformanceSample(s) {
+		return outcome{Kind: "unsupported", Error: "当前响应对拍仅执行 OpenAI Chat → Chat"}
+	}
+	outAdapter := outbound.Get(outbound.OutboundTypeOpenAIChat)
+	if outAdapter == nil {
+		return outcome{Kind: "error", Error: "chat 出站适配器不存在"}
+	}
+	inAdapter := inbound.Get(inbound.InboundTypeOpenAIChat)
+	if inAdapter == nil {
+		return outcome{Kind: "error", Error: "OpenAI Chat 入站适配器不存在"}
+	}
+
+	if !s.Stream {
+		response := &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(bytes.NewReader(s.UpstreamResponse)),
+		}
+		internalResponse, err := outAdapter.TransformResponse(ctx, response)
+		if err != nil {
+			return outcome{Kind: "error", Error: fmt.Sprintf("outbound response: %v", err)}
+		}
+		body, err := inAdapter.TransformResponse(ctx, internalResponse)
+		if err != nil {
+			return outcome{Kind: "error", Error: fmt.Sprintf("inbound response: %v", err)}
+		}
+		if len(body) == 0 || !json.Valid(body) {
+			return outcome{Kind: "error", Error: "inbound 返回空或非法 JSON 响应"}
+		}
+		return outcome{Kind: "ok", Body: json.RawMessage(body)}
+	}
+
+	var events []streamEvent
+	for i, frame := range s.UpstreamStream {
+		data, err := decodeUpstreamStreamData(frame.Data)
+		if err != nil {
+			return outcome{Kind: "error", Error: fmt.Sprintf("upstream_stream[%d].data: %v", i, err)}
+		}
+		internalResponse, err := outAdapter.TransformStream(ctx, data)
+		if err != nil {
+			return outcome{Kind: "error", Error: fmt.Sprintf("outbound stream frame %d: %v", i, err)}
+		}
+		if internalResponse == nil {
+			return outcome{Kind: "error", Error: fmt.Sprintf("outbound stream frame %d returned nil", i)}
+		}
+		clientFrame, err := inAdapter.TransformStream(ctx, internalResponse)
+		if err != nil {
+			return outcome{Kind: "error", Error: fmt.Sprintf("inbound stream frame %d: %v", i, err)}
+		}
+		frameEvents, err := parseSSEEvents(clientFrame)
+		if err != nil {
+			return outcome{Kind: "error", Error: fmt.Sprintf("parse client stream frame %d: %v", i, err)}
+		}
+		events = append(events, frameEvents...)
+	}
+	return outcome{Kind: "ok", Stream: true, Events: events}
+}
+
+func decodeUpstreamStreamData(raw json.RawMessage) ([]byte, error) {
+	if len(raw) == 0 || !json.Valid(raw) {
+		return nil, fmt.Errorf("missing or invalid JSON data")
+	}
+	var text string
+	if err := json.Unmarshal(raw, &text); err == nil {
+		return []byte(text), nil
+	}
+	return append([]byte(nil), raw...), nil
+}
+
+func parseSSEEvents(raw []byte) ([]streamEvent, error) {
+	var events []streamEvent
+	var eventName string
+	var dataLines []string
+	flush := func() {
+		if eventName != "" || dataLines != nil {
+			data := strings.Join(dataLines, "\n")
+			events = append(events, streamEvent{
+				Event: eventName,
+				Data:  normalizeStreamData([]byte(data)),
+			})
+		}
+		eventName = ""
+		dataLines = nil
+	}
+
+	for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+		if line == "" {
+			flush()
+			continue
+		}
+		if strings.HasPrefix(line, ":") {
+			continue
+		}
+		field, value, hasColon := strings.Cut(line, ":")
+		if !hasColon {
+			value = ""
+		}
+		value = strings.TrimPrefix(value, " ")
+		switch field {
+		case "event":
+			eventName = value
+		case "data":
+			dataLines = append(dataLines, value)
+		}
+	}
+	flush()
+	if len(events) == 0 {
+		return nil, fmt.Errorf("frame contained no SSE event or data field")
+	}
+	return events, nil
+}
+
+func normalizeStreamData(data []byte) json.RawMessage {
+	trimmed := bytes.TrimSpace(data)
+	if json.Valid(trimmed) {
+		return append(json.RawMessage(nil), trimmed...)
+	}
+	encoded, _ := json.Marshal(string(data))
+	return encoded
+}
+
 type oracleResult struct {
 	OK          bool            `json:"ok"`
 	Unsupported bool            `json:"unsupported"`
@@ -227,16 +382,20 @@ type oracleResult struct {
 	Method      string          `json:"method"`
 	Path        string          `json:"path"`
 	Body        json.RawMessage `json:"body"`
+	Events      []streamEvent   `json:"events"`
 }
 
 // runOracle 以子进程方式调用 oracle（stdin 一行 JSON -> stdout 一行 JSON）。
 func runOracle(ctx context.Context, bin string, s sample) outcome {
 	envelope := map[string]any{
-		"from":    s.Inbound,
-		"to":      s.Outbound,
-		"model":   s.Model,
-		"stream":  s.Stream,
-		"request": json.RawMessage(s.Request),
+		"side":              s.Side,
+		"from":              s.Inbound,
+		"to":                s.Outbound,
+		"model":             s.Model,
+		"stream":            s.Stream,
+		"request":           json.RawMessage(s.Request),
+		"upstream_response": json.RawMessage(s.UpstreamResponse),
+		"upstream_stream":   s.UpstreamStream,
 	}
 	payload, err := json.Marshal(envelope)
 	if err != nil {
@@ -263,8 +422,16 @@ func runOracle(ctx context.Context, bin string, s sample) outcome {
 	if !res.OK {
 		return outcome{Kind: "error", Error: res.Error}
 	}
+	if s.Stream {
+		for i, event := range res.Events {
+			if len(event.Data) == 0 || !json.Valid(event.Data) {
+				return outcome{Kind: "error", Error: fmt.Sprintf("oracle 返回非法 stream data at events[%d]", i)}
+			}
+		}
+		return outcome{Kind: "ok", Stream: true, Events: res.Events}
+	}
 	if len(res.Body) == 0 || !json.Valid(res.Body) {
-		return outcome{Kind: "error", Error: "oracle 返回空或非法 JSON 请求体"}
+		return outcome{Kind: "error", Error: "oracle 返回空或非法 JSON 响应体"}
 	}
 	return outcome{Kind: "ok", Method: res.Method, Path: res.Path, Body: res.Body}
 }
@@ -299,7 +466,7 @@ type reportOracle struct {
 	Outcome      outcome     `json:"outcome"`
 	Diff         []diffEntry `json:"diff,omitempty"`
 	EndpointDiff bool        `json:"endpoint_diff,omitempty"`
-	Registry     string      `json:"registry,omitempty"` // clean | registered | pending | stale | missing | mismatch | not_provided
+	Registry     string      `json:"registry,omitempty"` // clean | registered | stale | missing | mismatch | not_provided
 }
 
 // writeReport 把完整对照报告写到 CONFORMANCE_REPORT 指定的路径（CI 里作为

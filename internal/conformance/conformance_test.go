@@ -2,6 +2,7 @@ package conformance
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -33,21 +34,30 @@ func TestConformance(t *testing.T) {
 	for _, s := range samples {
 		s := s
 		t.Run(s.ID, func(t *testing.T) {
-			if s.Side != "request" {
+			if s.Side == "response" && !isResponseConformanceSample(s) {
 				report.Samples = append(report.Samples, reportSample{
 					ID: s.ID, Class: s.Class, Inbound: s.Inbound, Outbound: s.Outbound,
-					Side: s.Side, Note: "第二阶段样本，本阶段跳过",
+					Side: s.Side, Note: "该 phase-2 响应样本不属于当前 OpenAI Chat → Chat 切片，保持登记并跳过",
 				})
-				t.Skipf("side=%s（第二阶段执行）：%s", s.Side, s.Class)
+				t.Skipf("side=response 当前仅执行 OpenAI Chat → Chat：%s", s.ID)
 				return
 			}
 
-			ours := runOurs(ctx, s)
+			var ours outcome
+			if s.Side == "response" {
+				ours = runResponseOurs(ctx, s)
+			} else {
+				ours = runOurs(ctx, s)
+			}
 			rs := reportSample{
 				ID: s.ID, Class: s.Class, Inbound: s.Inbound, Outbound: s.Outbound,
-				Ours: &ours, Oracles: map[string]reportOracle{},
+				Side: s.Side, Ours: &ours, Oracles: map[string]reportOracle{},
 			}
-			if ours.Kind == "ok" {
+			if ours.Kind == "ok" && ours.Stream {
+				t.Logf("ours: ok stream events=%d", len(ours.Events))
+			} else if ours.Kind == "ok" && s.Side == "response" {
+				t.Logf("ours: ok response (%d bytes)", len(ours.Body))
+			} else if ours.Kind == "ok" {
 				t.Logf("ours: ok %s %s (%d bytes)", ours.Method, ours.Path, len(ours.Body))
 			} else {
 				t.Logf("ours: %s: %s", ours.Kind, truncateText(ours.Error, 300))
@@ -74,9 +84,6 @@ func TestConformance(t *testing.T) {
 				if checkErr != nil {
 					t.Errorf("%v", checkErr)
 				}
-				if status == "pending" {
-					t.Logf("警告：%s vs %s 仍处于 pending 校准状态，请在后续 PR 完成登记", s.ID, spec.Name)
-				}
 				if status == "stale" {
 					t.Logf("提示：%s vs %s 的登记条目已过期（当前无差异），可删除该条目", s.ID, spec.Name)
 				}
@@ -86,20 +93,52 @@ func TestConformance(t *testing.T) {
 	}
 }
 
-// compareOutcomes 计算双方都成功时的差异；任一方失败时返回空差异，
+// compareOutcomes 计算双方成功结果的差异；任一方失败时返回空差异，
 // 由登记簿以 outcome 形式对失败情形分类。
 func compareOutcomes(ours, orc outcome) ([]diffEntry, bool) {
 	if ours.Kind != "ok" || orc.Kind != "ok" {
 		return nil, false
 	}
+	endpointDiff := endpointString(ours) != "" && endpointString(orc) != "" && endpointString(ours) != endpointString(orc)
+	if ours.Stream || orc.Stream {
+		return compareStreamOutcomes(ours, orc), endpointDiff
+	}
 	a, errA := canonicalJSON(ours.Body)
 	b, errB := canonicalJSON(orc.Body)
 	if errA != nil || errB != nil {
-		return []diffEntry{{Path: "", Kind: "type_diff"}}, false
+		return []diffEntry{{Path: "", Kind: "type_diff"}}, endpointDiff
 	}
-	diffs := diffJSON(a, b)
-	endpointDiff := endpointString(ours) != "" && endpointString(orc) != "" && endpointString(ours) != endpointString(orc)
-	return diffs, endpointDiff
+	return diffJSON(a, b), endpointDiff
+}
+
+func compareStreamOutcomes(ours, orc outcome) []diffEntry {
+	var diffs []diffEntry
+	if ours.Stream != orc.Stream {
+		diffs = append(diffs, diffEntry{Path: "/stream", Kind: "value_diff"})
+	}
+	if len(ours.Events) != len(orc.Events) {
+		diffs = append(diffs, diffEntry{Path: "/events", Kind: "length_diff"})
+	}
+	limit := len(ours.Events)
+	if len(orc.Events) < limit {
+		limit = len(orc.Events)
+	}
+	for i := 0; i < limit; i++ {
+		if ours.Events[i].Event != orc.Events[i].Event {
+			diffs = append(diffs, diffEntry{Path: fmt.Sprintf("/events/%d/event", i), Kind: "value_diff"})
+		}
+		a, errA := canonicalJSON(ours.Events[i].Data)
+		b, errB := canonicalJSON(orc.Events[i].Data)
+		if errA != nil || errB != nil {
+			diffs = append(diffs, diffEntry{Path: fmt.Sprintf("/events/%d/data", i), Kind: "type_diff"})
+			continue
+		}
+		for _, diff := range diffJSON(a, b) {
+			diff.Path = fmt.Sprintf("/events/%d/data%s", i, diff.Path)
+			diffs = append(diffs, diff)
+		}
+	}
+	return diffs
 }
 
 func endpointString(o outcome) string {

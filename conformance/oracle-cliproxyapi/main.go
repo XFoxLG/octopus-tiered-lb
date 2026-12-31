@@ -2,7 +2,7 @@
 //
 // It exposes CLIProxyAPI's public SDK translation entry points
 // (sdk/translator + sdk/translator/builtin) as a small stdin/stdout CLI so the
-// Octopus conformance harness can compare the same request transformation
+// Octopus conformance harness can compare request and response transformations
 // across three independent implementations:
 //
 //	octopus (our engine)  vs  axonhub (primary oracle)  vs  cliproxyapi (secondary oracle)
@@ -20,6 +20,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -32,18 +33,31 @@ import (
 )
 
 type oracleInput struct {
-	From    string          `json:"from"`
-	To      string          `json:"to"`
-	Model   string          `json:"model"`
-	Stream  bool            `json:"stream"`
-	Request json.RawMessage `json:"request"`
+	Side             string                `json:"side"`
+	From             string                `json:"from"`
+	To               string                `json:"to"`
+	Model            string                `json:"model"`
+	Stream           bool                  `json:"stream"`
+	Request          json.RawMessage       `json:"request"`
+	UpstreamResponse json.RawMessage       `json:"upstream_response"`
+	UpstreamStream   []responseStreamFrame `json:"upstream_stream"`
+}
+
+type responseStreamFrame struct {
+	Data json.RawMessage `json:"data"`
+}
+
+type responseStreamEvent struct {
+	Event string          `json:"event,omitempty"`
+	Data  json.RawMessage `json:"data"`
 }
 
 type oracleOutput struct {
-	OK          bool            `json:"ok"`
-	Unsupported bool            `json:"unsupported,omitempty"`
-	Error       string          `json:"error,omitempty"`
-	Body        json.RawMessage `json:"body,omitempty"`
+	OK          bool                  `json:"ok"`
+	Unsupported bool                  `json:"unsupported,omitempty"`
+	Error       string                `json:"error,omitempty"`
+	Body        json.RawMessage       `json:"body,omitempty"`
+	Events      []responseStreamEvent `json:"events,omitempty"`
 }
 
 // mapFormat 把本仓库对拍词表（我方 inbound/outbound 命名）映射到
@@ -65,6 +79,9 @@ func mapFormat(name string) (sdktranslator.Format, bool) {
 }
 
 func run(in oracleInput) oracleOutput {
+	if in.Side == "response" {
+		return runResponse(in)
+	}
 	from, okFrom := mapFormat(in.From)
 	to, okTo := mapFormat(in.To)
 	if !okFrom || !okTo {
@@ -82,6 +99,65 @@ func run(in oracleInput) oracleOutput {
 		return oracleOutput{OK: false, Error: fmt.Sprintf("translation %s -> %s returned invalid JSON", in.From, in.To)}
 	}
 	return oracleOutput{OK: true, Body: json.RawMessage(translated)}
+}
+
+func runResponse(in oracleInput) oracleOutput {
+	upstreamFormat, okUpstream := mapFormat(in.To)
+	clientFormat, okClient := mapFormat(in.From)
+	if !okUpstream || !okClient {
+		return oracleOutput{OK: false, Unsupported: true}
+	}
+
+	ctx := context.Background()
+	if !in.Stream {
+		if len(in.UpstreamResponse) == 0 || !json.Valid(in.UpstreamResponse) {
+			return oracleOutput{OK: false, Error: "upstream_response is empty or invalid JSON"}
+		}
+		if !sdktranslator.HasNonStreamResponseTransformer(upstreamFormat, clientFormat) {
+			return oracleOutput{OK: false, Unsupported: true}
+		}
+		body := sdktranslator.TranslateNonStream(
+			ctx, upstreamFormat, clientFormat, in.Model, in.Request, in.Request, in.UpstreamResponse, nil,
+		)
+		if len(body) == 0 || !json.Valid(body) {
+			return oracleOutput{OK: false, Error: "non-stream response translator returned empty or invalid JSON"}
+		}
+		return oracleOutput{OK: true, Body: json.RawMessage(body)}
+	}
+
+	if !sdktranslator.HasStreamResponseTransformer(upstreamFormat, clientFormat) {
+		return oracleOutput{OK: false, Unsupported: true}
+	}
+	var state any
+	var events []responseStreamEvent
+	for i, frame := range in.UpstreamStream {
+		data, err := decodeResponseStreamData(frame.Data)
+		if err != nil {
+			return oracleOutput{OK: false, Error: fmt.Sprintf("upstream_stream[%d].data: %v", i, err)}
+		}
+		sseData := append([]byte("data: "), data...)
+		chunks := sdktranslator.TranslateStream(
+			ctx, upstreamFormat, clientFormat, in.Model, in.Request, in.Request, sseData, &state,
+		)
+		for _, chunk := range chunks {
+			if !json.Valid(chunk) {
+				return oracleOutput{OK: false, Error: fmt.Sprintf("stream translator returned invalid JSON at upstream_stream[%d]", i)}
+			}
+			events = append(events, responseStreamEvent{Data: json.RawMessage(chunk)})
+		}
+	}
+	return oracleOutput{OK: true, Events: events}
+}
+
+func decodeResponseStreamData(raw json.RawMessage) ([]byte, error) {
+	if len(raw) == 0 || !json.Valid(raw) {
+		return nil, fmt.Errorf("missing or invalid JSON data")
+	}
+	var text string
+	if err := json.Unmarshal(raw, &text); err == nil {
+		return []byte(text), nil
+	}
+	return append([]byte(nil), raw...), nil
 }
 
 func main() {

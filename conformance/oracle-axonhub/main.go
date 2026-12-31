@@ -1,9 +1,9 @@
 // Command oracle-axonhub is a test-only conformance oracle.
 //
-// It runs a request through AxonHub's llm transformer stack (inbound parse ->
-// unified llm.Request -> outbound serialize) and prints the resulting upstream
-// request body, so the Octopus conformance harness can diff three independent
-// implementations of the same protocol conversion:
+// It runs request fixtures through AxonHub's llm transformer stack and response
+// fixtures through its OpenAI upstream-to-client response transformers, so the
+// Octopus conformance harness can diff three independent implementations of the
+// same protocol conversion:
 //
 //	octopus (our engine)  vs  axonhub (primary oracle)  vs  cliproxyapi (secondary oracle)
 //
@@ -20,6 +20,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -30,6 +31,7 @@ import (
 
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
+	"github.com/looplj/axonhub/llm/streams"
 	"github.com/looplj/axonhub/llm/transformer"
 	txanthropic "github.com/looplj/axonhub/llm/transformer/anthropic"
 	txgemini "github.com/looplj/axonhub/llm/transformer/gemini"
@@ -45,20 +47,33 @@ const (
 )
 
 type oracleInput struct {
-	From    string          `json:"from"`
-	To      string          `json:"to"`
-	Model   string          `json:"model"`
-	Stream  bool            `json:"stream"`
-	Request json.RawMessage `json:"request"`
+	Side             string                `json:"side"`
+	From             string                `json:"from"`
+	To               string                `json:"to"`
+	Model            string                `json:"model"`
+	Stream           bool                  `json:"stream"`
+	Request          json.RawMessage       `json:"request"`
+	UpstreamResponse json.RawMessage       `json:"upstream_response"`
+	UpstreamStream   []responseStreamFrame `json:"upstream_stream"`
+}
+
+type responseStreamFrame struct {
+	Data json.RawMessage `json:"data"`
+}
+
+type responseStreamEvent struct {
+	Event string          `json:"event,omitempty"`
+	Data  json.RawMessage `json:"data"`
 }
 
 type oracleOutput struct {
-	OK          bool            `json:"ok"`
-	Unsupported bool            `json:"unsupported,omitempty"`
-	Error       string          `json:"error,omitempty"`
-	Method      string          `json:"method,omitempty"`
-	Path        string          `json:"path,omitempty"`
-	Body        json.RawMessage `json:"body,omitempty"`
+	OK          bool                  `json:"ok"`
+	Unsupported bool                  `json:"unsupported,omitempty"`
+	Error       string                `json:"error,omitempty"`
+	Method      string                `json:"method,omitempty"`
+	Path        string                `json:"path,omitempty"`
+	Body        json.RawMessage       `json:"body,omitempty"`
+	Events      []responseStreamEvent `json:"events,omitempty"`
 }
 
 // inboundPath 给出每种入站协议在真实网关里的请求路径，供需要从 URL 读取
@@ -116,6 +131,9 @@ func newOutbound(to string) (transformer.Outbound, bool, error) {
 }
 
 func run(in oracleInput) oracleOutput {
+	if in.Side == "response" {
+		return runResponse(in)
+	}
 	inbound, okIn := newInbound(in.From)
 	if !okIn {
 		return oracleOutput{OK: false, Unsupported: true}
@@ -169,6 +187,132 @@ func run(in oracleInput) oracleOutput {
 		Body:   json.RawMessage(body),
 	}
 }
+
+func runResponse(in oracleInput) oracleOutput {
+	if in.From != "openai_chat" || in.To != "chat" {
+		return oracleOutput{OK: false, Unsupported: true}
+	}
+
+	ctx := context.Background()
+	inbound := txopenai.NewInboundTransformer()
+	outbound, err := txopenai.NewOutboundTransformer(upstreamBaseURL, upstreamAPIKey)
+	if err != nil {
+		return oracleOutput{OK: false, Error: fmt.Sprintf("build chat response translator: %v", err)}
+	}
+
+	if !in.Stream {
+		if len(in.UpstreamResponse) == 0 || !json.Valid(in.UpstreamResponse) {
+			return oracleOutput{OK: false, Error: "upstream_response is empty or invalid JSON"}
+		}
+		internalResponse, err := outbound.TransformResponse(ctx, &httpclient.Response{
+			StatusCode: http.StatusOK,
+			Body:       in.UpstreamResponse,
+		})
+		if err != nil {
+			return oracleOutput{OK: false, Error: fmt.Sprintf("outbound response: %v", err)}
+		}
+		clientResponse, err := inbound.TransformResponse(ctx, internalResponse)
+		if err != nil {
+			return oracleOutput{OK: false, Error: fmt.Sprintf("inbound response: %v", err)}
+		}
+		if clientResponse == nil || len(clientResponse.Body) == 0 || !json.Valid(clientResponse.Body) {
+			return oracleOutput{OK: false, Error: "inbound returned an empty or invalid response body"}
+		}
+		return oracleOutput{OK: true, Body: json.RawMessage(clientResponse.Body)}
+	}
+
+	upstreamEvents := make([]*httpclient.StreamEvent, 0, len(in.UpstreamStream))
+	for i, frame := range in.UpstreamStream {
+		data, err := decodeResponseStreamData(frame.Data)
+		if err != nil {
+			return oracleOutput{OK: false, Error: fmt.Sprintf("upstream_stream[%d].data: %v", i, err)}
+		}
+		upstreamEvents = append(upstreamEvents, &httpclient.StreamEvent{Data: data})
+	}
+
+	upstreamStream := newSliceStream(upstreamEvents)
+	defer upstreamStream.Close()
+	internalStream, err := outbound.TransformStream(ctx, nil, upstreamStream)
+	if err != nil {
+		return oracleOutput{OK: false, Error: fmt.Sprintf("outbound stream: %v", err)}
+	}
+	if internalStream == nil {
+		return oracleOutput{OK: false, Error: "outbound stream returned nil"}
+	}
+	defer internalStream.Close()
+	clientStream, err := inbound.TransformStream(ctx, internalStream)
+	if err != nil {
+		return oracleOutput{OK: false, Error: fmt.Sprintf("inbound stream: %v", err)}
+	}
+	if clientStream == nil {
+		return oracleOutput{OK: false, Error: "inbound stream returned nil"}
+	}
+	defer clientStream.Close()
+
+	var events []responseStreamEvent
+	for clientStream.Next() {
+		event := clientStream.Current()
+		if event == nil {
+			return oracleOutput{OK: false, Error: "inbound stream returned a nil event"}
+		}
+		events = append(events, responseStreamEvent{
+			Event: event.Type,
+			Data:  normalizedResponseStreamData(event.Data),
+		})
+	}
+	if err := clientStream.Err(); err != nil {
+		return oracleOutput{OK: false, Error: fmt.Sprintf("read client stream: %v", err)}
+	}
+	return oracleOutput{OK: true, Events: events}
+}
+
+func decodeResponseStreamData(raw json.RawMessage) ([]byte, error) {
+	if len(raw) == 0 || !json.Valid(raw) {
+		return nil, fmt.Errorf("missing or invalid JSON data")
+	}
+	var text string
+	if err := json.Unmarshal(raw, &text); err == nil {
+		return []byte(text), nil
+	}
+	return append([]byte(nil), raw...), nil
+}
+
+func normalizedResponseStreamData(data []byte) json.RawMessage {
+	trimmed := bytes.TrimSpace(data)
+	if json.Valid(trimmed) {
+		return append(json.RawMessage(nil), trimmed...)
+	}
+	encoded, _ := json.Marshal(string(data))
+	return encoded
+}
+
+type sliceStream[T any] struct {
+	items []T
+	index int
+}
+
+func newSliceStream[T any](items []T) streams.Stream[T] {
+	return &sliceStream[T]{items: items}
+}
+
+func (s *sliceStream[T]) Next() bool {
+	if s.index >= len(s.items) {
+		return false
+	}
+	s.index++
+	return true
+}
+
+func (s *sliceStream[T]) Current() T {
+	if s.index == 0 {
+		var zero T
+		return zero
+	}
+	return s.items[s.index-1]
+}
+
+func (s *sliceStream[T]) Err() error { return nil }
+func (s *sliceStream[T]) Close() error { return nil }
 
 func requestPath(req *httpclient.Request) string {
 	if req.URL != "" {

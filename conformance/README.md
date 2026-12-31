@@ -1,7 +1,7 @@
 # 协议层三方对拍（conformance）
 
-本目录是 **Octopus 协议层三段式（v2.8.15 起）** 的对拍基建：同一份请求样本
-分别穿过三个独立实现，比较各自产出的上游请求体（三方差分）：
+本目录是 **Octopus 协议层三段式（v2.8.15 起）** 的对拍基建，使用同一份请求或响应样本
+分别穿过三个独立实现。请求样本比较各自产出的上游请求体，响应样本比较客户端响应 JSON 或按顺序排列的 SSE 事件与 data（三方差分）。
 
 | 角色 | 实现 | 形态 | 许可 |
 | --- | --- | --- | --- |
@@ -18,7 +18,7 @@
 conformance/
   README.md                 本文件
   deviations.json           偏差登记簿（未登记差异 = CI 红）
-  samples/*.json            黄金样本（request 方向一期执行；response 方向二期）
+  samples/*.json            黄金样本（request 与限定的 response 方向）
   oracle-axonhub/           主裁判 CLI（stdin/stdout JSON）
   oracle-cliproxyapi/       次裁判 CLI（stdin/stdout JSON）
 internal/conformance/       harness（纯 *_test.go + 一个占位 doc.go）
@@ -35,9 +35,11 @@ docs/conformance/audit/     四源经验审计笔记（new-api / higress / CLIPr
   角色、多轮 reasoning、文本形式工具调用、thinking signature 线形状、并行工具配对）。
 
 样本字段：`id`（= 文件名）、`class`、`side`（request/response）、`inbound`、
-`outbound`、`model`、`stream`、`source`（出处：issue / test / baseline）、
-`request`（原始入站请求体）。`side=response` 的样本标注 `phase: 2`，一期只登记
-不执行（响应方向的规范化对照在第二阶段启用）。
+`outbound`、`model`、`stream`、`source`（出处：issue / test / baseline / synthetic）、
+`request`（客户端请求体）。`side=response` 的样本标注 `phase: 2`，非流式响应体放在
+`upstream_response`，流式响应按顺序放在 `upstream_stream`，每个 `data` 可为 JSON 值或
+字符串（用于 `[DONE]`）。当前执行 OpenAI Chat → Chat 的合成非流式和 SSE 响应样本，
+其他 phase-2 响应样本仍保持登记状态。
 
 ## 运行方式
 
@@ -62,15 +64,11 @@ go test -count=1 -v ./internal/conformance/...
 
 ## 差异判定与登记簿
 
-- 双方都成功：对规范化 JSON（键排序、数字按值比较）做深度 diff，路径为 JSON
-  Pointer 风格；同时比较 `METHOD path` 端点。任何差异都需要在
-  `deviations.json` 登记（`outcome=diff` + 精确 `diff_paths`），否则 CI 红。
-- 一方失败：按 `ours_error_oracle_ok` / `ours_ok_oracle_error` / `both_error`
-  登记（错误文案不比较）。
+- 双方都成功：非流式响应对规范化 JSON（键排序、数字按值比较）做深度 diff。流式响应按顺序比较 SSE 事件名与规范化 data JSON，并保留终止帧差异。路径使用 JSON Pointer 风格；请求方向还比较 `METHOD path` 端点。任何差异都需要在 `deviations.json` 登记为 `outcome=diff` 并列出精确 `diff_paths`，否则 CI 红。
+- 一方失败：按 `ours_error_oracle_ok` / `ours_ok_oracle_error` / `both_error` 登记（错误文案不比较）。
 - oracle 缺该方向转换器：登记 `outcome=unsupported`（当前 4 条：CLIProxyAPI 无
   responses 出站、无 Claude→Claude）。
-- `outcome=pending`：首次校准未完成时的临时状态（CI 会告警），应尽快用
-  artifact 报告校准成 `diff`。
+- `outcome=pending` 已不再是有效值。未登记差异或未知 outcome 会使 CI 失败。若当前已无差异，旧 `outcome=diff` 条目会标记为 `stale` 并写入测试日志，单独不会使 CI 失败；仍有差异时，登记的 `diff_paths` 与 `endpoint_diff` 必须和当前观测精确一致，多登记的旧差异与漏登记的新差异都会使 CI 失败。
 
 校准流程：CI 跑红 → 下载 artifact `conformance-report.json` → 用其中
 `diff[].path|kind` 生成登记条目 → 重推分支 → 绿。
@@ -90,8 +88,6 @@ go test -count=1 -v ./internal/conformance/...
 
 ## 许可与出处
 
-- CLIProxyAPI（MIT）：以 Go module 依赖方式引入（`sdk/translator` +
-  `sdk/translator/builtin` 官方 SDK 入口），保留其版权与许可声明。
-- AxonHub（Apache-2.0）：以 Go module 依赖方式引入（`llm/transformer/...`），
-  保留 NOTICE/版权声明。
+- CLIProxyAPI（MIT）：以 Go module 依赖方式引入（`github.com/router-for-me/CLIProxyAPI/v8 v8.0.29`，`sdk/translator` + `sdk/translator/builtin` 官方 SDK 入口），保留其版权与许可声明。
+- AxonHub（Apache-2.0）：以 Go module 依赖方式引入（`github.com/looplj/axonhub/llm v0.0.0-20261014175143-1c695ac32a9a`，`llm/transformer/...`），保留 NOTICE/版权声明。
 - 两个 oracle 均为**测试期依赖**，不进入生产构建。
