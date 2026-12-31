@@ -1,0 +1,74 @@
+{
+  "id": "response-chat-to-anthropic-tool-nonstream",
+  "class": "response-tool",
+  "side": "response",
+  "phase": 2,
+  "inbound": "anthropic",
+  "outbound": "chat",
+  "model": "conformance-fixture-model",
+  "stream": false,
+  "source": {
+    "kind": "synthetic",
+    "note": "手工构造的 OpenAI Chat 非流式 tool_calls 响应，覆盖单个工具输入、tool_calls 终态和 usage，不来源于真实上游回包。"
+  },
+  "request": {
+    "model": "conformance-fixture-model",
+    "max_tokens": 64,
+    "stream": false,
+    "messages": [
+      {
+        "role": "user",
+        "content": "Look up the fixture value."
+      }
+    ],
+    "tools": [
+      {
+        "name": "lookup_value",
+        "description": "Look up one fixture value.",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "key": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "key"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ]
+  },
+  "upstream_response": {
+    "id": "chatcmpl-fixture-anthropic-tool-nonstream",
+    "object": "chat.completion",
+    "created": 1767139208,
+    "model": "conformance-fixture-model",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_fixture_lookup",
+              "type": "function",
+              "function": {
+                "name": "lookup_value",
+                "arguments": "{\"key\":\"status\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 14,
+      "completion_tokens": 4,
+      "total_tokens": 18
+    }
+  }
+}
