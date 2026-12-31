@@ -734,6 +734,21 @@
         "/usage/prompt_tokens_details|only_ours"
       ],
       "note": "CI run 53016139297 exact head 01204d7bf253a911b192dc04644766ecb84c770d; artifact zip SHA-256 01e270b104f072067fab115c966ed8ab2caa7346c3ba371dc66bde9db49d5c93; conformance-report.json SHA-256 fd65e14f80800a0fc061625045f198d27251a41d27e9ec0288bbdd90ac8b0013. Choice indexes, assistant text, independent stop/length finish reasons, and usage totals match. CLIProxyAPI omits the null prompt_tokens_details and completion_tokens_details that Octopus serializes. This records exact observed wire-shape differences only."
+    },
+    {
+      "sample": "response-chat-to-responses-tool-nonstream",
+      "oracle": "axonhub",
+      "outcome": "diff",
+      "diff_paths": [
+        "/usage/input_tokens_details/cache_write_tokens|only_oracle"
+      ],
+      "note": "CI run 53022146005 exact head 69583d57174f89eaca07e856a02f51928f46d1ae; artifact zip SHA-256 4b8c08bce6f21b32fd4fb20e409f09db888aabc8d09408cb1cc57a062083754a; conformance-report.json SHA-256 17e23f07499ad90146903a9478c3df4b6312baab4058fc36f8b4f25e942df54a. Octopus and AxonHub agree on the Responses function_call item ID/call_id, name, arguments, completed status, response status, and token totals. AxonHub additionally serializes input_tokens_details.cache_write_tokens=0. This is an exact observed wire-shape difference."
+    },
+    {
+      "sample": "response-chat-to-responses-tool-nonstream",
+      "oracle": "cliproxyapi",
+      "outcome": "unsupported",
+      "note": "The pinned CLIProxyAPI v8.0.29 SDK has no non-stream response transformer for Chat Completions upstream to OpenAI Responses client. The exact direction was reported unsupported by CI run 53022146005. See docs/conformance/audit/cliproxyapi-translation-matrix.md, section 3. This is a registered oracle capability gap, not a claim that Octopus failed."
     }
   ]
 }
