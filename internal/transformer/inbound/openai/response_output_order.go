@@ -1,9 +1,12 @@
 package openai
 
 import (
+	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/lingyuins/octopus/internal/transformer/model"
+	"github.com/samber/lo"
 )
 
 // Terminal snapshots can introduce images and function calls together. Their
@@ -93,4 +96,59 @@ func sortNativeResponseItems(items []ResponsesItem, message *model.Message) {
 	for pos, item := range native {
 		items[positions[pos]] = item
 	}
+}
+
+// responseItemsFromMessageOutputOrder renders text runs between source tool calls.
+// Anthropic non-stream responses retain these entries before flattening text.
+func responseItemsFromMessageOutputOrder(message *model.Message, termination model.TerminationMetadata) ([]ResponsesItem, error) {
+	items := make([]ResponsesItem, 0, len(message.ResponseOutputOrder))
+	var pendingText strings.Builder
+	flushText := func() {
+		if pendingText.Len() == 0 {
+			return
+		}
+		text := pendingText.String()
+		items = append(items, ResponsesItem{
+			ID:   generateItemID(),
+			Type: "message",
+			Role: "assistant",
+			Content: &ResponsesInput{Items: []ResponsesItem{{
+				Type:        "output_text",
+				Text:        &text,
+				Annotations: &[]ResponsesAnnotation{},
+			}}},
+			Status: lo.ToPtr("completed"),
+		})
+		pendingText.Reset()
+	}
+
+	for _, entry := range message.ResponseOutputOrder {
+		switch entry.Kind {
+		case model.ResponseOutputOrderText:
+			pendingText.WriteString(entry.Text)
+		case model.ResponseOutputOrderToolCall:
+			toolCallIndex := entry.ToolCallIndex
+			if toolCallIndex < 0 || toolCallIndex >= len(message.ToolCalls) {
+				return nil, fmt.Errorf("response output order references tool call index %d outside %d calls", toolCallIndex, len(message.ToolCalls))
+			}
+			flushText()
+			toolCall := message.ToolCalls[toolCallIndex]
+			itemID := toolCall.ID
+			if toolCall.ResponseItem != nil && toolCall.ResponseItem.ID != "" {
+				itemID = toolCall.ResponseItem.ID
+			}
+			items = append(items, ResponsesItem{
+				ID:        itemID,
+				Type:      "function_call",
+				CallID:    toolCall.ID,
+				Name:      toolCall.Function.Name,
+				Arguments: toolCall.Function.Arguments,
+				Status:    responseToolStatus(&toolCall, termination),
+			})
+		default:
+			return nil, fmt.Errorf("response output order contains unsupported kind %d", entry.Kind)
+		}
+	}
+	flushText()
+	return items, nil
 }
