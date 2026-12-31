@@ -172,8 +172,9 @@ func validateSample(s sample, file string) error {
 }
 
 func isResponseConformanceSample(s sample) bool {
-	return s.Side == "response" && s.Outbound == "chat" &&
-		(s.Inbound == "openai_chat" || s.Inbound == "openai_responses" || s.Inbound == "anthropic")
+	return s.Side == "response" &&
+		((s.Outbound == "chat" && (s.Inbound == "openai_chat" || s.Inbound == "openai_responses" || s.Inbound == "anthropic")) ||
+			(s.Outbound == "anthropic" && s.Inbound == "openai_responses"))
 }
 
 func inboundTypeByName(name string) (inbound.InboundType, bool) {

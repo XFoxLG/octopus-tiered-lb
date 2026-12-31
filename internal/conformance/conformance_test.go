@@ -37,9 +37,9 @@ func TestConformance(t *testing.T) {
 			if s.Side == "response" && !isResponseConformanceSample(s) {
 				report.Samples = append(report.Samples, reportSample{
 					ID: s.ID, Class: s.Class, Inbound: s.Inbound, Outbound: s.Outbound,
-					Side: s.Side, Note: "该 phase-2 响应样本不属于当前 Chat 上游 → OpenAI Chat/Anthropic 客户端切片，保持登记并跳过",
+					Side: s.Side, Note: "该 phase-2 响应方向尚未纳入当前对拍切片，保持登记并跳过",
 				})
-				t.Skipf("side=response 当前仅执行 Chat 上游 → OpenAI Chat/Anthropic 客户端：%s", s.ID)
+				t.Skipf("side=response 当前未执行该转换方向：%s", s.ID)
 				return
 			}
 
