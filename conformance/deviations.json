@@ -779,9 +779,9 @@
         "/events/6/event|value_diff",
         "/events/7/event|value_diff",
         "/events/7/data/output_index|only_oracle",
-        "/events/7/data/response/usage/input_tokens_details/cache_write_tokens|only_oracle"
+        "/events/7/data/response/usage|only_oracle"
       ],
-      "note": "CI run 53032451281 exact head e0cdec35124325ec2b247ffe3a2a4a4c9d9c68db; Actions artifact digest sha256:a9ec422a7c3ff3cac3ac48fa0d908b7cfa6ea832df762ef2997d3fb77a67b6c0. AxonHub produced a stream response for the synthetic Chat Completions tool-call frames. The exact-head report records the 15 JSON paths listed here. The tool call and completed argument string are present; remaining differences are event-name/shape fields, output_index and cache-write usage."
+      "note": "CI run 53032451281 exact head e0cdec35124325ec2b247ffe3a2a4a4c9d9c68db; Actions artifact digest sha256:a9ec422a7c3ff3cac3ac48fa0d908b7cfa6ea832df762ef2997d3fb77a67b6c0. AxonHub produced a stream response for the synthetic Chat Completions tool-call frames. The exact-head report records the 15 JSON paths listed here. The tool call and completed argument string are present; remaining differences are event-name/shape fields, output_index and cache-write usage. Recalibrated on exact head b9858fd0d9a0ed0aa07469f52832bffb61fedca1, Actions run 53034742562, artifact digest sha256:85c21b4bb0cb6da75b051ee9fec67ed36759ec11d89edc53cef5eb2eab50e6f0. The independent terminal usage frame moved the usage difference to /events/7/data/response/usage."
     },
     {
       "sample": "response-chat-to-responses-tool-stream",
@@ -818,10 +818,10 @@
         "/events/7/data/response/output/0/id|value_diff",
         "/events/7/data/response/tool_choice|only_oracle",
         "/events/7/data/response/tools|only_oracle",
-        "/events/7/data/response/usage/output_tokens_details|only_ours",
+        "/events/7/data/response/usage|only_oracle",
         "/events/7/data/sequence_number|value_diff"
       ],
-      "note": "CI run 53032451281 exact head e0cdec35124325ec2b247ffe3a2a4a4c9d9c68db; Actions artifact digest sha256:a9ec422a7c3ff3cac3ac48fa0d908b7cfa6ea832df762ef2997d3fb77a67b6c0. CLIProxyAPI produced a stream response for the synthetic Chat Completions tool-call frames. The exact-head report records the 32 JSON paths listed here. It preserves the tool call, completed arguments and usage; observed wire-shape differences include event names, sequence numbers, item ID prefix, optional response fields and usage details."
+      "note": "CI run 53032451281 exact head e0cdec35124325ec2b247ffe3a2a4a4c9d9c68db; Actions artifact digest sha256:a9ec422a7c3ff3cac3ac48fa0d908b7cfa6ea832df762ef2997d3fb77a67b6c0. CLIProxyAPI produced a stream response for the synthetic Chat Completions tool-call frames. The exact-head report records the 32 JSON paths listed here. It preserves the tool call, completed arguments and usage; observed wire-shape differences include event names, sequence numbers, item ID prefix, optional response fields and usage details. Recalibrated on exact head b9858fd0d9a0ed0aa07469f52832bffb61fedca1, Actions run 53034742562, artifact digest sha256:85c21b4bb0cb6da75b051ee9fec67ed36759ec11d89edc53cef5eb2eab50e6f0. The independent terminal usage frame moved the usage difference to /events/7/data/response/usage."
     }
   ]
 }
