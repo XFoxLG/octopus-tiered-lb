@@ -65,7 +65,7 @@ go test -count=1 -v ./internal/conformance/...
 
 - 双方都成功：非流式响应对规范化 JSON（键排序、数字按值比较）做深度 diff。流式响应按顺序比较 SSE 事件名与规范化 data JSON，并保留终止帧差异。路径使用 JSON Pointer 风格；请求方向还比较 `METHOD path` 端点。任何差异都需要在 `deviations.json` 登记为 `outcome=diff` 并列出精确 `diff_paths`，否则 CI 红。
 - 一方失败：按 `ours_error_oracle_ok` / `ours_ok_oracle_error` / `both_error` 登记（错误文案不比较）。
-- oracle 缺该方向转换器：登记 `outcome=unsupported`。截至 2026-12-31，CLIProxyAPI 在 `deviations.json` 中有 6 个样本级 unsupported 条目，覆盖 Claude→Claude 请求转换缺失、样本矩阵中部分 X→OpenAI Responses 请求转换缺失，以及 Chat Completions 上游→OpenAI Responses 客户端非流响应转换缺失。它们是明确的裁判能力边界，不表示 Octopus 失败。
+- oracle 缺该方向转换器：登记 `outcome=unsupported`。截至 2026-12-31，CLIProxyAPI 在 `deviations.json` 中有 5 个样本级 unsupported 条目：Claude→Claude 请求转换缺失（`baseline-anthropic-to-anthropic`、`scenario-thinking-budget-vs-max-tokens`），以及 X→OpenAI Responses 请求转换缺失（`baseline-anthropic-to-responses`、`baseline-chat-to-responses`、`baseline-responses-to-responses`）。Chat Completions 上游→OpenAI Responses 客户端的非流响应转换已由 CI 实测为可执行，其 8 项 wire-shape 差异登记在 `deviations.json`。这些 unsupported 条目表示裁判能力边界，不表示 Octopus 失败。
 - `outcome=pending` 已不再是有效值。未登记差异或未知 outcome 会使 CI 失败。若当前已无差异，旧 `outcome=diff` 条目会标记为 `stale` 并写入测试日志，单独不会使 CI 失败；仍有差异时，登记的 `diff_paths` 与 `endpoint_diff` 必须和当前观测精确一致，多登记的旧差异与漏登记的新差异都会使 CI 失败。
 
 校准流程：CI 跑红 → 下载 artifact `conformance-report.json` → 用其中

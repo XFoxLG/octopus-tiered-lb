@@ -747,8 +747,18 @@
     {
       "sample": "response-chat-to-responses-tool-nonstream",
       "oracle": "cliproxyapi",
-      "outcome": "unsupported",
-      "note": "The pinned CLIProxyAPI v8.0.29 SDK has no non-stream response transformer for Chat Completions upstream to OpenAI Responses client. The exact direction was reported unsupported by CI run 53022146005. See docs/conformance/audit/cliproxyapi-translation-matrix.md, section 3. This is a registered oracle capability gap, not a claim that Octopus failed."
+      "outcome": "diff",
+      "note": "CI run 53030342696 exact head 8492060450e9756f0c99801c9eccf830ae2a5236; Actions artifact digest sha256:79fc1f6f15a66d6029b0c669d7577c4e3b629c44c78631b5fc1129098ed14ddf. After correcting the response-transformer capability-check argument order, CLIProxyAPI produced a non-stream response for Chat Completions upstream to OpenAI Responses client. The exact-head run observed the eight JSON paths listed here, so this sample is supported with wire-shape differences rather than unsupported.",
+      "diff_paths": [
+        "/background|only_oracle",
+        "/error|only_oracle",
+        "/incomplete_details|only_oracle",
+        "/output/0/id|value_diff",
+        "/tool_choice|only_oracle",
+        "/tools|only_oracle",
+        "/usage/input_tokens_details|only_ours",
+        "/usage/output_tokens_details|only_ours"
+      ]
     }
   ]
 }
