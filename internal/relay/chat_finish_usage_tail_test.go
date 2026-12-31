@@ -13,9 +13,17 @@ import (
 )
 
 func TestAnthropicMessagesReceivesChatUsageOnlyTail(t *testing.T) {
-	const terminalStream = "data: {\"id\":\"cached-usage-fixture\",\"object\":\"chat.completion.chunk\",\"model\":\"fixture\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\n" +
-		"data: {\"id\":\"cached-usage-fixture\",\"object\":\"chat.completion.chunk\",\"model\":\"fixture\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"cached usage answer\"},\"finish_reason\":null}]}\n\n" +
-		"data: {\"id\":\"cached-usage-fixture\",\"object\":\"chat.completion.chunk\",\"model\":\"fixture\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
+	const terminalStream = `data: {"id":"cached-usage-fixture","object":"chat.completion.chunk","model":"fixture","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
+
+data: {"id":"cached-usage-fixture","object":"chat.completion.chunk","model":"fixture","choices":[{"index":0,"delta":{"content":"cached usage answer"},"finish_reason":null}]}
+
+data: {"id":"cached-usage-fixture","object":"chat.completion.chunk","model":"fixture","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+`
+
+	const usageOnlyTail = `data: {"id":"cached-usage-fixture","object":"chat.completion.chunk","model":"fixture","choices":[],"usage":{"prompt_tokens":18,"completion_tokens":11,"total_tokens":29,"prompt_tokens_details":{"cached_tokens":7}}}
+
+`
 
 	for _, tc := range []struct {
 		name      string
@@ -23,13 +31,19 @@ func TestAnthropicMessagesReceivesChatUsageOnlyTail(t *testing.T) {
 		wantUsage bool
 	}{
 		{
-			name: "usage-only tail before done",
-			tail: "data: {\"id\":\"cached-usage-fixture\",\"object\":\"chat.completion.chunk\",\"model\":\"fixture\",\"choices\":[],\"usage\":{\"prompt_tokens\":18,\"completion_tokens\":11,\"total_tokens\":29,\"prompt_tokens_details\":{\"cached_tokens\":7}}}\n\n" +
-				"data: [DONE]\n\n",
+			name:      "usage-only tail before done",
+			tail:      usageOnlyTail + `data: [DONE]
+
+`,
 			wantUsage: true,
 		},
 		{
 			name: "finish chunk followed by clean EOF",
+		},
+		{
+			name:      "usage-only tail followed by clean EOF without done",
+			tail:      usageOnlyTail,
+			wantUsage: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
