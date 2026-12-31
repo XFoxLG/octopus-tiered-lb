@@ -1,4 +1,4 @@
-import type { ChannelAttempt, RelayLog, RelayLogDetail } from '../../../api/endpoints/log.ts';
+import type { ChannelAttempt, RelayLog, RelayLogDetail, RelayNetworkDiagnostics } from '../../../api/endpoints/log.ts';
 import { inferCapabilities, type CapabilityType } from '../group/capabilities.ts';
 import { isSuspectFakeStreamSignature } from '../../../lib/fake-stream.ts';
 
@@ -63,6 +63,32 @@ export function formatLogTPS(tokens: number, timeMs: number, estimated: boolean)
         formattedTps = tps.toFixed(2);
     }
     return `${estimated ? '≈' : ''}${formattedTps} tk/s`;
+}
+
+const taskTransports = new Set<string>([
+    'catie_tasks',
+    'lupi_image_tasks',
+    'pipi_image_tasks',
+    'sub2api_image_tasks',
+]);
+
+export function isTaskTransport(transport: string | undefined | null): boolean {
+    return typeof transport === 'string' && taskTransports.has(transport);
+}
+
+/** Duration from upstream's first effective output to its terminal event. */
+export function resolveOutputPhaseDurationMs(
+    network: Pick<RelayNetworkDiagnostics, 'first_effective_output_at' | 'terminal_at'> | null | undefined,
+): number {
+    const firstOutputAt = network?.first_effective_output_at;
+    const terminalAt = network?.terminal_at;
+    if (
+        typeof firstOutputAt !== 'number' || !Number.isFinite(firstOutputAt) || firstOutputAt <= 0 ||
+        typeof terminalAt !== 'number' || !Number.isFinite(terminalAt) || terminalAt <= firstOutputAt
+    ) {
+        return 0;
+    }
+    return terminalAt - firstOutputAt;
 }
 
 export interface RelayLogFirstTokenMilestones {
