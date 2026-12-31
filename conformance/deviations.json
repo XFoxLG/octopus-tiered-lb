@@ -822,6 +822,107 @@
         "/events/7/data/sequence_number|value_diff"
       ],
       "note": "Earlier exact-head run 53032451281 on e0cdec35124325ec2b247ffe3a2a4a4c9d9c68db recorded this synthetic stream as supported with 32 wire-shape differences. Latest exact-head conformance run 53035347776 on 6e3b7a59e61e2abb33246a1ff7f4dcc2c6a692e0 passed and produced artifact digest sha256:3dfa65e13211c5bde33f57df1f0c7cea66b0e29b5763f622eeaa20eb3a585d2e. The current terminal usage difference is the whole response.usage object at /events/7/data/response/usage|only_oracle. The tool call, completed arguments and usage are preserved; the other registered paths capture event names, sequence numbers, item IDs and optional response fields."
+    },
+    {
+      "sample": "response-anthropic-to-responses-tool-nonstream",
+      "oracle": "axonhub",
+      "outcome": "diff",
+      "diff_paths": [
+        "/output/1/id|value_diff",
+        "/usage/input_tokens_details/cache_write_tokens|only_oracle"
+      ],
+      "note": "PR #157 exact head 9ca2cd821353e890fb90d7d2fb82d949039a98e0; run 53047556372; artifact digest sha256:d90759c5c8f5ace7327c7656918aed076dc95dd691cf84030b164efa96121f62; report SHA-256 66b12bbde14d33baa91eb0b55d73b894d4682dc4ea0ad4d2f69d6fde1cca7f6c. Both implementations emit function_call then message for this fixture. The generated message item IDs differ, and AxonHub adds input_tokens_details.cache_write_tokens=0."
+    },
+    {
+      "sample": "response-anthropic-to-responses-tool-nonstream",
+      "oracle": "cliproxyapi",
+      "outcome": "diff",
+      "diff_paths": [
+        "/background|only_oracle",
+        "/created_at|value_diff",
+        "/error|only_oracle",
+        "/incomplete_details|only_oracle",
+        "/output/0/arguments|only_ours",
+        "/output/0/call_id|only_ours",
+        "/output/0/content|only_oracle",
+        "/output/0/id|value_diff",
+        "/output/0/name|only_ours",
+        "/output/0/role|only_oracle",
+        "/output/0/type|value_diff",
+        "/output/1/arguments|only_oracle",
+        "/output/1/call_id|only_oracle",
+        "/output/1/content|only_ours",
+        "/output/1/id|value_diff",
+        "/output/1/name|only_oracle",
+        "/output/1/role|only_ours",
+        "/output/1/type|value_diff",
+        "/tool_choice|only_oracle",
+        "/tools|only_oracle",
+        "/usage/output_tokens_details/reasoning_tokens|only_ours"
+      ],
+      "note": "PR #157 exact head 9ca2cd821353e890fb90d7d2fb82d949039a98e0; run 53047556372; artifact digest sha256:d90759c5c8f5ace7327c7656918aed076dc95dd691cf84030b164efa96121f62; report SHA-256 66b12bbde14d33baa91eb0b55d73b894d4682dc4ea0ad4d2f69d6fde1cca7f6c. CLIProxyAPI emits the Anthropic text message before the function_call. The 21 registered paths record ordering, item schema/IDs, response metadata and usage wire-shape differences."
+    },
+    {
+      "sample": "response-anthropic-to-responses-tool-stream",
+      "oracle": "axonhub",
+      "outcome": "diff",
+      "diff_paths": [
+        "/events/0/event|value_diff",
+        "/events/0/data/output_index|only_oracle",
+        "/events/0/data/response/usage|only_oracle",
+        "/events/1/event|value_diff",
+        "/events/1/data/output_index|only_oracle",
+        "/events/1/data/response/usage|only_oracle",
+        "/events/2/event|value_diff",
+        "/events/2/data/item/arguments|only_oracle",
+        "/events/3/event|value_diff",
+        "/events/4/event|value_diff",
+        "/events/4/data/call_id|only_oracle",
+        "/events/4/data/name|only_oracle",
+        "/events/5/event|value_diff",
+        "/events/6/event|value_diff",
+        "/events/6/data/output_index|only_oracle",
+        "/events/6/data/response/usage/input_tokens_details/cache_write_tokens|only_oracle"
+      ],
+      "note": "PR #157 exact head 9ca2cd821353e890fb90d7d2fb82d949039a98e0; run 53047556372; artifact digest sha256:d90759c5c8f5ace7327c7656918aed076dc95dd691cf84030b164efa96121f62; report SHA-256 66b12bbde14d33baa91eb0b55d73b894d4682dc4ea0ad4d2f69d6fde1cca7f6c. Octopus and AxonHub both produce seven response events. The exact differences cover event names, optional output indexes/usage, and tool argument/name/call_id fields."
+    },
+    {
+      "sample": "response-anthropic-to-responses-tool-stream",
+      "oracle": "cliproxyapi",
+      "outcome": "diff",
+      "diff_paths": [
+        "/events/0/event|value_diff",
+        "/events/0/data/response/background|only_oracle",
+        "/events/0/data/response/created_at|value_diff",
+        "/events/0/data/response/error|only_oracle",
+        "/events/0/data/sequence_number|value_diff",
+        "/events/1/event|value_diff",
+        "/events/1/data/response/created_at|value_diff",
+        "/events/1/data/sequence_number|value_diff",
+        "/events/2/event|value_diff",
+        "/events/2/data/item/arguments|only_oracle",
+        "/events/2/data/item/id|value_diff",
+        "/events/2/data/sequence_number|value_diff",
+        "/events/3/event|value_diff",
+        "/events/3/data/content_index|only_ours",
+        "/events/3/data/item_id|value_diff",
+        "/events/3/data/sequence_number|value_diff",
+        "/events/4/event|value_diff",
+        "/events/4/data/item_id|value_diff",
+        "/events/4/data/sequence_number|value_diff",
+        "/events/5/event|value_diff",
+        "/events/5/data/item/id|value_diff",
+        "/events/5/data/sequence_number|value_diff",
+        "/events/6/event|value_diff",
+        "/events/6/data/response/background|only_oracle",
+        "/events/6/data/response/created_at|value_diff",
+        "/events/6/data/response/error|only_oracle",
+        "/events/6/data/response/output/0/id|value_diff",
+        "/events/6/data/response/tool_choice|only_oracle",
+        "/events/6/data/response/tools|only_oracle",
+        "/events/6/data/sequence_number|value_diff"
+      ],
+      "note": "PR #157 exact head 9ca2cd821353e890fb90d7d2fb82d949039a98e0; run 53047556372; artifact digest sha256:d90759c5c8f5ace7327c7656918aed076dc95dd691cf84030b164efa96121f62; report SHA-256 66b12bbde14d33baa91eb0b55d73b894d4682dc4ea0ad4d2f69d6fde1cca7f6c. The CLIProxyAPI adapter returns an SSE response with the same event count as Octopus; 30 exact wire-shape differences are registered."
     }
   ]
 }
