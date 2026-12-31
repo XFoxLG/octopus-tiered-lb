@@ -57,7 +57,7 @@ func TestAnthropicMessagesReceivesChatUsageOnlyTail(t *testing.T) {
 				t.Fatalf("message_stop count = %d, want 1: %s", got, output)
 			}
 			if tc.wantUsage {
-				for _, field := range []string{`\"input_tokens\":11`, `\"output_tokens\":11`, `\"cache_read_input_tokens\":7`} {
+				for _, field := range []string{`"input_tokens":11`, `"output_tokens":11`, `"cache_read_input_tokens":7`} {
 					if !strings.Contains(output, field) {
 						t.Fatalf("final Anthropic usage lacks %s: %s", field, output)
 					}
