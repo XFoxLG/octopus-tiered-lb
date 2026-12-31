@@ -712,6 +712,28 @@
         "/events/2/data/type|value_diff"
       ],
       "note": "run 52981220863 exact head 01dfd847fa764a2c31db72a2f8d954ef829c2cf8; conformance-report.json SHA-256 42e41dd70549d16e424586b0b31adcd7718af31ba6f3dda73c3182f963107372. Octopus emits the supplied refusal text as an Anthropic text block and maps the content_filter terminal to stop_reason=refusal. CLIProxyAPI emits no refusal text and reports end_turn. The fixture has no provider refusal category or explanation, so it does not synthesize stop_details. This records observed output only."
+    },
+    {
+      "sample": "response-chat-to-chat-multichoice",
+      "oracle": "axonhub",
+      "outcome": "diff",
+      "diff_paths": [
+        "/choices/0/logprobs|only_oracle",
+        "/choices/1/logprobs|only_oracle",
+        "/usage/completion_tokens_details|value_diff",
+        "/usage/prompt_tokens_details|value_diff"
+      ],
+      "note": "CI run 53016139297 exact head 01204d7bf253a911b192dc04644766ecb84c770d; artifact zip SHA-256 01e270b104f072067fab115c966ed8ab2caa7346c3ba371dc66bde9db49d5c93; conformance-report.json SHA-256 fd65e14f80800a0fc061625045f198d27251a41d27e9ec0288bbdd90ac8b0013. Octopus and AxonHub preserve both choice indexes, assistant text, independent stop/length finish reasons, and usage totals. AxonHub adds logprobs:null on each choice and zero-valued prompt/completion token detail objects where Octopus serializes those detail objects as null. This records exact observed wire-shape differences only."
+    },
+    {
+      "sample": "response-chat-to-chat-multichoice",
+      "oracle": "cliproxyapi",
+      "outcome": "diff",
+      "diff_paths": [
+        "/usage/completion_tokens_details|only_ours",
+        "/usage/prompt_tokens_details|only_ours"
+      ],
+      "note": "CI run 53016139297 exact head 01204d7bf253a911b192dc04644766ecb84c770d; artifact zip SHA-256 01e270b104f072067fab115c966ed8ab2caa7346c3ba371dc66bde9db49d5c93; conformance-report.json SHA-256 fd65e14f80800a0fc061625045f198d27251a41d27e9ec0288bbdd90ac8b0013. Choice indexes, assistant text, independent stop/length finish reasons, and usage totals match. CLIProxyAPI omits the null prompt_tokens_details and completion_tokens_details that Octopus serializes. This records exact observed wire-shape differences only."
     }
   ]
 }
