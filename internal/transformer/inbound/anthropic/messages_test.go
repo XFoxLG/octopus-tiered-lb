@@ -421,3 +421,238 @@ func TestMessagesInboundAggregationPreservesResponseTermination(t *testing.T) {
 		t.Fatal("response-level terminal marker was lost during aggregation")
 	}
 }
+
+func TestMessagesInboundTransformStreamBuffersInterleavedToolArguments(t *testing.T) {
+	inbound := &MessagesInbound{}
+	thinking := "Checking both requested values."
+	content := "I will check the status and format the region."
+	trailingContent := "The tool results are being prepared."
+	chunks := []*model.InternalLLMResponse{
+		{
+			Object: "chat.completion.chunk",
+			ID:     "chatcmpl-fixture-interleaved-tools",
+			Model:  "conformance-fixture-model",
+			Choices: []model.Choice{{
+				Index: 0,
+				Delta: &model.Message{Role: "assistant", ReasoningContent: &thinking},
+			}},
+		},
+		{
+			Object: "chat.completion.chunk",
+			Choices: []model.Choice{{
+				Index: 0,
+				Delta: &model.Message{Content: model.MessageContent{Content: &content}},
+			}},
+		},
+		{
+			Object: "chat.completion.chunk",
+			Choices: []model.Choice{{
+				Index: 0,
+				Delta: &model.Message{ToolCalls: []model.ToolCall{{
+					Index: 0,
+					ID:    "call_fixture_lookup_status",
+					Type:  "function",
+					Function: model.FunctionCall{
+						Name:      "lookup_value",
+						Arguments: `{"key":"status"`,
+					},
+				}}},
+			}},
+		},
+		{
+			Object: "chat.completion.chunk",
+			Choices: []model.Choice{{
+				Index: 0,
+				Delta: &model.Message{ToolCalls: []model.ToolCall{{
+					Index: 1,
+					ID:    "call_fixture_format_region",
+					Type:  "function",
+					Function: model.FunctionCall{
+						Name:      "format_value",
+						Arguments: `{"region":"north","style":"`,
+					},
+				}}},
+			}},
+		},
+		{
+			Object: "chat.completion.chunk",
+			Choices: []model.Choice{{
+				Index: 0,
+				Delta: &model.Message{Content: model.MessageContent{Content: &trailingContent}},
+			}},
+		},
+		{
+			Object: "chat.completion.chunk",
+			Choices: []model.Choice{{
+				Index: 0,
+				Delta: &model.Message{ToolCalls: []model.ToolCall{{
+					Index:    0,
+					Function: model.FunctionCall{Arguments: `}`},
+				}}},
+			}},
+		},
+		{
+			Object: "chat.completion.chunk",
+			Choices: []model.Choice{{
+				Index: 0,
+				Delta: &model.Message{ToolCalls: []model.ToolCall{{
+					Index:    1,
+					Function: model.FunctionCall{Arguments: `compact"}`},
+				}}},
+			}},
+		},
+	}
+
+	var earlyOutput strings.Builder
+	for _, chunk := range chunks {
+		payload, err := inbound.TransformStream(context.Background(), chunk)
+		if err != nil {
+			t.Fatalf("TransformStream() error = %v", err)
+		}
+		earlyOutput.Write(payload)
+	}
+	if strings.Contains(earlyOutput.String(), `"type":"tool_use"`) {
+		t.Fatal("tool blocks should wait until all interleaved arguments can be emitted in order")
+	}
+
+	finishReason := "tool_calls"
+	finishPayload, err := inbound.TransformStream(context.Background(), &model.InternalLLMResponse{
+		Object: "chat.completion.chunk",
+		Choices: []model.Choice{{
+			Index:        0,
+			FinishReason: &finishReason,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("finish tool calls: %v", err)
+	}
+	usagePayload, err := inbound.TransformStream(context.Background(), &model.InternalLLMResponse{
+		Object: "chat.completion.chunk",
+		Usage:  &model.Usage{PromptTokens: 20, CompletionTokens: 19, TotalTokens: 39},
+	})
+	if err != nil {
+		t.Fatalf("usage tail: %v", err)
+	}
+	donePayload, err := inbound.TransformStream(context.Background(), &model.InternalLLMResponse{Object: "[DONE]"})
+	if err != nil {
+		t.Fatalf("finish stream: %v", err)
+	}
+
+	toolPayload := string(finishPayload) + string(usagePayload) + string(donePayload)
+	firstTool := strings.Index(toolPayload, `"id":"call_fixture_lookup_status"`)
+	secondTool := strings.Index(toolPayload, `"id":"call_fixture_format_region"`)
+	if firstTool < 0 || secondTool < 0 || firstTool >= secondTool {
+		t.Fatalf("tool blocks are missing or out of order: %s", toolPayload)
+	}
+	trailingText := strings.Index(toolPayload, `"text":"The tool results are being prepared."`)
+	if trailingText <= secondTool {
+		t.Fatalf("content received after tool calls was reordered: %s", toolPayload)
+	}
+	if !strings.Contains(toolPayload, `"partial_json":"{\"key\":\"status\"}"`) ||
+		!strings.Contains(toolPayload, `"partial_json":"{\"region\":\"north\",\"style\":\"compact\"}"`) {
+		t.Fatalf("interleaved arguments were not kept with their tool call: %s", toolPayload)
+	}
+	if !strings.Contains(toolPayload, `"stop_reason":"tool_use"`) ||
+		!strings.Contains(toolPayload, `"input_tokens":20`) ||
+		!strings.Contains(toolPayload, `"output_tokens":19`) ||
+		!strings.Contains(toolPayload, `"type":"message_stop"`) {
+		t.Fatalf("terminal usage or message stop is missing: %s", toolPayload)
+	}
+
+	response, err := inbound.GetInternalResponse(context.Background())
+	if err != nil {
+		t.Fatalf("GetInternalResponse() error = %v", err)
+	}
+	if response == nil || len(response.Choices) != 1 || len(response.Choices[0].Message.ToolCalls) != 2 {
+		t.Fatalf("aggregated tool calls = %#v, want two calls", response)
+	}
+	calls := response.Choices[0].Message.ToolCalls
+	if calls[0].ID != "call_fixture_lookup_status" || calls[0].Function.Arguments != `{"key":"status"}` {
+		t.Fatalf("tool call 0 = %+v, want lookup status arguments", calls[0])
+	}
+	if calls[1].ID != "call_fixture_format_region" || calls[1].Function.Arguments != `{"region":"north","style":"compact"}` {
+		t.Fatalf("tool call 1 = %+v, want format region arguments", calls[1])
+	}
+}
+
+func TestMessagesInboundTransformStreamOrdersToolBlocksByIndex(t *testing.T) {
+	inbound := &MessagesInbound{}
+	chunks := []*model.InternalLLMResponse{
+		{
+			Object: "chat.completion.chunk",
+			Choices: []model.Choice{{
+				Index: 0,
+				Delta: &model.Message{ToolCalls: []model.ToolCall{{
+					Index: 1,
+					ID:    "call_index_one",
+					Type:  "function",
+					Function: model.FunctionCall{
+						Name:      "second_tool",
+						Arguments: `{"position":1}`,
+					},
+				}}},
+			}},
+		},
+		{
+			Object: "chat.completion.chunk",
+			Choices: []model.Choice{{
+				Index: 0,
+				Delta: &model.Message{ToolCalls: []model.ToolCall{{
+					Index: 0,
+					ID:    "call_index_zero",
+					Type:  "function",
+					Function: model.FunctionCall{
+						Name:      "first_tool",
+						Arguments: `{"position":0}`,
+					},
+				}}},
+			}},
+		},
+	}
+
+	var output strings.Builder
+	for _, chunk := range chunks {
+		payload, err := inbound.TransformStream(context.Background(), chunk)
+		if err != nil {
+			t.Fatalf("TransformStream() error = %v", err)
+		}
+		output.Write(payload)
+	}
+
+	finishReason := "tool_calls"
+	finishPayload, err := inbound.TransformStream(context.Background(), &model.InternalLLMResponse{
+		Object: "chat.completion.chunk",
+		Choices: []model.Choice{{
+			Index:        0,
+			FinishReason: &finishReason,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("finish tool calls: %v", err)
+	}
+	output.Write(finishPayload)
+	donePayload, err := inbound.TransformStream(context.Background(), &model.InternalLLMResponse{Object: "[DONE]"})
+	if err != nil {
+		t.Fatalf("finish stream: %v", err)
+	}
+	output.Write(donePayload)
+
+	streamOutput := output.String()
+	firstTool := strings.Index(streamOutput, `"id":"call_index_zero"`)
+	secondTool := strings.Index(streamOutput, `"id":"call_index_one"`)
+	if firstTool < 0 || secondTool < 0 || firstTool >= secondTool {
+		t.Fatalf("tool blocks do not follow tool indexes: %s", streamOutput)
+	}
+
+	response, err := inbound.GetInternalResponse(context.Background())
+	if err != nil {
+		t.Fatalf("GetInternalResponse() error = %v", err)
+	}
+	if response == nil || len(response.Choices) != 1 || len(response.Choices[0].Message.ToolCalls) != 2 {
+		t.Fatalf("aggregated tool calls = %#v, want two calls", response)
+	}
+	calls := response.Choices[0].Message.ToolCalls
+	if calls[0].ID != "call_index_zero" || calls[1].ID != "call_index_one" {
+		t.Fatalf("aggregated tool order = [%q %q], want index order [call_index_zero call_index_one]", calls[0].ID, calls[1].ID)
+	}
+}

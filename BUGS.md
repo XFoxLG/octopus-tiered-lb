@@ -49,3 +49,23 @@
 - 结果：RelayLog 可能将无效协议响应记录为成功，与 Key Health 实际判定不一致。
 - 状态：已修复。已配置 endpoint 的 Key Health 将最终协议 verdict 传入对应的系统探测生命周期。`TestConfiguredKeyHealthRecordsFinalProtocolOutcome` 覆盖 malformed JSON、缺失终态和成功终态。
 - 验证：`go test -count=1 ./internal/helper ./internal/task` 和 `go test -count=1 -tags=jsoniter ./internal/helper ./internal/task` 均通过。`go vet ./internal/helper ./internal/task`、`go vet -tags=jsoniter ./internal/helper ./internal/task` 与 `git diff --check` 均通过。
+
+## PRO02-STREAM-01 交错工具参数在 Anthropic SSE 中串入错误 block
+
+- 触发路径：`response-chat-to-anthropic-thinking-multi-tool-stream` 先发送 tool index 0 与 index 1 的参数首片，再交错发送 index 0 与 index 1 的参数续片。
+- 实际结果：Octopus 关闭 index 0 的 `tool_use` block 后，把该工具的 `}` 续片发送到 index 1 block。最终 index 0 输入只有 `{"key":"status"`，index 1 输入被拼成 `{"region":"north","style":"}compact"}`。CLIProxyAPI oracle 按 index 正确合并两组参数。
+- 影响范围：Chat 上游到 Anthropic Messages 客户端的流式工具响应，路径位于 `internal/transformer/inbound/anthropic/messages.go` 的 `TransformStream`。
+- 证据：PR #178 初始 head `85e8409eb56cd987840df013da7303a763799793`，Linux Actions run `53202786158`。Artifact digest 为 `1ee907f82b1a782c7f82ba0c8f9a26c00f0bd20de2ea335c884536cc7f5bbb69`，下载报告 SHA-256 为 `8906dfda0ba95a1313c695221e098650e481bbb76b3984128b05080818e0cba8`。没有生产设置或 provider 请求。
+- 修复：候选先缓冲工具调用后的内容至上游终态，再于首个工具块位置按 index 升序输出工具及完整参数。
+- 验证：默认和 `jsoniter` 下的 Anthropic/conformance 包测试、`go vet`、`gofmt -d` 与 `git diff --check` 通过。精确 head 的 Linux Actions 待完成。
+- 状态：候选已修复，本地验证通过，最终 Actions 待验证。
+
+## PRO02-STREAM-02 首片乱序时 Anthropic SSE 工具块与聚合顺序不一致
+
+- 触发路径：Chat 上游先发送 tool index 1 的首片，再发送 index 0 的首片，之后以 `tool_calls` 终止。
+- 实际结果：SSE `tool_use` block 按首片到达顺序输出为 index 1、index 0；同一适配器聚合内部响应时按 index 升序输出为 index 0、index 1。
+- 影响范围：Chat 上游到 Anthropic Messages 客户端的流式多工具响应，路径位于 `internal/transformer/inbound/anthropic/messages.go` 的 pending block 缓冲与刷新。
+- 证据：reviewer 对候选 head `85e8409eb56cd987840df013da7303a763799793` 的只读代码复核；现有测试覆盖 index 0 首片先到，未覆盖 index 1 首片先到。待新增回归与最终 exact-head Actions 验证。
+- 修复：多个工具调用作为首个工具位置上的一组缓冲，刷新时按 index 升序输出。
+- 验证：`TestMessagesInboundTransformStreamOrdersToolBlocksByIndex` 以 index 1 先到、index 0 后到断言 SSE 与聚合响应顺序一致；默认和 `jsoniter` 下的 Anthropic/conformance 包测试、`go vet`、`gofmt -d` 与 `git diff --check` 通过。精确 head 的 Linux Actions 待完成。
+- 状态：候选已修复，本地验证通过，最终 Actions 待验证。

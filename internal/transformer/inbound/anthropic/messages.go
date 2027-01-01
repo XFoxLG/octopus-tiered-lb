@@ -3,6 +3,7 @@ package anthropic
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/lingyuins/octopus/internal/transformer"
@@ -14,12 +15,23 @@ import (
 	"github.com/samber/lo"
 )
 
+type pendingAnthropicStreamBlock struct {
+	kind      string
+	text      strings.Builder
+	signature strings.Builder
+	tools     []*pendingAnthropicToolCall
+}
+
+type pendingAnthropicToolCall struct {
+	index     int
+	fragments []model.ToolCall
+}
+
 type MessagesInbound struct {
 	// Stream state tracking
 	hasStarted                bool
 	hasTextContentStarted     bool
 	hasThinkingContentStarted bool
-	hasToolContentStarted     bool
 	hasRefusalContent         bool
 	hasFinished               bool
 	messageStopped            bool
@@ -29,7 +41,9 @@ type MessagesInbound struct {
 	stopReason                *string
 	stopSequence              *string
 	lastUsage                 *Usage
-	toolCallIndices           map[int]bool // Track which tool call indices we've seen
+	pendingBlocks             []*pendingAnthropicStreamBlock
+	pendingToolBlock          *pendingAnthropicStreamBlock
+	pendingToolCalls          map[int]*pendingAnthropicToolCall
 	inputToken                int64
 
 	// Stream chunks storage for aggregation
@@ -603,28 +617,16 @@ func (i *MessagesInbound) TransformStream(ctx context.Context, stream *model.Int
 		events = append(events, formatSSEEvent("message_start", data))
 	}
 
+	if len(i.pendingBlocks) > 0 {
+		return i.transformPendingStream(stream)
+	}
+
 	// Process the current chunk
 	if len(stream.Choices) > 0 {
 		choice := stream.Choices[0]
 
 		// Handle reasoning content (thinking) delta
 		if choice.Delta != nil && choice.Delta.ReasoningContent != nil && *choice.Delta.ReasoningContent != "" {
-			// If the tool content has started before the thinking content, we need to stop it
-			if i.hasToolContentStarted {
-				i.hasToolContentStarted = false
-
-				stopEvent := StreamEvent{
-					Type:  "content_block_stop",
-					Index: &i.contentIndex,
-				}
-				data, err := transformer.Marshal(stopEvent)
-				if err != nil {
-					return nil, fmt.Errorf("failed to marshal content_block_stop event: %w", err)
-				}
-				events = append(events, formatSSEEvent("content_block_stop", data))
-
-				i.contentIndex++
-			}
 
 			// Generate content_block_start if this is the first thinking content
 			if !i.hasThinkingContentStarted {
@@ -698,23 +700,6 @@ func (i *MessagesInbound) TransformStream(ctx context.Context, stream *model.Int
 				i.contentIndex++
 			}
 
-			// If the tool content has started before the content block, we need to stop it
-			if i.hasToolContentStarted {
-				i.hasToolContentStarted = false
-
-				stopEvent := StreamEvent{
-					Type:  "content_block_stop",
-					Index: &i.contentIndex,
-				}
-				data, err := transformer.Marshal(stopEvent)
-				if err != nil {
-					return nil, fmt.Errorf("failed to marshal content_block_stop event: %w", err)
-				}
-				events = append(events, formatSSEEvent("content_block_stop", data))
-
-				i.contentIndex++
-			}
-
 			// Generate content_block_start if this is the first content
 			if !i.hasTextContentStarted {
 				i.hasTextContentStarted = true
@@ -769,22 +754,6 @@ func (i *MessagesInbound) TransformStream(ctx context.Context, stream *model.Int
 				i.contentIndex++
 			}
 
-			if i.hasToolContentStarted {
-				i.hasToolContentStarted = false
-
-				stopEvent := StreamEvent{
-					Type:  "content_block_stop",
-					Index: &i.contentIndex,
-				}
-				data, err := transformer.Marshal(stopEvent)
-				if err != nil {
-					return nil, fmt.Errorf("failed to marshal refusal tool content_block_stop event: %w", err)
-				}
-				events = append(events, formatSSEEvent("content_block_stop", data))
-
-				i.contentIndex++
-			}
-
 			if !i.hasTextContentStarted {
 				i.hasTextContentStarted = true
 
@@ -819,121 +788,34 @@ func (i *MessagesInbound) TransformStream(ctx context.Context, stream *model.Int
 			events = append(events, formatSSEEvent("content_block_delta", data))
 		}
 
-		// Handle tool calls
+		// Handle tool calls. Anthropic content blocks must stay sequential, so
+		// buffer tool inputs until the upstream tool_calls terminal is known.
 		if choice.Delta != nil && len(choice.Delta.ToolCalls) > 0 {
-			// If the thinking content has started before the tool content, we need to stop it
 			if i.hasThinkingContentStarted {
 				i.hasThinkingContentStarted = false
-
-				stopEvent := StreamEvent{
-					Type:  "content_block_stop",
-					Index: &i.contentIndex,
-				}
+				stopEvent := StreamEvent{Type: "content_block_stop", Index: &i.contentIndex}
 				data, err := transformer.Marshal(stopEvent)
 				if err != nil {
 					return nil, fmt.Errorf("failed to marshal content_block_stop event: %w", err)
 				}
 				events = append(events, formatSSEEvent("content_block_stop", data))
-
 				i.contentIndex++
 			}
-
-			// If the text content has started before the tool content, we need to stop it
 			if i.hasTextContentStarted {
 				i.hasTextContentStarted = false
-
-				stopEvent := StreamEvent{
-					Type:  "content_block_stop",
-					Index: &i.contentIndex,
-				}
+				stopEvent := StreamEvent{Type: "content_block_stop", Index: &i.contentIndex}
 				data, err := transformer.Marshal(stopEvent)
 				if err != nil {
 					return nil, fmt.Errorf("failed to marshal content_block_stop event: %w", err)
 				}
 				events = append(events, formatSSEEvent("content_block_stop", data))
-
 				i.contentIndex++
-			}
-
-			// Initialize tool call index tracking if needed
-			if i.toolCallIndices == nil {
-				i.toolCallIndices = make(map[int]bool)
 			}
 
 			for _, deltaToolCall := range choice.Delta.ToolCalls {
-				toolCallIndex := deltaToolCall.Index
-
-				// Initialize tool call if it doesn't exist
-				if !i.toolCallIndices[toolCallIndex] {
-					// Start a new tool use block, we should stop the previous tool use block
-					if toolCallIndex > 0 {
-						stopEvent := StreamEvent{
-							Type:  "content_block_stop",
-							Index: &i.contentIndex,
-						}
-						data, err := transformer.Marshal(stopEvent)
-						if err != nil {
-							return nil, fmt.Errorf("failed to marshal content_block_stop event: %w", err)
-						}
-						events = append(events, formatSSEEvent("content_block_stop", data))
-
-						i.contentIndex++
-					}
-
-					i.toolCallIndices[toolCallIndex] = true
-					i.hasToolContentStarted = true
-
-					startEvent := StreamEvent{
-						Type:  "content_block_start",
-						Index: &i.contentIndex,
-						ContentBlock: &MessageContentBlock{
-							Type:  "tool_use",
-							ID:    deltaToolCall.ID,
-							Name:  &deltaToolCall.Function.Name,
-							Input: transformer.RawMessage("{}"),
-						},
-					}
-					data, err := transformer.Marshal(startEvent)
-					if err != nil {
-						return nil, fmt.Errorf("failed to marshal content_block_start event: %w", err)
-					}
-					events = append(events, formatSSEEvent("content_block_start", data))
-
-					// If the tool call has arguments, we need to generate a content_block_delta
-					if deltaToolCall.Function.Arguments != "" {
-						deltaEvent := StreamEvent{
-							Type:  "content_block_delta",
-							Index: &i.contentIndex,
-							Delta: &StreamDelta{
-								Type:        lo.ToPtr("input_json_delta"),
-								PartialJSON: &deltaToolCall.Function.Arguments,
-							},
-						}
-						data, err := transformer.Marshal(deltaEvent)
-						if err != nil {
-							return nil, fmt.Errorf("failed to marshal content_block_delta event: %w", err)
-						}
-						events = append(events, formatSSEEvent("content_block_delta", data))
-					}
-				} else {
-					// Generate content_block_delta for input_json_delta
-					deltaEvent := StreamEvent{
-						Type:  "content_block_delta",
-						Index: &i.contentIndex,
-						Delta: &StreamDelta{
-							Type:        lo.ToPtr("input_json_delta"),
-							PartialJSON: &deltaToolCall.Function.Arguments,
-						},
-					}
-					data, err := transformer.Marshal(deltaEvent)
-					if err != nil {
-						return nil, fmt.Errorf("failed to marshal content_block_delta event: %w", err)
-					}
-					events = append(events, formatSSEEvent("content_block_delta", data))
-				}
+				i.bufferToolCallDelta(deltaToolCall)
 			}
 		}
-
 		// Handle finish reason. Internal termination metadata takes precedence
 		// over the OpenAI-shaped fallback so native Anthropic clients retain
 		// pause_turn, refusal, stop_sequence, and context-window semantics.
@@ -945,7 +827,7 @@ func (i *MessagesInbound) TransformStream(ctx context.Context, stream *model.Int
 			i.setStreamTermination(termination, choice.FinishReason)
 
 			// Only emit content_block_stop if a content block is currently open
-			if i.hasTextContentStarted || i.hasThinkingContentStarted || i.hasToolContentStarted {
+			if i.hasTextContentStarted || i.hasThinkingContentStarted {
 				stopEvent := StreamEvent{
 					Type:  "content_block_stop",
 					Index: &i.contentIndex,
@@ -970,6 +852,13 @@ func (i *MessagesInbound) TransformStream(ctx context.Context, stream *model.Int
 		}
 		i.setStreamTermination(termination, nil)
 	}
+	if i.hasFinished && len(i.pendingBlocks) > 0 {
+		pendingEvents, err := i.flushPendingStreamBlocks()
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, pendingEvents...)
+	}
 
 	// Chat usage-only tail chunks arrive after finish_reason. Keep the terminal
 	// events pending until [DONE] so message_delta carries the final usage.
@@ -978,16 +867,226 @@ func (i *MessagesInbound) TransformStream(ctx context.Context, stream *model.Int
 		return nil, nil
 	}
 
-	// Join events with newlines for SSE format
-	result := make([]byte, 0)
-	for idx, event := range events {
-		if idx > 0 {
-			result = append(result, '\n')
-		}
-		result = append(result, event...)
+	return joinSSEEvents(events), nil
+}
+
+func (i *MessagesInbound) bufferToolCallDelta(delta model.ToolCall) {
+	if i.pendingToolCalls == nil {
+		i.pendingToolCalls = make(map[int]*pendingAnthropicToolCall)
 	}
 
-	return result, nil
+	toolCall := i.pendingToolCalls[delta.Index]
+	if toolCall == nil {
+		toolCall = &pendingAnthropicToolCall{index: delta.Index}
+		i.pendingToolCalls[delta.Index] = toolCall
+		if i.pendingToolBlock == nil {
+			i.pendingToolBlock = &pendingAnthropicStreamBlock{kind: "tools"}
+			i.pendingBlocks = append(i.pendingBlocks, i.pendingToolBlock)
+		}
+		i.pendingToolBlock.tools = append(i.pendingToolBlock.tools, toolCall)
+	}
+	toolCall.fragments = append(toolCall.fragments, delta)
+}
+
+func (i *MessagesInbound) bufferPendingText(kind, text string) {
+	if last := len(i.pendingBlocks) - 1; last >= 0 && i.pendingBlocks[last].kind == kind {
+		i.pendingBlocks[last].text.WriteString(text)
+		return
+	}
+
+	block := &pendingAnthropicStreamBlock{kind: kind}
+	block.text.WriteString(text)
+	i.pendingBlocks = append(i.pendingBlocks, block)
+}
+
+func (i *MessagesInbound) bufferPendingThinkingSignature(signature string) {
+	var block *pendingAnthropicStreamBlock
+	if last := len(i.pendingBlocks) - 1; last >= 0 && i.pendingBlocks[last].kind == "thinking" {
+		block = i.pendingBlocks[last]
+	} else {
+		block = &pendingAnthropicStreamBlock{kind: "thinking"}
+		i.pendingBlocks = append(i.pendingBlocks, block)
+	}
+	block.signature.WriteString(signature)
+}
+
+func (i *MessagesInbound) transformPendingStream(stream *model.InternalLLMResponse) ([]byte, error) {
+	var events [][]byte
+	var finishReason *string
+	var termination model.TerminationMetadata
+
+	if len(stream.Choices) > 0 {
+		choice := stream.Choices[0]
+		if choice.Delta != nil {
+			delta := choice.Delta
+			if delta.ReasoningContent != nil && *delta.ReasoningContent != "" {
+				i.bufferPendingText("thinking", *delta.ReasoningContent)
+			}
+			if delta.ReasoningSignature != nil && *delta.ReasoningSignature != "" {
+				i.bufferPendingThinkingSignature(*delta.ReasoningSignature)
+			}
+			if delta.Content.Content != nil && *delta.Content.Content != "" {
+				i.bufferPendingText("text", *delta.Content.Content)
+			}
+			if delta.Refusal != "" {
+				i.hasRefusalContent = true
+				i.bufferPendingText("text", delta.Refusal)
+			}
+			for _, toolCall := range delta.ToolCalls {
+				i.bufferToolCallDelta(toolCall)
+			}
+		}
+		finishReason = choice.FinishReason
+		termination = choice.Termination
+	}
+
+	if !i.hasFinished && (finishReason != nil || termination.HasCause()) {
+		if i.hasRefusalContent && refusalSupersedesCompletion(termination, finishReason) {
+			termination.Cause = model.TerminationCauseRefusal
+		}
+		i.setStreamTermination(termination, finishReason)
+	}
+	if !i.hasFinished && stream.Termination.HasCause() {
+		termination = stream.Termination
+		if i.hasRefusalContent && refusalSupersedesCompletion(termination, nil) {
+			termination.Cause = model.TerminationCauseRefusal
+		}
+		i.setStreamTermination(termination, nil)
+	}
+
+	if i.hasFinished {
+		pendingEvents, err := i.flushPendingStreamBlocks()
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, pendingEvents...)
+	}
+	return joinSSEEvents(events), nil
+}
+
+func (i *MessagesInbound) flushPendingStreamBlocks() ([][]byte, error) {
+	events := make([][]byte, 0, len(i.pendingBlocks)*3)
+	appendEvent := func(event StreamEvent) error {
+		data, err := transformer.Marshal(event)
+		if err != nil {
+			return fmt.Errorf("failed to marshal pending %s event: %w", event.Type, err)
+		}
+		events = append(events, formatSSEEvent(event.Type, data))
+		return nil
+	}
+
+	for _, block := range i.pendingBlocks {
+		index := i.contentIndex
+		switch block.kind {
+		case "thinking":
+			if err := appendEvent(StreamEvent{
+				Type:  "content_block_start",
+				Index: &index,
+				ContentBlock: &MessageContentBlock{
+					Type:      "thinking",
+					Thinking:  lo.ToPtr(""),
+					Signature: lo.ToPtr(""),
+				},
+			}); err != nil {
+				return nil, err
+			}
+			if block.text.Len() > 0 || block.signature.Len() > 0 {
+				thinking := block.text.String()
+				if err := appendEvent(StreamEvent{
+					Type:  "content_block_delta",
+					Index: &index,
+					Delta: &StreamDelta{Type: lo.ToPtr("thinking_delta"), Thinking: &thinking},
+				}); err != nil {
+					return nil, err
+				}
+			}
+			if block.signature.Len() > 0 {
+				signature := block.signature.String()
+				if err := appendEvent(StreamEvent{
+					Type:  "content_block_delta",
+					Index: &index,
+					Delta: &StreamDelta{Type: lo.ToPtr("signature_delta"), Signature: &signature},
+				}); err != nil {
+					return nil, err
+				}
+			}
+		case "text":
+			if err := appendEvent(StreamEvent{
+				Type:  "content_block_start",
+				Index: &index,
+				ContentBlock: &MessageContentBlock{
+					Type: "text",
+					Text: lo.ToPtr(""),
+				},
+			}); err != nil {
+				return nil, err
+			}
+			text := block.text.String()
+			if err := appendEvent(StreamEvent{
+				Type:  "content_block_delta",
+				Index: &index,
+				Delta: &StreamDelta{Type: lo.ToPtr("text_delta"), Text: &text},
+			}); err != nil {
+				return nil, err
+			}
+		case "tools":
+			sort.Slice(block.tools, func(left, right int) bool {
+				return block.tools[left].index < block.tools[right].index
+			})
+			for _, toolCall := range block.tools {
+				var id string
+				var nameBuilder, argumentsBuilder strings.Builder
+				for _, fragment := range toolCall.fragments {
+					if fragment.ID != "" {
+						id = fragment.ID
+					}
+					nameBuilder.WriteString(fragment.Function.Name)
+					argumentsBuilder.WriteString(fragment.Function.Arguments)
+				}
+				name := nameBuilder.String()
+				toolIndex := i.contentIndex
+				if err := appendEvent(StreamEvent{
+					Type:  "content_block_start",
+					Index: &toolIndex,
+					ContentBlock: &MessageContentBlock{
+						Type:  "tool_use",
+						ID:    id,
+						Name:  &name,
+						Input: transformer.RawMessage("{}"),
+					},
+				}); err != nil {
+					return nil, err
+				}
+				if argumentsBuilder.Len() > 0 {
+					arguments := argumentsBuilder.String()
+					if err := appendEvent(StreamEvent{
+						Type:  "content_block_delta",
+						Index: &toolIndex,
+						Delta: &StreamDelta{Type: lo.ToPtr("input_json_delta"), PartialJSON: &arguments},
+					}); err != nil {
+						return nil, err
+					}
+				}
+				if err := appendEvent(StreamEvent{Type: "content_block_stop", Index: &toolIndex}); err != nil {
+					return nil, err
+				}
+				i.contentIndex++
+			}
+			continue
+		default:
+			return nil, fmt.Errorf("unknown pending Anthropic stream block %q", block.kind)
+		}
+
+		if err := appendEvent(StreamEvent{Type: "content_block_stop", Index: &index}); err != nil {
+			return nil, err
+		}
+		i.contentIndex++
+	}
+
+	i.pendingBlocks = nil
+	i.pendingToolBlock = nil
+	i.pendingToolCalls = nil
+	return events, nil
 }
 
 func (i *MessagesInbound) finishStream() ([]byte, error) {
@@ -1398,6 +1497,17 @@ func mergeToolCall(toolCalls []model.ToolCall, delta model.ToolCall) []model.Too
 }
 
 // formatSSEEvent 格式化为完整的 SSE 事件格式
+func joinSSEEvents(events [][]byte) []byte {
+	result := make([]byte, 0)
+	for index, event := range events {
+		if index > 0 {
+			result = append(result, '\n')
+		}
+		result = append(result, event...)
+	}
+	return result
+}
+
 func formatSSEEvent(eventType string, data []byte) []byte {
 	return []byte(fmt.Sprintf("event:%s\ndata:%s\n\n", eventType, string(data)))
 }
