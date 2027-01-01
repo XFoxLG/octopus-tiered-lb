@@ -326,11 +326,11 @@ func TestSaveLogUsageEstimatesRespectResponseTrust(t *testing.T) {
 		return response
 	}
 	testCases := []struct {
-		name        string
-		response    *transformerModel.InternalLLMResponse
-		err         error
-		usageState     string
-		attemptMode    model.AttemptStatus
+		name          string
+		response      *transformerModel.InternalLLMResponse
+		err           error
+		usageState    string
+		attemptMode   model.AttemptStatus
 		wantEstimates bool
 	}{
 		{
@@ -355,7 +355,7 @@ func TestSaveLogUsageEstimatesRespectResponseTrust(t *testing.T) {
 			attemptMode: model.AttemptCancelled,
 		},
 		{
-			name: "provider failure with partial usage",
+			name:     "provider failure with partial usage",
 			response: incompleteResponse(),
 			err: providerTerminalFailureError(transformerModel.TerminationMetadata{
 				Cause: transformerModel.TerminationCauseError, ProviderReason: "server_error", Detail: "fixture provider failure",
