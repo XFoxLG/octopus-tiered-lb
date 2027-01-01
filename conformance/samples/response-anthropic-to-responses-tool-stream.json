@@ -1,0 +1,110 @@
+{
+  "id": "response-anthropic-to-responses-tool-stream",
+  "class": "response-stream-tool-call",
+  "side": "response",
+  "phase": 2,
+  "inbound": "openai_responses",
+  "outbound": "anthropic",
+  "model": "conformance-fixture-model",
+  "stream": true,
+  "source": {
+    "kind": "synthetic",
+    "note": "手工构造的 Anthropic Messages SSE tool_use 序列，用于核对 OpenAI Responses 客户端的工具 item、参数增量、终态和 usage，不来源于真实上游回包。"
+  },
+  "request": {
+    "model": "conformance-fixture-model",
+    "input": "Look up the fixture status.",
+    "stream": true,
+    "tools": [
+      {
+        "type": "function",
+        "name": "lookup_status",
+        "description": "Look up one fixture status.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "key": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "key"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ],
+    "tool_choice": "required"
+  },
+  "upstream_stream": [
+    {
+      "event": "message_start",
+      "data": {
+        "type": "message_start",
+        "message": {
+          "id": "msg_fixture_anthropic_responses_tool_stream",
+          "type": "message",
+          "role": "assistant",
+          "content": [],
+          "model": "conformance-fixture-model",
+          "stop_reason": null,
+          "stop_sequence": null,
+          "usage": {
+            "input_tokens": 14,
+            "output_tokens": 1
+          }
+        }
+      }
+    },
+    {
+      "event": "content_block_start",
+      "data": {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {
+          "type": "tool_use",
+          "id": "toolu_fixture_status_stream",
+          "name": "lookup_status",
+          "input": {}
+        }
+      }
+    },
+    {
+      "event": "content_block_delta",
+      "data": {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "input_json_delta",
+          "partial_json": "{\"key\":\"status\"}"
+        }
+      }
+    },
+    {
+      "event": "content_block_stop",
+      "data": {
+        "type": "content_block_stop",
+        "index": 0
+      }
+    },
+    {
+      "event": "message_delta",
+      "data": {
+        "type": "message_delta",
+        "delta": {
+          "stop_reason": "tool_use",
+          "stop_sequence": null
+        },
+        "usage": {
+          "output_tokens": 7
+        }
+      }
+    },
+    {
+      "event": "message_stop",
+      "data": {
+        "type": "message_stop"
+      }
+    }
+  ]
+}

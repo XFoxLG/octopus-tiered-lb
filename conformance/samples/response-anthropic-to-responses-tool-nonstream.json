@@ -1,0 +1,63 @@
+{
+  "id": "response-anthropic-to-responses-tool-nonstream",
+  "class": "response-tool-call",
+  "side": "response",
+  "phase": 2,
+  "inbound": "openai_responses",
+  "outbound": "anthropic",
+  "model": "conformance-fixture-model",
+  "stream": false,
+  "source": {
+    "kind": "synthetic",
+    "note": "手工构造的 Anthropic Messages 非流式 tool_use 响应，用于核对 OpenAI Responses 客户端的消息、工具调用、终态和 usage，不来源于真实上游回包。"
+  },
+  "request": {
+    "model": "conformance-fixture-model",
+    "input": "Look up the fixture status.",
+    "stream": false,
+    "tools": [
+      {
+        "type": "function",
+        "name": "lookup_status",
+        "description": "Look up one fixture status.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "key": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "key"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ],
+    "tool_choice": "required"
+  },
+  "upstream_response": {
+    "id": "msg_fixture_anthropic_responses_tool_nonstream",
+    "type": "message",
+    "role": "assistant",
+    "model": "conformance-fixture-model",
+    "content": [
+      {
+        "type": "text",
+        "text": "Checking the fixture status."
+      },
+      {
+        "type": "tool_use",
+        "id": "toolu_fixture_status_nonstream",
+        "name": "lookup_status",
+        "input": {"key":"status"}
+      }
+    ],
+    "stop_reason": "tool_use",
+    "stop_sequence": null,
+    "usage": {
+      "input_tokens": 14,
+      "output_tokens": 7
+    }
+  }
+}
