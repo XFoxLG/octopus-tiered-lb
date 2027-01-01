@@ -1,0 +1,254 @@
+{
+  "id": "response-chat-to-anthropic-thinking-multi-tool-stream",
+  "class": "response-stream",
+  "side": "response",
+  "phase": 2,
+  "inbound": "anthropic",
+  "outbound": "chat",
+  "model": "conformance-fixture-model",
+  "stream": true,
+  "source": {
+    "kind": "synthetic",
+    "note": "手工构造的 OpenAI Chat SSE 帧，包含 thinking、正文和两个交错分片的工具调用，随后发送 tool_calls 终态、独立 usage 帧与 [DONE]，不来源于真实上游回包。"
+  },
+  "request": {
+    "model": "conformance-fixture-model",
+    "max_tokens": 128,
+    "stream": true,
+    "thinking": {
+      "type": "enabled",
+      "budget_tokens": 64
+    },
+    "messages": [
+      {
+        "role": "user",
+        "content": "Look up the status and format the region."
+      }
+    ],
+    "tools": [
+      {
+        "name": "lookup_value",
+        "description": "Look up one fixture value.",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "key": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "key"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "format_value",
+        "description": "Format one fixture value.",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "region": {
+              "type": "string"
+            },
+            "style": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "region",
+            "style"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ]
+  },
+  "upstream_stream": [
+    {
+      "data": {
+        "id": "chatcmpl-fixture-anthropic-thinking-multi-tool-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139210,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "role": "assistant"
+            },
+            "finish_reason": null
+          }
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-anthropic-thinking-multi-tool-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139210,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "reasoning_content": "Checking both requested values."
+            },
+            "finish_reason": null
+          }
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-anthropic-thinking-multi-tool-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139210,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "content": "I will check the status and format the region."
+            },
+            "finish_reason": null
+          }
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-anthropic-thinking-multi-tool-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139210,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 0,
+                  "id": "call_fixture_lookup_status",
+                  "type": "function",
+                  "function": {
+                    "name": "lookup_value",
+                    "arguments": "{\"key\":\"status\""
+                  }
+                }
+              ]
+            },
+            "finish_reason": null
+          }
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-anthropic-thinking-multi-tool-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139210,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 1,
+                  "id": "call_fixture_format_region",
+                  "type": "function",
+                  "function": {
+                    "name": "format_value",
+                    "arguments": "{\"region\":\"north\",\"style\":\""
+                  }
+                }
+              ]
+            },
+            "finish_reason": null
+          }
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-anthropic-thinking-multi-tool-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139210,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "}"
+                  }
+                }
+              ]
+            },
+            "finish_reason": null
+          }
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-anthropic-thinking-multi-tool-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139210,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 1,
+                  "function": {
+                    "arguments": "compact\"}"
+                  }
+                }
+              ]
+            },
+            "finish_reason": null
+          }
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-anthropic-thinking-multi-tool-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139210,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {},
+            "finish_reason": "tool_calls"
+          }
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-anthropic-thinking-multi-tool-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139210,
+        "model": "conformance-fixture-model",
+        "choices": [],
+        "usage": {
+          "prompt_tokens": 20,
+          "completion_tokens": 19,
+          "total_tokens": 39
+        }
+      }
+    },
+    {
+      "data": "[DONE]"
+    }
+  ]
+}
