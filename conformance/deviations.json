@@ -638,6 +638,25 @@
       "note": "PR #147 initial CI run 52948245113, exact head 27dcf7fd092984813eac6a288760992c5be1d47a, conformance-report artifact SHA-256 c5396d20311ffe327954ddbd7ae845d1274a01e3a1136d477d591d69cf002e49. CLIProxyAPI v8.0.29 omits the initial thinking signature field that Octopus emits as an empty signature, includes null stop_reason and stop_sequence in message_start, includes null stop_sequence in message_delta, and starts usage at 0/0 while Octopus uses the parsed request estimate 54/1. It preserves the same content-block order, tool input, terminal usage totals and message_stop. This records the observed wire differences only and does not claim downstream client equivalence or a normative usage decision."
     },
     {
+      "sample": "response-chat-to-anthropic-cached-usage-nonstream",
+      "oracle": "axonhub",
+      "outcome": "diff",
+      "diff_paths": [
+        "/usage/cache_creation|only_oracle",
+        "/usage/cache_creation_input_tokens|only_oracle"
+      ],
+      "note": "run 53116505586 exact head 4b250636fe38f883167f9a6a871c23280dffe191; conformance-report.json SHA-256 0a3dd2e4e8e693cdaa594344e8661d644ea9c7425af3d3f66194d379d3b0e734. Octopus and AxonHub agree on assistant text, end_turn, input_tokens 11, output_tokens 11, and cache_read_input_tokens 7. AxonHub additionally emits zero-valued cache_creation and cache_creation_input_tokens fields."
+    },
+    {
+      "sample": "response-chat-to-anthropic-cached-usage-nonstream",
+      "oracle": "cliproxyapi",
+      "outcome": "diff",
+      "diff_paths": [
+        "/stop_sequence|only_oracle"
+      ],
+      "note": "run 53116505586 exact head 4b250636fe38f883167f9a6a871c23280dffe191; conformance-report.json SHA-256 0a3dd2e4e8e693cdaa594344e8661d644ea9c7425af3d3f66194d379d3b0e734. Octopus and CLIProxyAPI agree on assistant text, end_turn, input_tokens 11, output_tokens 11, and cache_read_input_tokens 7. CLIProxyAPI additionally emits stop_sequence: null."
+    },
+    {
       "sample": "response-chat-to-anthropic-cached-usage-stream",
       "oracle": "axonhub",
       "outcome": "diff",
