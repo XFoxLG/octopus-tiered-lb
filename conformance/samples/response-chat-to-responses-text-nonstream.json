@@ -1,0 +1,40 @@
+{
+  "id": "response-chat-to-responses-text-nonstream",
+  "class": "response-baseline",
+  "side": "response",
+  "phase": 2,
+  "inbound": "openai_responses",
+  "outbound": "chat",
+  "model": "conformance-fixture-model",
+  "stream": false,
+  "source": {
+    "kind": "synthetic",
+    "note": "手工构造的 OpenAI Chat 普通文本响应，用于离线核对 OpenAI Responses 客户端的 assistant message、completed 终态与 usage，不来源于任何真实上游回包。"
+  },
+  "request": {
+    "model": "conformance-fixture-model",
+    "input": "fixture input",
+    "stream": false
+  },
+  "upstream_response": {
+    "id": "chatcmpl-fixture-text-nonstream",
+    "object": "chat.completion",
+    "created": 1767139200,
+    "model": "conformance-fixture-model",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "fixture response"
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 12,
+      "completion_tokens": 7,
+      "total_tokens": 19
+    }
+  }
+}
