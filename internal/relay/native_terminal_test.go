@@ -216,6 +216,70 @@ data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}
 	})
 }
 
+func TestAnthropicErrorEventAfterOutputEndsWithoutSocketEOF(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		attempt, recorder := newStreamTestAttempt(t, context.Background())
+		attempt.adapterType = outbound.OutboundTypeAnthropic
+		attempt.outAdapter = outbound.Get(attempt.adapterType)
+		attempt.inAdapter = inbound.Get(inbound.InboundTypeAnthropic)
+		attempt.group = &appmodel.Group{ReasoningBufferStrategy: "immediate"}
+
+		reader, writer := io.Pipe()
+		defer writer.Close()
+		body := &closeObservedReadCloser{ReadCloser: reader}
+		go func() {
+			_, _ = io.WriteString(writer, `event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial"}}
+
+`)
+			_, _ = io.WriteString(writer, `event: error
+data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}
+
+`)
+		}()
+
+		done := make(chan error, 1)
+		go func() {
+			done <- attempt.handleStreamResponse(context.Background(), &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       body,
+			})
+		}()
+
+		var err error
+		select {
+		case err = <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("Anthropic error terminal after output waited for socket EOF")
+		}
+
+		termination, ok := terminalCauseFromError(err)
+		if !ok || termination.Cause != tm.TerminationCauseError {
+			t.Fatalf("Anthropic error outcome = (%#v, %t), err=%v", termination, ok, err)
+		}
+		if termination.ProviderReason != "error" || termination.ProviderCode != "overloaded_error" || termination.ProviderHTTPStatus != 529 || termination.Detail != "Overloaded" {
+			t.Fatalf("Anthropic provider error metadata = %#v", termination)
+		}
+		if !body.closed.Load() {
+			t.Fatal("Anthropic error terminal returned without closing the upstream body")
+		}
+		if !attempt.streamOutputWasCommitted() {
+			t.Fatal("partial output was not committed before the provider error")
+		}
+		if decision := ClassifyRelayError(termination.ProviderHTTPStatus, err, attempt.streamOutputWasCommitted()); decision.Scope != ScopeAbortAll {
+			t.Fatalf("post-output provider error scope = %s, want abort", decision.Scope)
+		}
+		got := recorder.Body.String()
+		if !strings.Contains(got, "partial") || !strings.Contains(got, `"type":"overloaded_error"`) || !strings.Contains(got, "Overloaded") {
+			t.Fatalf("partial output or provider error detail missing: %s", got)
+		}
+		if strings.Contains(got, "message_stop") || strings.Contains(got, "[DONE]") {
+			t.Fatalf("provider error became successful completion: %s", got)
+		}
+	})
+}
+
 func TestAnthropicErrorEventAfterOutputPreservesProviderType(t *testing.T) {
 	attempt, recorder := newStreamTestAttempt(t, context.Background())
 	attempt.adapterType = outbound.OutboundTypeAnthropic
