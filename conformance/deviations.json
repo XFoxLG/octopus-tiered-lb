@@ -1185,6 +1185,35 @@
         "/events/1/data/sequence_number|value_diff"
       ],
       "note": "PR #164 initial exact head 1ebceaec43cb05e7dc7267add33779f8aedfa1bc; conformance run 53092409408; artifact ZIP SHA-256 19075ba72f710b0d4b748c9ed789f4060f82da9568c6060cc3e748e159850eaf; conformance-report.json SHA-256 4c0a96cc418e429beaf8721dc31fb6fdbf2f9431e4d9b7f13cf7ee99221642d7. CLIProxyAPI emits response.created and response.in_progress but no terminal event for this synthetic content_filter stream; seven exact event differences are registered."
+    },
+    {
+      "sample": "response-chat-to-responses-refusal-filter-nonstream",
+      "oracle": "axonhub",
+      "outcome": "diff",
+      "diff_paths": [
+        "/incomplete_details|only_ours",
+        "/output/0/content/0/annotations|only_oracle",
+        "/output/0/content/0/refusal|only_ours",
+        "/output/0/content/0/text|only_oracle",
+        "/output/0/content/0/type|value_diff",
+        "/output/0/id|value_diff",
+        "/status|value_diff",
+        "/usage/input_tokens_details/cache_write_tokens|only_oracle"
+      ],
+      "note": "PR #165 exact head 3afceb2e772a4fa7543e020a8ece00ddf30002e8; run 53099664667; artifact digest SHA-256 d258a675239955c73369dc62e97f2917a9d60c4197e4af2f90c6e7bca7fa4246; conformance-report.json SHA-256 082740b0d18e745688d24c5fdf338de5256080e391bab924328801e13409e08b. Octopus emits a refusal output item and incomplete/content_filter. AxonHub emits an empty output_text item with completed status and adds zero cache_write_tokens. These are typed adapter differences."
+    },
+    {
+      "sample": "response-chat-to-responses-refusal-filter-nonstream",
+      "oracle": "cliproxyapi",
+      "outcome": "diff",
+      "diff_paths": [
+        "/background|only_oracle",
+        "/error|only_oracle",
+        "/output|only_ours",
+        "/usage/input_tokens_details|only_ours",
+        "/usage/output_tokens_details|only_ours"
+      ],
+      "note": "PR #165 exact head 3afceb2e772a4fa7543e020a8ece00ddf30002e8; run 53099664667; artifact digest SHA-256 d258a675239955c73369dc62e97f2917a9d60c4197e4af2f90c6e7bca7fa4246; conformance-report.json SHA-256 082740b0d18e745688d24c5fdf338de5256080e391bab924328801e13409e08b. Octopus emits a refusal output item and incomplete/content_filter with usage details. CLIProxyAPI emits no output item and includes background=false and error=null while omitting usage detail objects. These are typed adapter differences."
     }
   ]
 }
