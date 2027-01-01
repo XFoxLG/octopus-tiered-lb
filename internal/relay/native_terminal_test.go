@@ -18,6 +18,16 @@ import (
 	"github.com/lingyuins/octopus/internal/transformer/outbound"
 )
 
+type closeObservedReadCloser struct {
+	io.ReadCloser
+	closed atomic.Bool
+}
+
+func (body *closeObservedReadCloser) Close() error {
+	body.closed.Store(true)
+	return body.ReadCloser.Close()
+}
+
 func TestNativeTerminalEndsWithoutSocketEOF(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -204,26 +214,45 @@ func TestAnthropicErrorEventPassthroughPreservesWire(t *testing.T) {
 }
 
 func TestResponsesBareErrorFrameIsAProviderFailure(t *testing.T) {
-	attempt, recorder := newStreamTestAttempt(t, context.Background())
-	attempt.adapterType = outbound.OutboundTypeOpenAIResponse
-	attempt.outAdapter = outbound.Get(attempt.adapterType)
-	attempt.inAdapter = inbound.Get(inbound.InboundTypeOpenAIChat)
-	attempt.group = &appmodel.Group{ReasoningBufferStrategy: "immediate"}
+	synctest.Test(t, func(t *testing.T) {
+		attempt, recorder := newStreamTestAttempt(t, context.Background())
+		attempt.adapterType = outbound.OutboundTypeOpenAIResponse
+		attempt.outAdapter = outbound.Get(attempt.adapterType)
+		attempt.inAdapter = inbound.Get(inbound.InboundTypeOpenAIChat)
+		attempt.group = &appmodel.Group{ReasoningBufferStrategy: "immediate"}
 
-	err := attempt.handleStreamResponse(context.Background(), &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
-		Body: io.NopCloser(strings.NewReader(
-			"data: {\"type\":\"error\",\"code\":\"server_error\",\"message\":\"fixture failure\"}\n\n",
-		)),
+		reader, writer := io.Pipe()
+		defer writer.Close()
+		body := &closeObservedReadCloser{ReadCloser: reader}
+		go func() {
+			_, _ = io.WriteString(writer, "data: {\"type\":\"error\",\"code\":\"server_error\",\"message\":\"fixture failure\"}\n\n")
+		}()
+		done := make(chan error, 1)
+		go func() {
+			done <- attempt.handleStreamResponse(context.Background(), &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       body,
+			})
+		}()
+
+		var err error
+		select {
+		case err = <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("Responses error terminal waited for socket EOF")
+		}
+		termination, ok := terminalCauseFromError(err)
+		if !ok || !termination.Cause.IsProviderFailure() {
+			t.Fatalf("bare Responses error outcome = (%v, %v), want provider failure", termination, err)
+		}
+		if strings.Contains(recorder.Body.String(), "data: [DONE]") {
+			t.Fatalf("Responses failure leaked Chat [DONE]: %s", recorder.Body.String())
+		}
+		if !body.closed.Load() {
+			t.Fatal("Responses error terminal returned without closing the upstream body")
+		}
 	})
-	termination, ok := terminalCauseFromError(err)
-	if !ok || !termination.Cause.IsProviderFailure() {
-		t.Fatalf("bare Responses error outcome = (%v, %v), want provider failure", termination, err)
-	}
-	if strings.Contains(recorder.Body.String(), "data: [DONE]") {
-		t.Fatalf("Responses failure leaked Chat [DONE]: %s", recorder.Body.String())
-	}
 }
 
 func TestResponsesPolicyCodesAreHedgeTerminalFrames(t *testing.T) {
