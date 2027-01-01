@@ -16,7 +16,7 @@ import (
 )
 
 func TestSystemProbeKeyHealthRecordsFallbackSemanticOutcomes(t *testing.T) {
-	for _, testCase := range []struct {
+	for testCaseIndex, testCase := range []struct {
 		name           string
 		responseBody   string
 		wantPassed     bool
@@ -42,6 +42,7 @@ func TestSystemProbeKeyHealthRecordsFallbackSemanticOutcomes(t *testing.T) {
 		},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
+			channelID := 5000 + testCaseIndex
 			setupHelperDB(t)
 			relaylog.SetCacheForTest(nil)
 			t.Cleanup(func() { relaylog.SetCacheForTest(nil) })
@@ -64,7 +65,7 @@ func TestSystemProbeKeyHealthRecordsFallbackSemanticOutcomes(t *testing.T) {
 			t.Cleanup(server.Close)
 
 			channel := appmodel.Channel{
-				ID:       51,
+				ID:       channelID,
 				Name:     "health-channel",
 				Type:     outbound.OutboundTypeOpenAIChat,
 				BaseUrls: []appmodel.BaseUrl{{URL: server.URL}},
@@ -85,7 +86,7 @@ func TestSystemProbeKeyHealthRecordsFallbackSemanticOutcomes(t *testing.T) {
 				t.Fatalf("fallback POST count = %d, want exactly one", count)
 			}
 
-			logs := waitForSystemProbeLogs(t, 2)
+			logs := waitForSystemProbeLogsForChannel(t, channelID, 2)
 			if len(logs) != 2 {
 				t.Fatalf("system probe logs = %d, want GET and fallback POST: %#v", len(logs), logs)
 			}
