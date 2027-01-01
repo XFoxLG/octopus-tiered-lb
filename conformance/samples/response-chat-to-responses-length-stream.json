@@ -1,0 +1,105 @@
+{
+  "id": "response-chat-to-responses-length-stream",
+  "class": "response-stream",
+  "side": "response",
+  "phase": 2,
+  "inbound": "openai_responses",
+  "outbound": "chat",
+  "model": "conformance-fixture-model",
+  "stream": true,
+  "source": {
+    "kind": "synthetic",
+    "note": "手工构造的 OpenAI Chat length SSE 响应，用于核对 Responses 客户端保留部分正文、incomplete/max_tokens 终态与 usage，不来源于真实上游回包。"
+  },
+  "request": {
+    "model": "conformance-fixture-model",
+    "input": "fixture input",
+    "max_output_tokens": 64,
+    "stream": true
+  },
+  "upstream_stream": [
+    {
+      "data": {
+        "id": "chatcmpl-fixture-responses-length-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139230,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "role": "assistant"
+            },
+            "finish_reason": null
+          }
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-responses-length-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139230,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "content": "This response stopped before its requested "
+            },
+            "finish_reason": null
+          }
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-responses-length-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139230,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "content": "conclusion."
+            },
+            "finish_reason": null
+          }
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-responses-length-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139230,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {},
+            "finish_reason": "length"
+          }
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-responses-length-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139230,
+        "model": "conformance-fixture-model",
+        "choices": [],
+        "usage": {
+          "prompt_tokens": 12,
+          "completion_tokens": 7,
+          "total_tokens": 19
+        }
+      }
+    },
+    {
+      "data": "[DONE]"
+    }
+  ]
+}
