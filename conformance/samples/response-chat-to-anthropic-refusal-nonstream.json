@@ -1,0 +1,44 @@
+{
+  "id": "response-chat-to-anthropic-refusal-nonstream",
+  "class": "response-terminal",
+  "side": "response",
+  "phase": 2,
+  "inbound": "anthropic",
+  "outbound": "chat",
+  "model": "conformance-fixture-model",
+  "stream": false,
+  "source": {
+    "kind": "synthetic",
+    "note": "手工构造的 OpenAI Chat 非流响应，用于核对 message.refusal、content_filter 终态和 usage；不来源于真实请求或上游回包。上游没有 policy category 或 explanation，不补造 Anthropic stop_details。"
+  },
+  "request": {
+    "model": "conformance-fixture-model",
+    "max_tokens": 64,
+    "stream": false,
+    "messages": [
+      {"role": "user", "content": "Inspect the refusal fixture."}
+    ]
+  },
+  "upstream_response": {
+    "id": "chatcmpl-fixture-anthropic-refusal-nonstream",
+    "object": "chat.completion",
+    "created": 1767139208,
+    "model": "conformance-fixture-model",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "",
+          "refusal": "I cannot help with that request."
+        },
+        "finish_reason": "content_filter"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 12,
+      "completion_tokens": 7,
+      "total_tokens": 19
+    }
+  }
+}
