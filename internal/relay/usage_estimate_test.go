@@ -305,3 +305,101 @@ func TestSaveLogWritesUsageEstimateFields(t *testing.T) {
 		t.Fatalf("expected estimated output tokens, got %+v", last)
 	}
 }
+
+func TestSaveLogUsageEstimatesRespectResponseTrust(t *testing.T) {
+	dsn := filepath.Join(t.TempDir(), "metrics-failed-estimate.db")
+	if err := db.InitDB("sqlite", dsn, false); err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+	if err := db.InitLogDB("", "", false); err != nil {
+		t.Fatalf("InitLogDB(shared) failed: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := setting.RefreshCache(context.Background()); err != nil {
+		t.Fatalf("RefreshCache failed: %v", err)
+	}
+	t.Cleanup(relaylog.SetCacheForTest(nil))
+
+	incompleteResponse := func() *transformerModel.InternalLLMResponse {
+		response := estimateFixtureResponse()
+		response.Usage = &transformerModel.Usage{PromptTokens: 100, CompletionTokens: 0}
+		return response
+	}
+	testCases := []struct {
+		name          string
+		response      *transformerModel.InternalLLMResponse
+		err           error
+		usageState    string
+		attemptMode   model.AttemptStatus
+		wantEstimates bool
+	}{
+		{
+			name:          "successful response without usage keeps display estimates",
+			response:      estimateFixtureResponse(),
+			usageState:    model.RelayLogUsageNotReported,
+			attemptMode:   model.AttemptSuccess,
+			wantEstimates: true,
+		},
+		{
+			name:        "missing terminal with partial usage",
+			response:    incompleteResponse(),
+			err:         errMissingStreamTerminal,
+			usageState:  model.RelayLogUsageMissingTerminal,
+			attemptMode: model.AttemptFailed,
+		},
+		{
+			name:        "client disconnect with partial usage",
+			response:    incompleteResponse(),
+			err:         errClientDisconnected,
+			usageState:  model.RelayLogUsageClientDisconnect,
+			attemptMode: model.AttemptCancelled,
+		},
+		{
+			name:     "provider failure with partial usage",
+			response: incompleteResponse(),
+			err: providerTerminalFailureError(transformerModel.TerminationMetadata{
+				Cause: transformerModel.TerminationCauseError, ProviderReason: "server_error", Detail: "fixture provider failure",
+			}),
+			usageState:  model.RelayLogUsageProviderFailed,
+			attemptMode: model.AttemptFailed,
+		},
+		{
+			name:        "heartbeat-only request times out before semantic output",
+			err:         errFirstVisibleOutputTimeout,
+			usageState:  model.RelayLogUsageFailedNoResponse,
+			attemptMode: model.AttemptFailed,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			metrics := NewRelayMetrics(1, "gemini-3.1-pro", "chat", "chat", "", "", estimateFixtureRequest())
+			if testCase.response != nil {
+				metrics.SetInternalResponse(testCase.response, "gemini-3.1-pro")
+			}
+			metrics.saveLog(context.Background(), testCase.err, 9*time.Second, []model.ChannelAttempt{{
+				ChannelID: 330, ChannelName: "shuo-gemini", ModelName: "gemini-3.1-pro", Status: testCase.attemptMode,
+			}}, 330, "shuo-gemini")
+
+			logs, _ := relaylog.GetCacheAndLock()
+			if len(logs) == 0 {
+				t.Fatal("expected a log row in cache")
+			}
+			last := logs[len(logs)-1]
+			if last.UsageState != testCase.usageState {
+				t.Fatalf("usage_state = %q, want %q", last.UsageState, testCase.usageState)
+			}
+			if testCase.wantEstimates {
+				if last.InputTokensEst <= 0 || last.OutputTokensEst <= 0 {
+					t.Fatalf("trustworthy response without usage must keep display estimates: %+v", last)
+				}
+			} else if last.InputTokensEst != 0 || last.OutputTokensEst != 0 {
+				t.Fatalf("incomplete or failed output must not receive usage estimates: %+v", last)
+			}
+			if testCase.response != nil && testCase.response.Usage != nil &&
+				(last.InputTokens != 100 || last.OutputTokens != 0) {
+				t.Fatalf("raw upstream usage must remain separately available: input=%d output=%d", last.InputTokens, last.OutputTokens)
+			}
+		})
+	}
+}
