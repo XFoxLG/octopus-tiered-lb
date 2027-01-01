@@ -43,6 +43,26 @@
       "note": "run 52998663189 exact head fc71643be5d4b3e692eda32524dfddc93f763a86; conformance-report.json SHA-256 cac0e13b32e86a2d3a3ee50f2e0cb419bd8661bb788b2e8bf94d86ab9b21790f. Octopus and both oracles agree on the tool_use content block, parsed input, end_turn semantics? No: all report stop_reason=tool_use, and input/output token totals. CLIProxyAPI adds stop_sequence: null."
     },
     {
+      "sample": "response-chat-to-anthropic-multi-tool-nonstream",
+      "oracle": "axonhub",
+      "outcome": "diff",
+      "diff_paths": [
+        "/usage/cache_creation|only_oracle",
+        "/usage/cache_creation_input_tokens|only_oracle",
+        "/usage/cache_read_input_tokens|only_oracle"
+      ],
+      "note": "run 53193360422 exact head f1341e6246080598612e687be50d3970785520e5; artifact zip SHA-256 a472ec94c9419f4527ba0d6646e12210311fee043c5a47a9f012e44d4d26b3ee; conformance-report.json SHA-256 065482c2b54c972c0c5a55c59bb4a24e7248217b5593a0aa552e68e8bfc9ace7. Octopus and both oracles agree on the two ordered tool_use blocks, IDs, names, parsed inputs, stop_reason=tool_use, and input/output token totals. AxonHub adds three zero-valued cache usage fields."
+    },
+    {
+      "sample": "response-chat-to-anthropic-multi-tool-nonstream",
+      "oracle": "cliproxyapi",
+      "outcome": "diff",
+      "diff_paths": [
+        "/stop_sequence|only_oracle"
+      ],
+      "note": "run 53193360422 exact head f1341e6246080598612e687be50d3970785520e5; artifact zip SHA-256 a472ec94c9419f4527ba0d6646e12210311fee043c5a47a9f012e44d4d26b3ee; conformance-report.json SHA-256 065482c2b54c972c0c5a55c59bb4a24e7248217b5593a0aa552e68e8bfc9ace7. Octopus and both oracles agree on the two ordered tool_use blocks, IDs, names, parsed inputs, stop_reason=tool_use, and input/output token totals. CLIProxyAPI adds stop_sequence: null."
+    },
+    {
       "sample": "response-chat-to-anthropic-length-nonstream",
       "oracle": "axonhub",
       "outcome": "diff",
