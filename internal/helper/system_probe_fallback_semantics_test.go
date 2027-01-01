@@ -65,12 +65,13 @@ func TestSystemProbeKeyHealthRecordsFallbackSemanticOutcomes(t *testing.T) {
 			t.Cleanup(server.Close)
 
 			channel := appmodel.Channel{
-				ID:       channelID,
-				Name:     "health-channel",
-				Type:     outbound.OutboundTypeOpenAIChat,
-				BaseUrls: []appmodel.BaseUrl{{URL: server.URL}},
-				Keys:     []appmodel.ChannelKey{{ID: 303, Enabled: true, ChannelKey: fixtureKey}},
-				Model:    "model-a",
+				ID:                channelID,
+				Name:              "health-channel",
+				Type:              outbound.OutboundTypeOpenAIChat,
+				UpstreamProtocols: []string{"chat_only"},
+				BaseUrls:          []appmodel.BaseUrl{{URL: server.URL}},
+				Keys:              []appmodel.ChannelKey{{ID: 303, Enabled: true, ChannelKey: fixtureKey}},
+				Model:             "model-a",
 			}
 			summary, err := TestChannel(
 				WithSystemProbeSource(context.Background(), SystemProbeSourceKeyHealth),
