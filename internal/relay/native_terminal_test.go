@@ -104,6 +104,80 @@ func TestMessagesDeltaWithoutStopRemainsMissingTerminal(t *testing.T) {
 	}
 }
 
+func TestAnthropicContentBlockStopDoesNotEndMessageStream(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		attempt, recorder := newStreamTestAttempt(t, context.Background())
+		attempt.adapterType = outbound.OutboundTypeAnthropic
+		attempt.outAdapter = outbound.Get(attempt.adapterType)
+		attempt.inAdapter = inbound.Get(inbound.InboundTypeOpenAIChat)
+		attempt.group = &appmodel.Group{ReasoningBufferStrategy: "immediate"}
+
+		reader, writer := io.Pipe()
+		body := &closeObservedReadCloser{ReadCloser: reader}
+		resumeStream := make(chan struct{}, 1)
+		blockStopWritten := make(chan error, 1)
+		defer func() {
+			select {
+			case resumeStream <- struct{}{}:
+			default:
+			}
+			_ = writer.Close()
+		}()
+
+		go func() {
+			_, err := io.WriteString(writer, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+			blockStopWritten <- err
+			if err != nil {
+				return
+			}
+			<-resumeStream
+			_, _ = io.WriteString(writer, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":3}}\n\n")
+			_, _ = io.WriteString(writer, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+		}()
+
+		done := make(chan error, 1)
+		go func() {
+			done <- attempt.handleStreamResponse(context.Background(), &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       body,
+			})
+		}()
+
+		if err := <-blockStopWritten; err != nil {
+			t.Fatalf("write content_block_stop: %v", err)
+		}
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("content_block_stop ended the message stream before message_stop: %v", err)
+		default:
+		}
+		if attempt.streamOutputWasCommitted() || recorder.Body.Len() != 0 {
+			t.Fatalf("content_block_stop committed downstream output: %s", recorder.Body.String())
+		}
+		if body.closed.Load() {
+			t.Fatal("content_block_stop closed the upstream body before message_stop")
+		}
+
+		resumeStream <- struct{}{}
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("message_stop outcome: %v body=%s", err, recorder.Body.String())
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("message_stop did not end the stream")
+		}
+		if !body.closed.Load() {
+			t.Fatal("message_stop returned without closing the upstream body")
+		}
+		if strings.Count(recorder.Body.String(), "data: [DONE]") != 1 {
+			t.Fatalf("message_stop must emit exactly one Chat DONE: %s", recorder.Body.String())
+		}
+	})
+}
+
 func TestAnthropicStreamErrorTypesUseExistingRelayClassification(t *testing.T) {
 	for _, testCase := range []struct {
 		providerCode string
