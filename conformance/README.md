@@ -29,7 +29,10 @@ docs/conformance/audit/     四源经验审计笔记（new-api / higress / CLIPr
 
 - 入站：`openai_chat` / `openai_responses` / `anthropic`（本期），`gemini`（保留）
 - 出站：`chat` / `responses` / `anthropic` / `gemini`
-- 一期矩阵：入站 {openai_chat, openai_responses, anthropic} × 出站 {chat,\n  responses, anthropic, gemini}，每格至少一个 baseline 样本；场景样本覆盖\n  8 类真实缺陷（工具结果图片、尾随 reasoning、多 assistant 分隔、system/developer\n  角色、多轮 reasoning、文本形式工具调用、thinking signature 线形状、并行工具配对）。
+- 一期矩阵：入站 {openai_chat, openai_responses, anthropic} × 出站 {chat,
+  responses, anthropic, gemini}，每格至少一个 baseline 样本；场景样本覆盖
+  8 类真实缺陷（工具结果图片、尾随 reasoning、多 assistant 分隔、system/developer
+  角色、多轮 reasoning、文本形式工具调用、thinking signature 线形状、并行工具配对）。
 
 样本字段：`id`（= 文件名）、`class`、`side`（request/response）、`inbound`、
 `outbound`、`model`、`stream`、`source`（出处：issue / test / baseline / synthetic）、
