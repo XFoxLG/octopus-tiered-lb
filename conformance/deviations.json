@@ -1214,6 +1214,34 @@
         "/usage/output_tokens_details|only_ours"
       ],
       "note": "PR #165 exact head 3afceb2e772a4fa7543e020a8ece00ddf30002e8; run 53099664667; artifact digest SHA-256 d258a675239955c73369dc62e97f2917a9d60c4197e4af2f90c6e7bca7fa4246; conformance-report.json SHA-256 082740b0d18e745688d24c5fdf338de5256080e391bab924328801e13409e08b. Octopus emits a refusal output item and incomplete/content_filter with usage details. CLIProxyAPI emits no output item and includes background=false and error=null while omitting usage detail objects. These are typed adapter differences."
+    },
+    {
+      "sample": "response-chat-to-responses-multichoice-nonstream",
+      "oracle": "axonhub",
+      "outcome": "diff",
+      "diff_paths": [
+        "/output/0/id|value_diff",
+        "/output/1/id|value_diff",
+        "/usage/input_tokens_details/cache_write_tokens|only_oracle"
+      ],
+      "note": "PR #166 exact head b6a0eef4bda800c5b8f9af7ea4894e20bfbcde63; run 53108535840; artifact ZIP SHA-256 2b55d128ba4043ec244d7ac5017e6e8250bfb2d59f6835b5ee0511a739490908; conformance-report.json SHA-256 caee7ca48099587b990bf62d1bc361934c3bf7d895a9ec6ee0986fa6356e79af. Both outputs preserve the two choice texts and usage totals 11/8/19. AxonHub generates different message item IDs and adds zero-valued input_tokens_details.cache_write_tokens."
+    },
+    {
+      "sample": "response-chat-to-responses-multichoice-nonstream",
+      "oracle": "cliproxyapi",
+      "outcome": "diff",
+      "diff_paths": [
+        "/background|only_oracle",
+        "/error|only_oracle",
+        "/incomplete_details|only_oracle",
+        "/output/0/content/0/logprobs|only_oracle",
+        "/output/0/id|value_diff",
+        "/output/1/content/0/logprobs|only_oracle",
+        "/output/1/id|value_diff",
+        "/usage/input_tokens_details|only_ours",
+        "/usage/output_tokens_details|only_ours"
+      ],
+      "note": "PR #166 exact head b6a0eef4bda800c5b8f9af7ea4894e20bfbcde63; run 53108535840; artifact ZIP SHA-256 2b55d128ba4043ec244d7ac5017e6e8250bfb2d59f6835b5ee0511a739490908; conformance-report.json SHA-256 caee7ca48099587b990bf62d1bc361934c3bf7d895a9ec6ee0986fa6356e79af. Both outputs preserve the two choice texts and usage totals 11/8/19. CLIProxyAPI generates different message item IDs, emits nullable response metadata and empty logprobs arrays, while Octopus emits zero-valued input/output token-detail objects."
     }
   ]
 }
