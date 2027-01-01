@@ -36,6 +36,27 @@ func waitForSystemProbeLogs(t *testing.T, want int) []appmodel.RelayLog {
 	}
 }
 
+func waitForSystemProbeLogsForChannel(t *testing.T, channelID, want int) []appmodel.RelayLog {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		allLogs := systemProbeLogs(t)
+		channelLogs := make([]appmodel.RelayLog, 0, want)
+		for _, entry := range allLogs {
+			if entry.ChannelId == channelID {
+				channelLogs = append(channelLogs, entry)
+			}
+		}
+		if len(channelLogs) >= want {
+			return channelLogs
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("system probe logs for channel %d = %d, want at least %d: %#v", channelID, len(channelLogs), want, channelLogs)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestSystemProbeModelSyncRecordsSuccessFailureAndRedactsSecrets(t *testing.T) {
 	setupHelperDB(t)
 	relaylog.SetCacheForTest(nil)
@@ -216,7 +237,7 @@ func TestSystemProbeKeyHealthRecordsModelsAndFallbackSeparately(t *testing.T) {
 		t.Fatalf("TestChannel() passed = false, want fallback success: %#v", summary)
 	}
 
-	logs := waitForSystemProbeLogs(t, 2)
+	logs := waitForSystemProbeLogsForChannel(t, channel.ID, 2)
 	if len(logs) != 2 {
 		t.Fatalf("system probe logs = %d, want GET and fallback POST: %#v", len(logs), logs)
 	}
