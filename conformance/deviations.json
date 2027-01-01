@@ -1153,6 +1153,38 @@
         "/events/9/data/sequence_number|value_diff"
       ],
       "note": "PR #163 initial calibration on exact head b2a4dc026210dc89dfda32788c26fce342fef7cf; run 53086181031; artifact SHA-256 182279d3f7b2a8b077630e056041fa2e5b665d463fe4d4ca2dcdb3beaea1b990; conformance-report.json SHA-256 b9a2278a763fab55aae057acad4a2a943091e76a53103c9d0f6499d8feb38cc2. Octopus and CLIProxyAPI preserve streamed partial assistant text and the incomplete terminal state with usage totals 12/7/19. 48 exact event-name, sequence-number, item-id, annotation/logprobs, item-status, terminal-reason, max-output and usage differences."
+    },
+    {
+      "sample": "response-chat-to-responses-refusal-filter-stream",
+      "oracle": "axonhub",
+      "outcome": "diff",
+      "diff_paths": [
+        "/events|length_diff",
+        "/events/0/event|value_diff",
+        "/events/0/data/output_index|only_oracle",
+        "/events/1/event|value_diff",
+        "/events/1/data/output_index|only_oracle",
+        "/events/2/event|value_diff",
+        "/events/2/data/item|only_ours",
+        "/events/2/data/response|only_oracle",
+        "/events/2/data/type|value_diff"
+      ],
+      "note": "PR #164 initial exact head 1ebceaec43cb05e7dc7267add33779f8aedfa1bc; conformance run 53092409408; artifact ZIP SHA-256 19075ba72f710b0d4b748c9ed789f4060f82da9568c6060cc3e748e159850eaf; conformance-report.json SHA-256 4c0a96cc418e429beaf8721dc31fb6fdbf2f9431e4d9b7f13cf7ee99221642d7. Octopus preserves the refusal delta as a Responses refusal item and emits response.incomplete with incomplete_details.reason=content_filter. AxonHub emits the same terminal reason but omits the refusal output item; nine exact event differences are registered."
+    },
+    {
+      "sample": "response-chat-to-responses-refusal-filter-stream",
+      "oracle": "cliproxyapi",
+      "outcome": "diff",
+      "diff_paths": [
+        "/events|length_diff",
+        "/events/0/event|value_diff",
+        "/events/0/data/response/background|only_oracle",
+        "/events/0/data/response/error|only_oracle",
+        "/events/0/data/sequence_number|value_diff",
+        "/events/1/event|value_diff",
+        "/events/1/data/sequence_number|value_diff"
+      ],
+      "note": "PR #164 initial exact head 1ebceaec43cb05e7dc7267add33779f8aedfa1bc; conformance run 53092409408; artifact ZIP SHA-256 19075ba72f710b0d4b748c9ed789f4060f82da9568c6060cc3e748e159850eaf; conformance-report.json SHA-256 4c0a96cc418e429beaf8721dc31fb6fdbf2f9431e4d9b7f13cf7ee99221642d7. CLIProxyAPI emits response.created and response.in_progress but no terminal event for this synthetic content_filter stream; seven exact event differences are registered."
     }
   ]
 }
