@@ -950,6 +950,34 @@
         "/usage/output_tokens_details|only_ours"
       ],
       "note": "PR #160 exact head 5a73d9f6cc51a025f3406d2e32bcacbeec587ec5; run 53067979692; artifact digest sha256:f6c69b8229e8b88f2871c1b3633aac763681bc854de9f86290f076e42a800381; report SHA-256 476690e79eb9331d1a99cd4e94faa6847960e288800684e3304623f4c232360b. All three outputs preserve the assistant text, completed terminal state, and input/output/total usage. CLIProxyAPI generates a different message item ID, emits nullable response metadata and empty logprobs, and omits Octopus's zero-valued token-detail objects."
+    },
+    {
+      "sample": "response-chat-to-responses-length-nonstream",
+      "oracle": "axonhub",
+      "outcome": "diff",
+      "diff_paths": [
+        "/incomplete_details|only_ours",
+        "/output/0/id|value_diff",
+        "/usage/input_tokens_details/cache_write_tokens|only_oracle"
+      ],
+      "note": "PR #161 candidate head dcc0b02e5eb2e274a2255e652894d0f44f85c098; run 53072534524; artifact digest sha256:0d5637a07532babbaea09795844b56efe856eeceb90b91fe40dc432e0e05801b; report SHA-256 7df81280fc290f21fe87ea41f0821729e701207d4ae885ebfc885c4a88159fff. Octopus and AxonHub preserve the partial assistant text, incomplete terminal status, and token totals. AxonHub omits incomplete_details, generates a different message item ID, and adds zero-valued cache_write_tokens."
+    },
+    {
+      "sample": "response-chat-to-responses-length-nonstream",
+      "oracle": "cliproxyapi",
+      "outcome": "diff",
+      "diff_paths": [
+        "/background|only_oracle",
+        "/error|only_oracle",
+        "/incomplete_details/reason|value_diff",
+        "/max_output_tokens|only_oracle",
+        "/output/0/content/0/logprobs|only_oracle",
+        "/output/0/id|value_diff",
+        "/output/0/status|value_diff",
+        "/usage/input_tokens_details|only_ours",
+        "/usage/output_tokens_details|only_ours"
+      ],
+      "note": "PR #161 candidate head dcc0b02e5eb2e274a2255e652894d0f44f85c098; run 53072534524; artifact digest sha256:0d5637a07532babbaea09795844b56efe856eeceb90b91fe40dc432e0e05801b; report SHA-256 7df81280fc290f21fe87ea41f0821729e701207d4ae885ebfc885c4a88159fff. All outputs preserve the partial assistant text, incomplete state, and token totals. CLIProxyAPI uses incomplete_details.reason=max_output_tokens, returns max_output_tokens=64, marks the output item incomplete, generates a different item ID, emits nullable metadata and empty logprobs, and omits Octopus's zero-valued token-detail objects."
     }
   ]
 }
