@@ -1375,6 +1375,30 @@
         "/events/9/data/sequence_number|value_diff"
       ],
       "note": "PR #175 initial exact head d5e1de85dbcfdf1b2210df9ec384177d2f054646; conformance run 53170829172; artifact ZIP SHA-256 7868144d841d62d89cb7644da3f0d585128b555f3b42e10cd065902c5ddb57d9; conformance-report.json SHA-256 7ccdb2ab05dba303b72639f1a77ba73dca2e8df2e7dfb61475e8ce5b95e5fd0d. Octopus and CLIProxyAPI preserve both text deltas, completed terminal, and usage 12/7/19. CLIProxyAPI adds response metadata, logprobs and sequence numbers, while generated event names and message item IDs differ."
+    },
+    {
+      "sample": "response-chat-to-anthropic-refusal-nonstream",
+      "oracle": "axonhub",
+      "outcome": "diff",
+      "diff_paths": [
+        "/content|type_diff",
+        "/stop_reason|value_diff",
+        "/usage/cache_creation|only_oracle",
+        "/usage/cache_creation_input_tokens|only_oracle",
+        "/usage/cache_read_input_tokens|only_oracle"
+      ],
+      "note": "PR #176 calibration run 53182945181, exact head f9c3b0863efb594254dbd99a9657060abfcb7e8c; artifact ZIP SHA-256 7c42aae11e56e1ba8ad3422bfc3f77c4222f351dfbd509d627873ca2b67840cb; conformance-report.json SHA-256 9befc64c21bc6cf05015f41017d8fd173669a0e8b306404abb6c03e2a35dc786. Octopus returns the supplied refusal text with stop_reason=refusal and usage 12/7. AxonHub returns content=null with stop_reason=content_filter and adds three zero-valued cache usage fields. This records the exact synthetic wire-shape differences."
+    },
+    {
+      "sample": "response-chat-to-anthropic-refusal-nonstream",
+      "oracle": "cliproxyapi",
+      "outcome": "diff",
+      "diff_paths": [
+        "/content|length_diff",
+        "/stop_reason|value_diff",
+        "/stop_sequence|only_oracle"
+      ],
+      "note": "PR #176 calibration run 53182945181, exact head f9c3b0863efb594254dbd99a9657060abfcb7e8c; artifact ZIP SHA-256 7c42aae11e56e1ba8ad3422bfc3f77c4222f351dfbd509d627873ca2b67840cb; conformance-report.json SHA-256 9befc64c21bc6cf05015f41017d8fd173669a0e8b306404abb6c03e2a35dc786. Octopus returns the supplied refusal text with stop_reason=refusal and usage 12/7. CLIProxyAPI returns an empty content array with stop_reason=end_turn and adds stop_sequence=null. This records the exact synthetic wire-shape differences."
     }
   ]
 }
