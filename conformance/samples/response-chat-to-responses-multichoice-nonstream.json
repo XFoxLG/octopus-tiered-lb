@@ -1,0 +1,48 @@
+{
+  "id": "response-chat-to-responses-multichoice-nonstream",
+  "class": "response-baseline",
+  "side": "response",
+  "phase": 2,
+  "inbound": "openai_responses",
+  "outbound": "chat",
+  "model": "conformance-fixture-model",
+  "stream": false,
+  "source": {
+    "kind": "synthetic",
+    "note": "手工构造的 Chat 非流响应含两个 choice；Responses request 保持合法且不包含 n。该样本核对上游多 choice 响应转换，不来源于真实上游回包。"
+  },
+  "request": {
+    "model": "conformance-fixture-model",
+    "input": "fixture input",
+    "stream": false
+  },
+  "upstream_response": {
+    "id": "chatcmpl-fixture-responses-multichoice-nonstream",
+    "object": "chat.completion",
+    "created": 1767139200,
+    "model": "conformance-fixture-model",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "first choice response"
+        },
+        "finish_reason": "stop"
+      },
+      {
+        "index": 1,
+        "message": {
+          "role": "assistant",
+          "content": "second choice response"
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 11,
+      "completion_tokens": 8,
+      "total_tokens": 19
+    }
+  }
+}
