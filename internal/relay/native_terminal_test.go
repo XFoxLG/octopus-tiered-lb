@@ -109,7 +109,7 @@ func TestAnthropicContentBlockStopDoesNotEndMessageStream(t *testing.T) {
 		attempt, recorder := newStreamTestAttempt(t, context.Background())
 		attempt.adapterType = outbound.OutboundTypeAnthropic
 		attempt.outAdapter = outbound.Get(attempt.adapterType)
-		attempt.inAdapter = inbound.Get(inbound.InboundTypeAnthropic)
+		attempt.inAdapter = inbound.Get(inbound.InboundTypeOpenAIChat)
 		attempt.group = &appmodel.Group{ReasoningBufferStrategy: "immediate"}
 
 		reader, writer := io.Pipe()
