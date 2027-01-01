@@ -1,0 +1,41 @@
+{
+  "id": "response-chat-to-responses-length-nonstream",
+  "class": "response-terminal",
+  "side": "response",
+  "phase": 2,
+  "inbound": "openai_responses",
+  "outbound": "chat",
+  "model": "conformance-fixture-model",
+  "stream": false,
+  "source": {
+    "kind": "synthetic",
+    "note": "手工构造的 OpenAI Chat 非流式 length 响应，用于核对 Responses 客户端保留部分正文、incomplete/max_tokens 终态与 usage，不来源于真实上游回包。"
+  },
+  "request": {
+    "model": "conformance-fixture-model",
+    "input": "fixture input",
+    "max_output_tokens": 64,
+    "stream": false
+  },
+  "upstream_response": {
+    "id": "chatcmpl-fixture-responses-length-nonstream",
+    "object": "chat.completion",
+    "created": 1767139210,
+    "model": "conformance-fixture-model",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "This response stopped before its requested conclusion."
+        },
+        "finish_reason": "length"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 12,
+      "completion_tokens": 7,
+      "total_tokens": 19
+    }
+  }
+}
