@@ -828,10 +828,23 @@
       "oracle": "axonhub",
       "outcome": "diff",
       "diff_paths": [
+        "/output/0/arguments|only_oracle",
+        "/output/0/call_id|only_oracle",
+        "/output/0/content|only_ours",
+        "/output/0/id|value_diff",
+        "/output/0/name|only_oracle",
+        "/output/0/role|only_ours",
+        "/output/0/type|value_diff",
+        "/output/1/arguments|only_ours",
+        "/output/1/call_id|only_ours",
+        "/output/1/content|only_oracle",
         "/output/1/id|value_diff",
+        "/output/1/name|only_ours",
+        "/output/1/role|only_oracle",
+        "/output/1/type|value_diff",
         "/usage/input_tokens_details/cache_write_tokens|only_oracle"
       ],
-      "note": "PR #157 exact head 9ca2cd821353e890fb90d7d2fb82d949039a98e0; run 53047556372; artifact digest sha256:d90759c5c8f5ace7327c7656918aed076dc95dd691cf84030b164efa96121f62; report SHA-256 66b12bbde14d33baa91eb0b55d73b894d4682dc4ea0ad4d2f69d6fde1cca7f6c. Both implementations emit function_call then message for this fixture. The generated message item IDs differ, and AxonHub adds input_tokens_details.cache_write_tokens=0."
+      "note": "PR #157 calibration from exact head 958b844c6387fd91fb03d34047443950158534eb; run 53057216444; artifact digest sha256:750684bc099f9c54d2c675b54187899b39d6d8077d6ce84195f541b894144cb2. This run observed Octopus preserving Anthropic text/tool block order in the non-stream Responses output. AxonHub still emits function_call before message and adds zero-valued input_tokens_details.cache_write_tokens; CLIProxyAPI preserves the message-before-function_call order, with remaining response metadata, generated-ID, logprobs, tool-schema and usage-detail wire differences. The run failed because the prior registry described the pre-PR #158 ordering, so this calibration is pending a new exact-head Actions run."
     },
     {
       "sample": "response-anthropic-to-responses-tool-nonstream",
@@ -842,25 +855,14 @@
         "/created_at|value_diff",
         "/error|only_oracle",
         "/incomplete_details|only_oracle",
-        "/output/0/arguments|only_ours",
-        "/output/0/call_id|only_ours",
-        "/output/0/content|only_oracle",
+        "/output/0/content/0/logprobs|only_oracle",
         "/output/0/id|value_diff",
-        "/output/0/name|only_ours",
-        "/output/0/role|only_oracle",
-        "/output/0/type|value_diff",
-        "/output/1/arguments|only_oracle",
-        "/output/1/call_id|only_oracle",
-        "/output/1/content|only_ours",
         "/output/1/id|value_diff",
-        "/output/1/name|only_oracle",
-        "/output/1/role|only_ours",
-        "/output/1/type|value_diff",
         "/tool_choice|only_oracle",
         "/tools|only_oracle",
         "/usage/output_tokens_details/reasoning_tokens|only_ours"
       ],
-      "note": "PR #157 exact head 9ca2cd821353e890fb90d7d2fb82d949039a98e0; run 53047556372; artifact digest sha256:d90759c5c8f5ace7327c7656918aed076dc95dd691cf84030b164efa96121f62; report SHA-256 66b12bbde14d33baa91eb0b55d73b894d4682dc4ea0ad4d2f69d6fde1cca7f6c. CLIProxyAPI emits the Anthropic text message before the function_call. The 21 registered paths record ordering, item schema/IDs, response metadata and usage wire-shape differences."
+      "note": "PR #157 calibration from exact head 958b844c6387fd91fb03d34047443950158534eb; run 53057216444; artifact digest sha256:750684bc099f9c54d2c675b54187899b39d6d8077d6ce84195f541b894144cb2. This run observed Octopus preserving Anthropic text/tool block order in the non-stream Responses output. AxonHub still emits function_call before message and adds zero-valued input_tokens_details.cache_write_tokens; CLIProxyAPI preserves the message-before-function_call order, with remaining response metadata, generated-ID, logprobs, tool-schema and usage-detail wire differences. The run failed because the prior registry described the pre-PR #158 ordering, so this calibration is pending a new exact-head Actions run."
     },
     {
       "sample": "response-anthropic-to-responses-tool-stream",
