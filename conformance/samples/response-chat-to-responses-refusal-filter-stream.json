@@ -1,0 +1,73 @@
+{
+  "id": "response-chat-to-responses-refusal-filter-stream",
+  "class": "response-stream",
+  "side": "response",
+  "phase": 2,
+  "inbound": "openai_responses",
+  "outbound": "chat",
+  "model": "conformance-fixture-model",
+  "stream": true,
+  "source": {
+    "kind": "synthetic",
+    "note": "手工构造的 OpenAI Chat SSE 帧，用于核对 Responses refusal delta 与 content_filter 终态并存；不来源于真实请求或上游回包。"
+  },
+  "request": {
+    "model": "conformance-fixture-model",
+    "input": "Inspect the synthetic refusal terminal path.",
+    "stream": true
+  },
+  "upstream_stream": [
+    {
+      "data": {
+        "id": "chatcmpl-fixture-responses-refusal-filter-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139240,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "role": "assistant"
+            },
+            "finish_reason": null
+          }
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-responses-refusal-filter-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139240,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "refusal": "I cannot help with that request."
+            },
+            "finish_reason": null
+          }
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-responses-refusal-filter-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139240,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {},
+            "finish_reason": "content_filter"
+          }
+        ]
+      }
+    },
+    {
+      "data": "[DONE]"
+    }
+  ]
+}
