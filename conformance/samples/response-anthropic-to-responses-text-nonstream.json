@@ -1,0 +1,37 @@
+{
+  "id": "response-anthropic-to-responses-text-nonstream",
+  "class": "response-baseline",
+  "side": "response",
+  "phase": 2,
+  "inbound": "openai_responses",
+  "outbound": "anthropic",
+  "model": "conformance-fixture-model",
+  "stream": false,
+  "source": {
+    "kind": "synthetic",
+    "note": "手工构造的 Anthropic Messages 普通文本响应，用于核对 OpenAI Responses 客户端的 assistant message、end_turn 终态与 usage，不来源于真实上游回包。"
+  },
+  "request": {
+    "model": "conformance-fixture-model",
+    "input": "fixture input",
+    "stream": false
+  },
+  "upstream_response": {
+    "id": "msg_fixture_anthropic_responses_text_nonstream",
+    "type": "message",
+    "role": "assistant",
+    "model": "conformance-fixture-model",
+    "content": [
+      {
+        "type": "text",
+        "text": "fixture response"
+      }
+    ],
+    "stop_reason": "end_turn",
+    "stop_sequence": null,
+    "usage": {
+      "input_tokens": 12,
+      "output_tokens": 7
+    }
+  }
+}
