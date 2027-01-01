@@ -52,6 +52,7 @@ func TestNativeTerminalEndsWithoutSocketEOF(t *testing.T) {
 				attempt.group = &appmodel.Group{ReasoningBufferStrategy: "immediate"}
 				reader, writer := io.Pipe()
 				defer writer.Close()
+				body := &closeObservedReadCloser{ReadCloser: reader}
 				go func() {
 					for _, frame := range strings.Split(tc.frames, "\n") {
 						_, _ = io.WriteString(writer, "data: "+frame+"\n\n")
@@ -59,7 +60,7 @@ func TestNativeTerminalEndsWithoutSocketEOF(t *testing.T) {
 				}()
 				done := make(chan error, 1)
 				go func() {
-					done <- attempt.handleStreamResponse(context.Background(), &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: reader})
+					done <- attempt.handleStreamResponse(context.Background(), &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: body})
 				}()
 				select {
 				case err := <-done:
@@ -80,6 +81,9 @@ func TestNativeTerminalEndsWithoutSocketEOF(t *testing.T) {
 					}
 				case <-time.After(2 * time.Second):
 					t.Fatal("native terminal waited for EOF")
+				}
+				if !body.closed.Load() {
+					t.Fatal("native terminal returned without closing the upstream body")
 				}
 				if (tc.failure == "" || tc.failure == "token_limit") && strings.Count(recorder.Body.String(), "data: [DONE]") != 1 {
 					t.Fatalf("Chat conversion missing/duplicate DONE: %s", recorder.Body.String())
