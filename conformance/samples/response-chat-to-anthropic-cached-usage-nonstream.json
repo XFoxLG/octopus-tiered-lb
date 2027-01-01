@@ -1,0 +1,49 @@
+{
+  "id": "response-chat-to-anthropic-cached-usage-nonstream",
+  "class": "response-usage",
+  "side": "response",
+  "phase": 2,
+  "inbound": "anthropic",
+  "outbound": "chat",
+  "model": "conformance-fixture-model",
+  "stream": false,
+  "source": {
+    "kind": "synthetic",
+    "note": "手工构造的 OpenAI Chat 非流式回包，prompt_tokens_details.cached_tokens 为 7，用于核对 Anthropic cache_read_input_tokens 与 input_tokens 拆分，不来源于真实上游回包。"
+  },
+  "request": {
+    "model": "conformance-fixture-model",
+    "max_tokens": 128,
+    "stream": false,
+    "messages": [
+      {
+        "role": "user",
+        "content": "Inspect the cached usage fixture."
+      }
+    ]
+  },
+  "upstream_response": {
+    "id": "chatcmpl-fixture-cached-usage-nonstream",
+    "object": "chat.completion",
+    "created": 1767139210,
+    "model": "conformance-fixture-model",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "Cached usage fixture."
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 18,
+      "completion_tokens": 11,
+      "total_tokens": 29,
+      "prompt_tokens_details": {
+        "cached_tokens": 7
+      }
+    }
+  }
+}
