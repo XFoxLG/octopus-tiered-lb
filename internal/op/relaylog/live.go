@@ -116,7 +116,10 @@ func (store *liveRequestStore) update(traceID string, update func(*LiveRequest))
 }
 
 func SubscribeLiveRequests() (chan LiveRequest, []LiveRequest, func()) {
-	store := liveRequests
+	return liveRequests.subscribe()
+}
+
+func (store *liveRequestStore) subscribe() (chan LiveRequest, []LiveRequest, func()) {
 	store.mutex.Lock()
 	subscriber := make(chan LiveRequest, 64)
 	store.subscribers[subscriber] = struct{}{}

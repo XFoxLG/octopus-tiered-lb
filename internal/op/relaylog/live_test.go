@@ -41,6 +41,48 @@ func TestLiveRequestsLifecycleAndBounds(t *testing.T) {
 	}
 }
 
+func TestLiveRequestsResubscribeSnapshotRecoversLatestTerminal(t *testing.T) {
+	store := newLiveRequestStore()
+	store.update("terminal-trace", func(entry *LiveRequest) { entry.State = "streaming" })
+
+	stalledSubscriber, _, unsubscribe := store.subscribe()
+	defer unsubscribe()
+	for index := 0; index < cap(stalledSubscriber); index++ {
+		traceID := fmt.Sprintf("queued-trace-%d", index)
+		store.update(traceID, func(entry *LiveRequest) { entry.State = "waiting" })
+	}
+	if len(stalledSubscriber) != cap(stalledSubscriber) {
+		t.Fatalf("subscriber queue has %d events, want full capacity %d", len(stalledSubscriber), cap(stalledSubscriber))
+	}
+
+	store.update("terminal-trace", func(entry *LiveRequest) {
+		entry.State = "completed"
+		entry.HTTPStatus = 200
+	})
+	if len(store.subscribers) != 0 {
+		t.Fatal("slow subscriber remained registered after queue overflow")
+	}
+	for range stalledSubscriber {
+	}
+
+	resubscribed, snapshot, unsubscribeResubscribed := store.subscribe()
+	defer unsubscribeResubscribed()
+	for _, entry := range snapshot {
+		if entry.TraceID == "terminal-trace" {
+			if entry.State != "completed" || entry.HTTPStatus != 200 || entry.Sequence != 2 {
+				t.Fatalf("resubscription snapshot missed latest terminal state or sequence: %+v", entry)
+			}
+			store.update("terminal-trace", func(current *LiveRequest) { current.PersistenceState = "ready" })
+			update := <-resubscribed
+			if update.State != "completed" || update.PersistenceState != "ready" || update.Sequence != entry.Sequence+1 {
+				t.Fatalf("resubscribed stream did not continue from snapshot sequence: %+v", update)
+			}
+			return
+		}
+	}
+	t.Fatal("resubscription snapshot omitted the terminal trace")
+}
+
 func TestLiveTerminalStateRejectsLateAttempt(t *testing.T) {
 	store := newLiveRequestStore()
 	store.update("trace", func(entry *LiveRequest) { entry.State = "completed" })
