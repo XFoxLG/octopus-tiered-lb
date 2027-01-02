@@ -46,6 +46,39 @@ func TestConvertResponsesToAnthropicDropsUnpairedToolItems(t *testing.T) {
 	}
 }
 
+func TestConvertResponsesToAnthropicKeepsOnlyAnsweredCallFromParallelTurn(t *testing.T) {
+	callA := responsesToolCall("call_a", "SF")
+	callB := responsesToolCall("call_b", "NY")
+	messages := []model.Message{
+		responsesUserMessage("Check both cities."),
+		{Role: "assistant", ToolCalls: []model.ToolCall{callA, callB}},
+		responsesToolResult("call_a", "sunny"),
+	}
+	request := convertToAnthropicRequest(responsesRequest(messages))
+
+	assertToolIDs(t, request.Messages, "tool_use", []string{"call_a"})
+	assertToolIDs(t, request.Messages, "tool_result", []string{"call_a"})
+	if len(messages[1].ToolCalls) != 2 {
+		t.Fatalf("input parallel tool calls were modified: %+v", messages[1].ToolCalls)
+	}
+
+	toolUseMessage := -1
+	for index, message := range request.Messages {
+		if len(anthropicToolIDs([]anthropicModel.MessageParam{message}, "tool_use")) > 0 {
+			toolUseMessage = index
+			break
+		}
+	}
+	if toolUseMessage < 0 || toolUseMessage+1 >= len(request.Messages) {
+		t.Fatalf("paired tool_use message is missing or unterminated: %+v", request.Messages)
+	}
+	followingMessage := request.Messages[toolUseMessage+1]
+	if followingMessage.Role != "user" ||
+		!reflect.DeepEqual(anthropicToolIDs([]anthropicModel.MessageParam{followingMessage}, "tool_result"), []string{"call_a"}) {
+		t.Fatalf("remaining tool_use is not immediately followed by its matching result: %+v", request.Messages)
+	}
+}
+
 func TestConvertResponsesToAnthropicPairsParallelCallsAcrossInterleavedMessages(t *testing.T) {
 	messages := []model.Message{
 		responsesUserMessage("Check both cities."),
