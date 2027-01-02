@@ -79,6 +79,58 @@ func TestConvertResponsesToAnthropicKeepsOnlyAnsweredCallFromParallelTurn(t *tes
 	}
 }
 
+func TestConvertResponsesToAnthropicKeepsTextAndAnsweredParallelCall(t *testing.T) {
+	const assistantText = "I will check both cities."
+	messages := []model.Message{
+		responsesUserMessage("Check both cities."),
+		{Role: "assistant", Content: model.MessageContent{Content: strPtr(assistantText)}},
+		{Role: "assistant", ToolCalls: []model.ToolCall{responsesToolCall("call_a", "SF")}},
+		{Role: "assistant", ToolCalls: []model.ToolCall{responsesToolCall("call_b", "NY")}},
+		responsesToolResult("call_a", "sunny"),
+	}
+	request := convertToAnthropicRequest(responsesRequest(messages))
+
+	assertToolIDs(t, request.Messages, "tool_use", []string{"call_a"})
+	assertToolIDs(t, request.Messages, "tool_result", []string{"call_a"})
+	if len(messages[2].ToolCalls) != 1 || messages[2].ToolCalls[0].ID != "call_a" ||
+		len(messages[3].ToolCalls) != 1 || messages[3].ToolCalls[0].ID != "call_b" {
+		t.Fatalf("input parallel tool calls were modified: %+v", messages[2:4])
+	}
+
+	toolUseMessage := -1
+	for index, message := range request.Messages {
+		if len(anthropicToolIDs([]anthropicModel.MessageParam{message}, "tool_use")) > 0 {
+			toolUseMessage = index
+			break
+		}
+	}
+	if toolUseMessage < 0 || toolUseMessage+1 >= len(request.Messages) {
+		t.Fatalf("paired tool_use message is missing or unterminated: %+v", request.Messages)
+	}
+
+	assistantMessage := request.Messages[toolUseMessage]
+	blocks := assistantMessage.Content.MultipleContent
+	if assistantMessage.Role != "assistant" || len(blocks) != 2 ||
+		blocks[0].Type != "text" || blocks[0].Text == nil || *blocks[0].Text != assistantText {
+		t.Fatalf("assistant text was not preserved before the paired tool call: %+v", assistantMessage)
+	}
+	toolCall := blocks[1]
+	if toolCall.Type != "tool_use" || toolCall.ID != "call_a" || toolCall.Name == nil || *toolCall.Name != "get_weather" ||
+		string(toolCall.Input) != "{\"city\":\"SF\"}" {
+		t.Fatalf("paired tool call details were not preserved: %+v", toolCall)
+	}
+
+	resultMessage := request.Messages[toolUseMessage+1]
+	if resultMessage.Role != "user" || len(resultMessage.Content.MultipleContent) != 1 {
+		t.Fatalf("paired tool result did not immediately follow its call: %+v", request.Messages)
+	}
+	result := resultMessage.Content.MultipleContent[0]
+	if result.Type != "tool_result" || result.ToolUseID == nil || *result.ToolUseID != "call_a" ||
+		result.Content == nil || result.Content.Content == nil || *result.Content.Content != "sunny" {
+		t.Fatalf("paired tool result details were not preserved: %+v", result)
+	}
+}
+
 func TestConvertResponsesToAnthropicPairsParallelCallsAcrossInterleavedMessages(t *testing.T) {
 	messages := []model.Message{
 		responsesUserMessage("Check both cities."),
