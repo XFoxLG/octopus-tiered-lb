@@ -25,6 +25,7 @@ func TestHandlerEndpointCooldownAllowsFallbackAndAdapterChange(t *testing.T) {
 		pool   bool
 	}{
 		{"key", 401, `{"error":{"code":"invalid_api_key","message":"fixture rejected"}}`, false},
+		{"forbidden_key", 403, `{"error":{"code":"invalid_api_key","message":"fixture rejected"}}`, false},
 		{"rate_limit", 429, `{"error":{"message":"fixture rate limited"}}`, false},
 		{"model_cooldown", 429, `{"error":{"code":"model_cooldown","reset_seconds":60,"message":"fixture cooling"}}`, false},
 		{"pool", 429, `{"error":{"code":"all_accounts_limited","message":"fixture exhausted"}}`, true},

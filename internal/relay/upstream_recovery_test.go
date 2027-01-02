@@ -26,7 +26,8 @@ func TestStructuredUpstreamRecovery(t *testing.T) {
 		{"account pool without structured recovery time", `{"error":{"code":"all_accounts_limited","type":"rate_limit_error","message":"All accounts limited. Wait 5887s."}}`, "account_pool_exhausted", 503, ScopeNextChannel, 0},
 		{"protocol route unavailable", `{"error":{"type":"no_route","message":"model only supports chat"}}`, "protocol_no_route", 503, ScopeNextChannel, 0},
 		{"regional restriction", `{"error":{"code":"unsupported_country_region_territory"}}`, "region_restricted", 403, ScopeNextChannel, 0},
-		{"credential invalid", `{"error":{"code":"invalid_api_key"}}`, "credential_invalid", 401, ScopeSameChannel, 0},
+		{"credential invalid (401)", `{"error":{"code":"invalid_api_key"}}`, "credential_invalid", 401, ScopeSameChannel, 0},
+		{"credential invalid (403)", `{"error":{"code":"invalid_api_key"}}`, "credential_invalid", 403, ScopeSameChannel, 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			err := readUpstreamHTTPError(&http.Response{StatusCode: tt.status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(tt.body))}, 1024)
