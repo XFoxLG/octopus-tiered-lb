@@ -201,6 +201,9 @@ func TestResponseOutboundTransformStreamPreservesFailure(t *testing.T) {
 	if internalResponse == nil || internalResponse.Termination.Cause != model.TerminationCauseError {
 		t.Fatalf("response = %#v, want error termination", internalResponse)
 	}
+	if !internalResponse.Termination.UpstreamStreamError || internalResponse.Termination.ProviderReason != "response.failed" || internalResponse.Termination.ProviderCode != "server_error" {
+		t.Fatalf("failure metadata = %#v, want upstream reason and code", internalResponse.Termination)
+	}
 	if internalResponse.Termination.Detail != "upstream failed" {
 		t.Fatalf("failure detail = %q, want upstream failed", internalResponse.Termination.Detail)
 	}

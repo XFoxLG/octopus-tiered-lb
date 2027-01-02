@@ -1092,6 +1092,7 @@ func terminationForResponsesStreamEvent(streamEvent *ResponsesStreamEvent) model
 		)
 		isFailureEvent := streamEvent.Type == "response.failed" || streamEvent.Type == "error"
 		if isFailureEvent {
+			termination.UpstreamStreamError = true
 			termination.Cause = model.TerminationCauseError
 			termination.ProviderReason = streamEvent.Type
 			if streamEvent.Response.Error != nil {
@@ -1133,11 +1134,12 @@ func terminationForResponsesStreamEvent(streamEvent *ResponsesStreamEvent) model
 			providerCode = streamEvent.Response.Error.Code
 		}
 		return model.TerminationMetadata{
-			Cause:          model.TerminationCauseError,
-			ProviderReason: streamEvent.Type,
-			ProviderCode:   providerCode,
-			NoRetry:        isResponsesContentPolicyError(providerCode),
-			Detail:         streamEvent.Message,
+			Cause:               model.TerminationCauseError,
+			ProviderReason:      streamEvent.Type,
+			ProviderCode:        providerCode,
+			NoRetry:             isResponsesContentPolicyError(providerCode),
+			Detail:              streamEvent.Message,
+			UpstreamStreamError: true,
 		}
 	default:
 		return model.TerminationMetadata{
