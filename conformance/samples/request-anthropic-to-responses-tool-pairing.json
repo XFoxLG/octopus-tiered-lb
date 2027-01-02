@@ -1,0 +1,33 @@
+{
+  "id": "request-anthropic-to-responses-tool-pairing",
+  "class": "request-tool-pairing",
+  "side": "request",
+  "inbound": "anthropic",
+  "outbound": "responses",
+  "model": "conformance-fixture-model",
+  "stream": false,
+  "source": {
+    "kind": "synthetic",
+    "note": "Synthetic Anthropic Messages history with two parallel tool_use blocks and matching tool_result blocks. Verifies each Responses function_call and function_call_output keeps its own ID, name, arguments, call_id, and result text."
+  },
+  "request": {
+    "model": "conformance-fixture-model",
+    "max_tokens": 128,
+    "thinking": {"type": "disabled"},
+    "messages": [
+      {"role": "user", "content": "Check the service status and format the region."},
+      {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "toolu_fixture_lookup_status", "name": "lookup_status", "input": {"service": "gateway"}},
+        {"type": "tool_use", "id": "toolu_fixture_format_region", "name": "format_region", "input": {"region": "north", "style": "compact"}}
+      ]},
+      {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "toolu_fixture_lookup_status", "content": "ready"},
+        {"type": "tool_result", "tool_use_id": "toolu_fixture_format_region", "content": "N"}
+      ]}
+    ],
+    "tools": [
+      {"name": "lookup_status", "description": "Look up one service status.", "input_schema": {"type": "object", "properties": {"service": {"type": "string"}}, "required": ["service"]}},
+      {"name": "format_region", "description": "Format one region label.", "input_schema": {"type": "object", "properties": {"region": {"type": "string"}, "style": {"type": "string"}}, "required": ["region", "style"]}}
+    ]
+  }
+}
