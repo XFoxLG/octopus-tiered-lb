@@ -84,7 +84,7 @@ func TestHandlerAllConfiguredModelTargetsRejectedReturnsSpecific503(t *testing.T
 	}
 }
 
-func TestHandlerMixedModelTargetFailuresKeepGenericUnavailableResponse(t *testing.T) {
+func TestHandlerMixedModelAndTransientFailuresReportRecoveryDeadline(t *testing.T) {
 	if runIndependentRequestTestInSubprocess(t) {
 		return
 	}
@@ -109,14 +109,13 @@ func TestHandlerMixedModelTargetFailuresKeepGenericUnavailableResponse(t *testin
 
 	recorder := serveIndependentFixtureRequest(`{"model":"creative-fixture","messages":[{"role":"user","content":"fixture"}]}`)
 
-	if recorder.Code != http.StatusBadGateway {
-		t.Fatalf("status = %d, want generic 502 for mixed failures: %s", recorder.Code, recorder.Body.String())
+	if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") == "" ||
+		!strings.Contains(recorder.Body.String(), `"code":"upstream_recovery_pending"`) ||
+		strings.Contains(recorder.Body.String(), "upstream_model_unavailable") {
+		t.Fatalf("status=%d retry-after=%q body=%s", recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String())
 	}
 	if upstreamCalls.Load() != 2 {
 		t.Fatalf("upstream attempts = %d, want both configured model mappings tried", upstreamCalls.Load())
-	}
-	if strings.Contains(recorder.Body.String(), "upstream_model_unavailable") {
-		t.Fatalf("mixed upstream failures were incorrectly reported as model-only failure: %s", recorder.Body.String())
 	}
 }
 
