@@ -516,7 +516,7 @@ func TestResponsesFailureAfterOutputEndsWithoutSocketEOF(t *testing.T) {
 					t.Fatal("partial output was not committed before the provider failure")
 				}
 				got := recorder.Body.String()
-				if !strings.Contains(got, "partial") || !strings.Contains(got, \"code\":\"server_error\"") || !strings.Contains(got, "fixture failure") {
+				if !strings.Contains(got, "partial") || !strings.Contains(got, `"code":"server_error"`) || !strings.Contains(got, "fixture failure") {
 					t.Fatalf("partial output or provider error detail missing: %s", got)
 				}
 				if strings.Contains(got, "[DONE]") {
