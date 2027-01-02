@@ -7,10 +7,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	dbmodel "github.com/lingyuins/octopus/internal/model"
 	"github.com/lingyuins/octopus/internal/op/group"
 	"github.com/lingyuins/octopus/internal/op/setting"
+	"github.com/lingyuins/octopus/internal/relay/balancer"
 )
 
 func configureModelCatalogRouteCandidates(t *testing.T, channelID int, candidates []string) {
@@ -82,7 +84,7 @@ func TestHandlerAllConfiguredModelTargetsRejectedReturnsSpecific503(t *testing.T
 	}
 }
 
-func TestHandlerMixedModelTargetFailuresKeepGenericUnavailableResponse(t *testing.T) {
+func TestHandlerMixedModelAndTransientFailuresReportRecoveryDeadline(t *testing.T) {
 	if runIndependentRequestTestInSubprocess(t) {
 		return
 	}
@@ -107,13 +109,46 @@ func TestHandlerMixedModelTargetFailuresKeepGenericUnavailableResponse(t *testin
 
 	recorder := serveIndependentFixtureRequest(`{"model":"creative-fixture","messages":[{"role":"user","content":"fixture"}]}`)
 
-	if recorder.Code != http.StatusBadGateway {
-		t.Fatalf("status = %d, want generic 502 for mixed failures: %s", recorder.Code, recorder.Body.String())
+	if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") == "" ||
+		!strings.Contains(recorder.Body.String(), `"code":"upstream_recovery_pending"`) ||
+		strings.Contains(recorder.Body.String(), "upstream_model_unavailable") {
+		t.Fatalf("status=%d retry-after=%q body=%s", recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String())
 	}
 	if upstreamCalls.Load() != 2 {
 		t.Fatalf("upstream attempts = %d, want both configured model mappings tried", upstreamCalls.Load())
 	}
-	if strings.Contains(recorder.Body.String(), "upstream_model_unavailable") {
-		t.Fatalf("mixed upstream failures were incorrectly reported as model-only failure: %s", recorder.Body.String())
+}
+
+func TestHandlerModelUnavailableDoesNotMaskCoolingTargetRecovery(t *testing.T) {
+	if runIndependentRequestTestInSubprocess(t) {
+		return
+	}
+	var upstreamCalls atomic.Int32
+	fixtureID := prepareIndependentRequestFixture(t, func(request *http.Request) (*http.Response, error) {
+		var body struct {
+			Model string `json:"model"`
+		}
+		if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
+			return nil, err
+		}
+		upstreamCalls.Add(1)
+		if body.Model != "upstream-model-a" {
+			return nil, fmt.Errorf("unexpected upstream model %q reached transport", body.Model)
+		}
+		return newIndependentFixtureResponse(request, http.StatusNotFound, modelCatalogErrorResponse("model_not_found")), nil
+	})
+	configureModelCatalogRouteCandidates(t, fixtureID, []string{"upstream-model-a", "upstream-model-b"})
+	balancer.RecordKeyCooldownWithRetryAfter(fixtureID, fixtureID, "upstream-model-b", http.StatusTooManyRequests, 15*time.Minute)
+	t.Cleanup(func() { balancer.ClearKeyCooldown(fixtureID, fixtureID, "upstream-model-b") })
+
+	recorder := serveIndependentFixtureRequest(`{"model":"creative-fixture","messages":[{"role":"user","content":"fixture"}]}`)
+
+	if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "900" ||
+		!strings.Contains(recorder.Body.String(), `"code":"upstream_recovery_pending"`) ||
+		strings.Contains(recorder.Body.String(), "upstream_model_unavailable") {
+		t.Fatalf("status=%d retry-after=%q body=%s", recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String())
+	}
+	if upstreamCalls.Load() != 1 {
+		t.Fatalf("upstream attempts = %d, want only the non-cooled mapping attempted", upstreamCalls.Load())
 	}
 }

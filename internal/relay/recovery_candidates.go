@@ -33,20 +33,25 @@ func (c recoveryCandidates) observe(channel *model.Channel, modelName string, sc
 
 // Every eligible candidate must have a known cooldown. Disabled, unsupported,
 // missing-key and unknown-time targets cannot fabricate a global recovery ETA.
-func (c recoveryCandidates) earliestRecovery() time.Time {
+func (c recoveryCandidates) earliestRecovery(requestRejectedTargets map[string]bool) time.Time {
 	if len(c) == 0 {
 		return time.Time{}
 	}
 	var earliest time.Time
 	for _, candidate := range c {
 		var keyRemaining time.Duration
-		eligible, allKeysCooling := false, true
+		eligible, recoverable := false, false
+		allKeysCooling := true
 		for _, key := range candidate.channel.Keys {
 			modelListed := model.ModelMatches(key.SupportedModels, candidate.model)
 			if !key.Enabled || key.ChannelKey == "" || (!modelListed && !candidate.channel.AutoSyncKeyModels) {
 				continue
 			}
 			eligible = true
+			if requestRejectedTargets[recoveryTargetKey(candidate.channel.ID, key.ID, candidate.model)] {
+				continue
+			}
+			recoverable = true
 			blocked, remaining := balancer.KeyCooldownRemaining(candidate.channel.ID, key.ID, candidate.model, candidate.scope)
 			if !blocked || remaining <= 0 {
 				allKeysCooling = false
@@ -58,6 +63,9 @@ func (c recoveryCandidates) earliestRecovery() time.Time {
 		}
 		if !eligible {
 			return time.Time{}
+		}
+		if !recoverable {
+			continue
 		}
 		channelBlocked, channelRemaining := balancer.IsChannelRateLimited(candidate.channel.ID, candidate.model, candidate.scope)
 		if channelBlocked && channelRemaining <= 0 {

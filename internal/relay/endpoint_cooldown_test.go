@@ -118,15 +118,15 @@ func TestRecoveryCandidatesTrackEveryConfiguredEndpoint(t *testing.T) {
 			balancer.RemoveChannelKeyCooldowns(id)
 			balancer.RemoveChannelRateLimitEntries(id)
 		})
-		if !candidates.earliestRecovery().IsZero() {
+		if !candidates.earliestRecovery(nil).IsZero() {
 			t.Fatal("healthy secondary incorrectly produced a global recovery time")
 		}
 		balancer.RecordKeyCooldownWithRetryAfter(id, id, "model", 429, 20*time.Minute, "secondary")
-		if got := time.Until(candidates.earliestRecovery()); got != 10*time.Minute {
+		if got := time.Until(candidates.earliestRecovery(nil)); got != 10*time.Minute {
 			t.Fatalf("recovery=%v, want earliest endpoint deadline", got)
 		}
 		balancer.RecordChannelRateLimit(id, id, "model", true, 30*time.Minute, "primary")
-		if got := time.Until(candidates.earliestRecovery()); got != 20*time.Minute {
+		if got := time.Until(candidates.earliestRecovery(nil)); got != 20*time.Minute {
 			t.Fatalf("recovery=%v, want key and channel cooldowns combined per endpoint", got)
 		}
 	})

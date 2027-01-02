@@ -25,7 +25,7 @@ func TestAllCandidatesCoolingReturnsAccurate503(t *testing.T) {
 			balancer.RecordKeyCooldownWithRetryAfter(id, id, "model-a", 429, wait)
 			t.Cleanup(func() { balancer.ClearKeyCooldown(id, id, "model-a") })
 		}
-		until := candidates.earliestRecovery()
+		until := candidates.earliestRecovery(nil)
 		if got := time.Until(until); got != 15*time.Minute {
 			t.Fatalf("recovery=%v", got)
 		}
@@ -46,7 +46,7 @@ func TestAllCandidatesCoolingReturnsAccurate503(t *testing.T) {
 			t.Fatalf("response=%d %v %s", recorder.Code, recorder.Header(), recorder.Body)
 		}
 		balancer.ClearKeyCooldown(91002, 91002, "model-a")
-		if !candidates.earliestRecovery().IsZero() {
+		if !candidates.earliestRecovery(nil).IsZero() {
 			t.Fatal("available candidate incorrectly hidden by global cooldown")
 		}
 	})
@@ -79,8 +79,31 @@ func TestAutoSyncUnknownModelKeyCooldownContributesRecoveryTime(t *testing.T) {
 		balancer.RecordKeyCooldownWithRetryAfter(channelID, keyID, "configured-model", http.StatusTooManyRequests, 15*time.Minute)
 		t.Cleanup(func() { balancer.ClearKeyCooldown(channelID, keyID, "configured-model") })
 
-		if got := time.Until(candidates.earliestRecovery()); got != 15*time.Minute {
+		if got := time.Until(candidates.earliestRecovery(nil)); got != 15*time.Minute {
 			t.Fatalf("recovery=%v, want cooldown for the unknown auto-sync key", got)
+		}
+	})
+}
+
+func TestRecoveryCandidatesIgnoreRequestRejectedTargets(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const channelID, keyID = 91057, 91057
+		channel := &model.Channel{
+			ID:      channelID,
+			Enabled: true,
+			Keys:    []model.ChannelKey{{ID: keyID, Enabled: true, ChannelKey: "synthetic"}},
+		}
+		candidates := make(recoveryCandidates)
+		candidates.observe(channel, "unavailable-model")
+		candidates.observe(channel, "cooling-model")
+		balancer.RecordKeyCooldownWithRetryAfter(channelID, keyID, "cooling-model", http.StatusTooManyRequests, 15*time.Minute)
+		t.Cleanup(func() { balancer.ClearKeyCooldown(channelID, keyID, "cooling-model") })
+
+		rejected := map[string]bool{
+			recoveryTargetKey(channelID, keyID, "unavailable-model"): true,
+		}
+		if got := time.Until(candidates.earliestRecovery(rejected)); got != 15*time.Minute {
+			t.Fatalf("recovery=%v, want remaining cooling target's deadline", got)
 		}
 	})
 }
