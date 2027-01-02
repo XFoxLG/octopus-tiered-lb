@@ -635,6 +635,7 @@ func convertMessages(req *model.InternalLLMRequest) []anthropicModel.MessagePara
 
 	return messages
 }
+// contentToBlocks 将 MessageContent 统一展开为 MessageContentBlock 切片.
 func contentToBlocks(c anthropicModel.MessageContent) []anthropicModel.MessageContentBlock {
 	if len(c.MultipleContent) > 0 {
 		// 返回副本，避免后续 append 污染原 slice
