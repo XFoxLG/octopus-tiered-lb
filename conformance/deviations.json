@@ -366,6 +366,48 @@
       "note": "仅 metadata 与 stream=false 注入。[no-change]"
     },
     {
+      "sample": "scenario-orphan-tool-result",
+      "oracle": "axonhub",
+      "outcome": "diff",
+      "endpoint_diff": true,
+      "diff_paths": [
+        "/messages|length_diff"
+      ],
+      "note": "run 53237436205 exact head b68357b74a9408d6dba4230f94e64c084c7f882d; conformance-report.json SHA-256 52A37F8700C75F279BC8DD8CE525836BE9A2B549A616D1AE7C41E70034DDBB67. Octopus intentionally drops unmatched tool calls/results when converting Responses input to Anthropic Messages, preserving only answered calls and placing their results immediately after the tool_use turn. AxonHub preserves the orphan result as an additional user message."
+    },
+    {
+      "sample": "scenario-orphan-tool-result",
+      "oracle": "cliproxyapi",
+      "outcome": "diff",
+      "diff_paths": [
+        "/messages/2/content|length_diff",
+        "/metadata|only_oracle",
+        "/stream|only_oracle"
+      ],
+      "note": "run 53237436205 exact head b68357b74a9408d6dba4230f94e64c084c7f882d; conformance-report.json SHA-256 52A37F8700C75F279BC8DD8CE525836BE9A2B549A616D1AE7C41E70034DDBB67. Octopus intentionally drops unmatched tool calls/results when converting Responses input to Anthropic Messages, preserving only answered calls and placing their results immediately after the tool_use turn. CLIProxyAPI converts the unmatched result content into plain text in the existing user message and injects metadata and stream=false."
+    },
+    {
+      "sample": "scenario-dangling-tool-call",
+      "oracle": "axonhub",
+      "outcome": "diff",
+      "endpoint_diff": true,
+      "diff_paths": [
+        "/messages|length_diff"
+      ],
+      "note": "run 53237436205 exact head b68357b74a9408d6dba4230f94e64c084c7f882d; conformance-report.json SHA-256 52A37F8700C75F279BC8DD8CE525836BE9A2B549A616D1AE7C41E70034DDBB67. Octopus intentionally drops unmatched tool calls/results when converting Responses input to Anthropic Messages, preserving only answered calls and placing their results immediately after the tool_use turn. AxonHub preserves the unanswered function_call as an additional assistant message."
+    },
+    {
+      "sample": "scenario-dangling-tool-call",
+      "oracle": "cliproxyapi",
+      "outcome": "diff",
+      "diff_paths": [
+        "/messages|length_diff",
+        "/metadata|only_oracle",
+        "/stream|only_oracle"
+      ],
+      "note": "run 53237436205 exact head b68357b74a9408d6dba4230f94e64c084c7f882d; conformance-report.json SHA-256 52A37F8700C75F279BC8DD8CE525836BE9A2B549A616D1AE7C41E70034DDBB67. Octopus intentionally drops unmatched tool calls/results when converting Responses input to Anthropic Messages, preserving only answered calls and placing their results immediately after the tool_use turn. CLIProxyAPI preserves the unanswered function_call and adds an interrupted tool_result, plus metadata and stream=false."
+    },
+    {
       "sample": "scenario-system-developer-role",
       "oracle": "axonhub",
       "outcome": "diff",
