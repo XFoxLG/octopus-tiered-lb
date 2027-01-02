@@ -1,0 +1,109 @@
+{
+  "id": "response-chat-to-anthropic-length-stream",
+  "class": "response-terminal",
+  "side": "response",
+  "phase": 2,
+  "inbound": "anthropic",
+  "outbound": "chat",
+  "model": "conformance-fixture-model",
+  "stream": true,
+  "source": {
+    "kind": "synthetic",
+    "note": "手工构造的 OpenAI Chat SSE 帧，包含部分 assistant 正文、finish_reason=length、独立 usage 尾帧和 [DONE]，用于核对 Anthropic max_tokens 终态与 usage 映射，不来自真实上游回包。"
+  },
+  "request": {
+    "model": "conformance-fixture-model",
+    "max_tokens": 64,
+    "stream": true,
+    "messages": [
+      {
+        "role": "user",
+        "content": "Inspect the token-limit fixture."
+      }
+    ]
+  },
+  "upstream_stream": [
+    {
+      "data": {
+        "id": "chatcmpl-fixture-anthropic-length-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139231,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "role": "assistant"
+            },
+            "finish_reason": null
+          }
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-anthropic-length-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139231,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "content": "The response stopped before its requested "
+            },
+            "finish_reason": null
+          }
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-anthropic-length-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139231,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "content": "conclusion."
+            },
+            "finish_reason": null
+          }
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-anthropic-length-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139231,
+        "model": "conformance-fixture-model",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {},
+            "finish_reason": "length"
+          }
+        ]
+      }
+    },
+    {
+      "data": {
+        "id": "chatcmpl-fixture-anthropic-length-stream",
+        "object": "chat.completion.chunk",
+        "created": 1767139231,
+        "choices": [],
+        "usage": {
+          "prompt_tokens": 12,
+          "completion_tokens": 7,
+          "total_tokens": 19
+        }
+      }
+    },
+    {
+      "data": "[DONE]"
+    }
+  ]
+}

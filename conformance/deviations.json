@@ -1535,6 +1535,34 @@
         "/stop_sequence|only_oracle"
       ],
       "note": "PR #176 calibration run 53182945181, exact head f9c3b0863efb594254dbd99a9657060abfcb7e8c; artifact ZIP SHA-256 7c42aae11e56e1ba8ad3422bfc3f77c4222f351dfbd509d627873ca2b67840cb; conformance-report.json SHA-256 9befc64c21bc6cf05015f41017d8fd173669a0e8b306404abb6c03e2a35dc786. Octopus returns the supplied refusal text with stop_reason=refusal and usage 12/7. CLIProxyAPI returns an empty content array with stop_reason=end_turn and adds stop_sequence=null. This records the exact synthetic wire-shape differences."
+    },
+    {
+      "sample": "response-chat-to-anthropic-length-stream",
+      "oracle": "axonhub",
+      "outcome": "diff",
+      "diff_paths": [
+        "/events/0/data/message/usage/cache_creation|only_oracle",
+        "/events/0/data/message/usage/cache_creation_input_tokens|only_oracle",
+        "/events/0/data/message/usage/cache_read_input_tokens|only_oracle",
+        "/events/0/data/message/usage/input_tokens|value_diff",
+        "/events/5/data/usage/cache_creation|only_oracle",
+        "/events/5/data/usage/cache_creation_input_tokens|only_oracle",
+        "/events/5/data/usage/cache_read_input_tokens|only_oracle"
+      ],
+      "note": "PR #183 initial exact-head run 53258582899; artifact ZIP SHA-256 c2151acc46fd2d4620251901606f2f483781a8d5b3068fb7f183d200828820db; conformance-report.json SHA-256 48be1c374f0ef482dc7f282009bbe186e695492c86337f26118e889d8c334996. Octopus and both oracles preserve the two partial-text deltas, finish with stop_reason=max_tokens, and report matching final usage totals 12/7/19. AxonHub emits three additional zero-valued cache-usage fields at message_start and message_delta, and its initial input_tokens differs from Octopus."
+    },
+    {
+      "sample": "response-chat-to-anthropic-length-stream",
+      "oracle": "cliproxyapi",
+      "outcome": "diff",
+      "diff_paths": [
+        "/events/0/data/message/stop_reason|only_oracle",
+        "/events/0/data/message/stop_sequence|only_oracle",
+        "/events/0/data/message/usage/input_tokens|value_diff",
+        "/events/0/data/message/usage/output_tokens|value_diff",
+        "/events/5/data/delta/stop_sequence|only_oracle"
+      ],
+      "note": "PR #183 initial exact-head run 53258582899; artifact ZIP SHA-256 c2151acc46fd2d4620251901606f2f483781a8d5b3068fb7f183d200828820db; conformance-report.json SHA-256 48be1c374f0ef482dc7f282009bbe186e695492c86337f26118e889d8c334996. Octopus and both oracles preserve the two partial-text deltas, finish with stop_reason=max_tokens, and report matching final usage totals 12/7/19. CLIProxyAPI includes null stop_reason and stop_sequence fields in message_start, a null stop_sequence in message_delta, and different initial usage estimates."
     }
   ]
 }
