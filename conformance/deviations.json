@@ -1563,6 +1563,25 @@
         "/events/5/data/delta/stop_sequence|only_oracle"
       ],
       "note": "PR #183 initial exact-head run 53258582899; artifact ZIP SHA-256 c2151acc46fd2d4620251901606f2f483781a8d5b3068fb7f183d200828820db; conformance-report.json SHA-256 48be1c374f0ef482dc7f282009bbe186e695492c86337f26118e889d8c334996. Octopus and both oracles preserve the two partial-text deltas, finish with stop_reason=max_tokens, and report matching final usage totals 12/7/19. CLIProxyAPI includes null stop_reason and stop_sequence fields in message_start, a null stop_sequence in message_delta, and different initial usage estimates."
+    },
+    {
+      "sample": "request-anthropic-to-responses-tool-pairing",
+      "oracle": "axonhub",
+      "outcome": "diff",
+      "diff_paths": [
+        "/input/0/type|only_oracle",
+        "/input/1/arguments|value_diff",
+        "/input/2/arguments|value_diff",
+        "/instructions|only_oracle",
+        "/reasoning|only_oracle"
+      ],
+      "note": "PR #188 exact head 496e5cca816e642a702bfd4a32863222e8ea490b; conformance-oracle run 53314276487; artifact ZIP SHA-256 d00e39377326c848b47a07783d390564b7acdd88d9e4deaa4408283cb7538518. The observed request preserves both tool IDs, names, paired results and result call_ids. AxonHub additionally emits input[0].type, serializes function arguments with different whitespace, and includes empty instructions and reasoning fields."
+    },
+    {
+      "sample": "request-anthropic-to-responses-tool-pairing",
+      "oracle": "cliproxyapi",
+      "outcome": "unsupported",
+      "note": "PR #188 exact head 496e5cca816e642a702bfd4a32863222e8ea490b; conformance-oracle run 53314276487. CLIProxyAPI v8.0.29 reports no Anthropic Messages-to-OpenAI Responses request converter, matching the already registered baseline direction."
     }
   ]
 }
