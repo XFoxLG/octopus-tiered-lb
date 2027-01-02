@@ -38,7 +38,9 @@ func TestConvertResponsesToAnthropicDropsUnpairedToolItems(t *testing.T) {
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			request := convertToAnthropicRequest(responsesRequest(testCase.messages))
-			assertToolIDs(t, request.Messages, "tool_use", []string{"call_a"})
+			if got := anthropicToolIDs(request.Messages, "tool_use"); !reflect.DeepEqual(got, []string{"call_a"}) {
+				t.Fatalf("tool_use IDs = %v, want [call_a], messages = %+v", got, request.Messages)
+			}
 			assertToolIDs(t, request.Messages, "tool_result", []string{"call_a"})
 		})
 	}
@@ -114,7 +116,7 @@ func responsesToolCall(id, city string) model.ToolCall {
 		Type: "function",
 		Function: model.FunctionCall{
 			Name:      "get_weather",
-			Arguments: "{"city":"" + city + ""}",
+			Arguments: "{\"city\":\"" + city + "\"}",
 		},
 	}
 }
@@ -138,11 +140,11 @@ func anthropicToolIDs(messages []anthropicModel.MessageParam, blockType string) 
 	var ids []string
 	for _, message := range messages {
 		for _, block := range message.Content.MultipleContent {
-			if block.Type == blockType && blockType == "tool_use" {
+			if block.Type == "tool_use" && blockType == "tool_use" {
 				ids = append(ids, block.ID)
 			}
-			if block.Type == blockType && blockType == "tool_result" {
-				ids = append(ids, block.ToolUseID)
+			if block.Type == "tool_result" && blockType == "tool_result" && block.ToolUseID != nil {
+				ids = append(ids, *block.ToolUseID)
 			}
 		}
 	}
