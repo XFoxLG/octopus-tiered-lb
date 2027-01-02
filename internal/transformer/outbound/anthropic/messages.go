@@ -604,15 +604,20 @@ func convertSystemPrompt(req *model.InternalLLMRequest) *anthropicModel.SystemPr
 }
 
 func convertMessages(req *model.InternalLLMRequest) []anthropicModel.MessageParam {
-	messages := make([]anthropicModel.MessageParam, 0, len(req.Messages))
+	inputMessages := req.Messages
+	if req.RawAPIFormat == model.APIFormatOpenAIResponse {
+		inputMessages = normalizeResponsesToolPairing(inputMessages)
+	}
+
+	messages := make([]anthropicModel.MessageParam, 0, len(inputMessages))
 	processedIndexes := make(map[int]bool)
 
-	for _, msg := range req.Messages {
+	for _, msg := range inputMessages {
 		if msg.Role == "system" || msg.Role == "developer" {
 			continue
 		}
 
-		converted := convertSingleMessage(msg, req.Messages, processedIndexes)
+		converted := convertSingleMessage(msg, inputMessages, processedIndexes)
 		for _, convertedMsg := range converted {
 			// Anthropic API 要求消息角色必须交替出现（user/assistant/user/assistant）。
 			// 当 OpenAI 格式的多个连续 tool 消息被各自转换为独立的 user 消息时，
@@ -630,8 +635,6 @@ func convertMessages(req *model.InternalLLMRequest) []anthropicModel.MessagePara
 
 	return messages
 }
-
-// contentToBlocks 将 MessageContent 统一展开为 MessageContentBlock 切片。
 func contentToBlocks(c anthropicModel.MessageContent) []anthropicModel.MessageContentBlock {
 	if len(c.MultipleContent) > 0 {
 		// 返回副本，避免后续 append 污染原 slice
