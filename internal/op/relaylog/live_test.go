@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lingyuins/octopus/internal/model"
 )
@@ -81,6 +82,41 @@ func TestLiveRequestsResubscribeSnapshotRecoversLatestTerminal(t *testing.T) {
 		}
 	}
 	t.Fatal("resubscription snapshot omitted the terminal trace")
+}
+
+func TestLiveTerminalTTLExpiresBeforeSubscribeSnapshot(t *testing.T) {
+	store := newLiveRequestStore()
+	now := time.Now().UnixMilli()
+	oldTimestamp := now - int64(11*time.Minute/time.Millisecond)
+	recentTimestamp := now - int64(time.Minute/time.Millisecond)
+	store.requests["expired-completed"] = LiveRequest{TraceID: "expired-completed", UpdatedAt: oldTimestamp, State: "completed"}
+	store.requests["expired-unavailable"] = LiveRequest{TraceID: "expired-unavailable", UpdatedAt: oldTimestamp, State: "unavailable"}
+	store.requests["recent-completed"] = LiveRequest{TraceID: "recent-completed", UpdatedAt: recentTimestamp, State: "completed"}
+	store.requests["active"] = LiveRequest{TraceID: "active", UpdatedAt: oldTimestamp, State: "streaming"}
+
+	_, snapshot, unsubscribe := store.subscribe()
+	defer unsubscribe()
+
+	snapshotTraces := make(map[string]bool, len(snapshot))
+	for _, entry := range snapshot {
+		snapshotTraces[entry.TraceID] = true
+	}
+	for _, traceID := range []string{"expired-completed", "expired-unavailable"} {
+		if snapshotTraces[traceID] {
+			t.Errorf("expired terminal request %q remained in subscription snapshot", traceID)
+		}
+		if _, exists := store.requests[traceID]; exists {
+			t.Errorf("expired terminal request %q remained in store", traceID)
+		}
+	}
+	for _, traceID := range []string{"recent-completed", "active"} {
+		if !snapshotTraces[traceID] {
+			t.Errorf("request %q was omitted from subscription snapshot", traceID)
+		}
+		if _, exists := store.requests[traceID]; !exists {
+			t.Errorf("request %q was removed from store", traceID)
+		}
+	}
 }
 
 func TestLiveTerminalStateRejectsLateAttempt(t *testing.T) {

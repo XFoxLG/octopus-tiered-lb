@@ -9,7 +9,10 @@ import (
 	"github.com/google/uuid"
 )
 
-const liveRequestLimit = 256
+const (
+	liveRequestLimit = 256
+	liveTerminalTTL  = 10 * time.Minute
+)
 
 type LiveRequest struct {
 	EndpointType     string `json:"endpoint_type"`
@@ -88,11 +91,7 @@ func (store *liveRequestStore) update(traceID string, update func(*LiveRequest))
 	}
 	entry.UpdatedAt = now
 	entry.Sequence = previous.Sequence + 1
-	for key, candidate := range store.requests {
-		if now-candidate.UpdatedAt > int64(10*time.Minute/time.Millisecond) && (candidate.State == "unavailable" || candidate.State == "completed") {
-			delete(store.requests, key)
-		}
-	}
+	store.pruneExpiredTerminals(now)
 	if !exists && len(store.requests) >= liveRequestLimit {
 		oldestKey, oldestAt := "", now+1
 		for key, candidate := range store.requests {
@@ -115,12 +114,22 @@ func (store *liveRequestStore) update(traceID string, update func(*LiveRequest))
 	// cannot recreate an active request or reset its sequence.
 }
 
+func (store *liveRequestStore) pruneExpiredTerminals(now int64) {
+	terminalTTLMilliseconds := int64(liveTerminalTTL / time.Millisecond)
+	for key, candidate := range store.requests {
+		if now-candidate.UpdatedAt > terminalTTLMilliseconds && (candidate.State == "unavailable" || candidate.State == "completed") {
+			delete(store.requests, key)
+		}
+	}
+}
+
 func SubscribeLiveRequests() (chan LiveRequest, []LiveRequest, func()) {
 	return liveRequests.subscribe()
 }
 
 func (store *liveRequestStore) subscribe() (chan LiveRequest, []LiveRequest, func()) {
 	store.mutex.Lock()
+	store.pruneExpiredTerminals(time.Now().UnixMilli())
 	subscriber := make(chan LiveRequest, 64)
 	store.subscribers[subscriber] = struct{}{}
 	snapshot := make([]LiveRequest, 0, len(store.requests))
