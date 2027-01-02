@@ -596,7 +596,7 @@ func MediaHandler(endpointType MediaEndpointType, c *gin.Context) {
 		allAttempts = append(allAttempts, routeIter.Attempts()...)
 		budget.markRoundEnd(routeIter)
 		completedCandidateScan = true
-		if until := coolingCandidates.earliestRecovery(); !until.IsZero() {
+		if until := coolingCandidates.earliestRecovery(requestRejectedTargets); !until.IsZero() {
 			lastErr = &candidatesCoolingError{until}
 			break
 		}
@@ -605,11 +605,11 @@ func MediaHandler(endpointType MediaEndpointType, c *gin.Context) {
 	if lastErr == nil {
 		lastErr = errors.New("no available channel for this endpoint")
 	}
-	if until := coolingCandidates.earliestRecovery(); !until.IsZero() && operationCtx.Err() == nil {
+	if until := coolingCandidates.earliestRecovery(requestRejectedTargets); !until.IsZero() && operationCtx.Err() == nil {
 		lastErr = &candidatesCoolingError{until}
 	}
 	if streamTaskTransportUnsupported && !streamingCandidateAvailable && !forwardedAny &&
-		coolingCandidates.earliestRecovery().IsZero() && operationCtx.Err() == nil {
+		coolingCandidates.earliestRecovery(requestRejectedTargets).IsZero() && operationCtx.Err() == nil {
 		taskErr := &mediaTaskNoRetryError{
 			Code:       "image_task_stream_unsupported",
 			StatusCode: http.StatusBadRequest,
@@ -625,7 +625,7 @@ func MediaHandler(endpointType MediaEndpointType, c *gin.Context) {
 	}
 	recordMediaRelayLog(apiKeyID, requestModel, logEndpointType, bodyBytes, lastChannelID, lastChannelName, lastResolvedModel, time.Since(startTime), allAttempts, lastErr, clientIP, mediaReportedIP, userAgent, requestTrace, mediaRerankUsageFromContext(c))
 	// 对外返回通用文案，上游错误细节仅入日志（同 chat 路径）。
-	if until := coolingCandidates.earliestRecovery(); !until.IsZero() && operationCtx.Err() == nil {
+	if until := coolingCandidates.earliestRecovery(requestRejectedTargets); !until.IsZero() && operationCtx.Err() == nil {
 		writeCandidatesCooling(c, &candidatesCoolingError{until})
 	} else if lastFailureChannel != nil && lastUpstreamErr != nil &&
 		upstreamHTTPErrorFromError(lastErr) == lastUpstreamErr &&
@@ -641,11 +641,11 @@ mediaExhausted:
 	if !budget.roundCompleted() && routeIter != nil {
 		allAttempts = append(allAttempts, routeIter.Attempts()...)
 	}
-	if until := coolingCandidates.earliestRecovery(); completedCandidateScan && !until.IsZero() && operationCtx.Err() == nil {
+	if until := coolingCandidates.earliestRecovery(requestRejectedTargets); completedCandidateScan && !until.IsZero() && operationCtx.Err() == nil {
 		lastErr = &candidatesCoolingError{until}
 	}
 	recordMediaRelayLog(apiKeyID, requestModel, logEndpointType, bodyBytes, lastChannelID, lastChannelName, lastResolvedModel, time.Since(startTime), allAttempts, lastErr, clientIP, mediaReportedIP, userAgent, requestTrace, mediaRerankUsageFromContext(c))
-	if until := coolingCandidates.earliestRecovery(); completedCandidateScan && !until.IsZero() && operationCtx.Err() == nil {
+	if until := coolingCandidates.earliestRecovery(requestRejectedTargets); completedCandidateScan && !until.IsZero() && operationCtx.Err() == nil {
 		writeCandidatesCooling(c, &candidatesCoolingError{until})
 	} else if lastFailureChannel != nil && lastUpstreamErr != nil &&
 		upstreamHTTPErrorFromError(lastErr) == lastUpstreamErr &&

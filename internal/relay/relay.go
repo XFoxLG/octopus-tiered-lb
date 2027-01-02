@@ -3554,7 +3554,7 @@ func executeRelay(req *relayRequest, group dbmodel.Group, requestModel string, m
 		attemptNumberBase = routeIter.LastAttemptNumber()
 		budget.markRoundEnd(routeIter)
 		completedCandidateScan = true
-		if until := coolingCandidates.earliestRecovery(); !until.IsZero() {
+		if until := coolingCandidates.earliestRecovery(requestRejectedTargets); !until.IsZero() {
 			lastErr = &candidatesCoolingError{until}
 			goto exhausted
 		}
@@ -3567,7 +3567,7 @@ exhausted:
 	if !budget.roundCompleted() && req.iter != nil {
 		allAttempts = append(allAttempts, req.iter.Attempts()...)
 	}
-	if until := coolingCandidates.earliestRecovery(); completedCandidateScan && !until.IsZero() && req.operationCtx.Err() == nil && !errors.Is(lastErr, errFirstVisibleOutputTimeout) {
+	if until := coolingCandidates.earliestRecovery(requestRejectedTargets); completedCandidateScan && !until.IsZero() && req.operationCtx.Err() == nil && !errors.Is(lastErr, errFirstVisibleOutputTimeout) {
 		lastErr = &candidatesCoolingError{until}
 	}
 	req.metrics.Save(false, lastErr, allAttempts)
