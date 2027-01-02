@@ -617,6 +617,47 @@ func TestNativeProtocolsWithoutTerminalRemainMissingTerminal(t *testing.T) {
 	}
 }
 
+func TestAnthropicToolStreamMissingTerminalDoesNotExposePartialToolCalls(t *testing.T) {
+	attempt, recorder := newStreamTestAttempt(t, context.Background())
+	attempt.adapterType = outbound.OutboundTypeOpenAIChat
+	attempt.outAdapter = outbound.Get(attempt.adapterType)
+	attempt.inAdapter = inbound.Get(inbound.InboundTypeAnthropic)
+	attempt.internalRequest.RawAPIFormat = tm.APIFormatAnthropicMessage
+	attempt.group = &appmodel.Group{ReasoningBufferStrategy: "immediate"}
+
+	wire := strings.Join([]string{
+		`data: {"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"I am checking these values."},"finish_reason":null}]}`,
+		`data: {"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_partial_first","type":"function","function":{"name":"first_tool","arguments":"{\"key\":\"status\""}}]},"finish_reason":null}]}`,
+		`data: {"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"call_partial_second","type":"function","function":{"name":"second_tool","arguments":"{\"region\":\"north\""}}]},"finish_reason":null}]}`,
+	}, "\n\n") + "\n\n"
+	body := &closeObservedReadCloser{ReadCloser: io.NopCloser(strings.NewReader(wire))}
+
+	err := attempt.handleStreamResponse(context.Background(), &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       body,
+	})
+	if !errors.Is(err, errMissingStreamTerminal) {
+		t.Fatalf("missing-terminal outcome = %v, body=%s", err, recorder.Body.String())
+	}
+	if !body.closed.Load() {
+		t.Fatal("missing-terminal outcome did not close the upstream body")
+	}
+
+	responseBody := recorder.Body.String()
+	if !strings.Contains(responseBody, `"text":"I am checking these values."`) {
+		t.Fatalf("response body lost completed text before the interruption: %s", responseBody)
+	}
+	if !strings.Contains(responseBody, "event:error") || !strings.Contains(responseBody, `"type":"api_error"`) {
+		t.Fatalf("response body lacks an Anthropic streaming error event: %s", responseBody)
+	}
+	if strings.Contains(responseBody, `"type":"tool_use"`) ||
+		strings.Contains(responseBody, `"type":"message_stop"`) ||
+		strings.Contains(responseBody, `"stop_reason"`) {
+		t.Fatalf("partial tool input or successful terminal escaped after abnormal EOF: %s", responseBody)
+	}
+}
+
 func TestChatFinishTailBoundedAndMultipleChoices(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		attempt, recorder := newStreamTestAttempt(t, context.Background())
