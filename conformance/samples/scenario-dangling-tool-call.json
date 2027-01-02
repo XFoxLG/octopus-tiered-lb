@@ -1,0 +1,28 @@
+{
+  "id": "scenario-dangling-tool-call",
+  "class": "parallel-tool-pairing",
+  "side": "request",
+  "inbound": "openai_responses",
+  "outbound": "anthropic",
+  "model": "claude-sonnet-4-5",
+  "stream": false,
+  "source": {
+    "kind": "test",
+    "ref": "sub2api/backend/internal/pkg/apicompat/responses_to_anthropic_tool_pairing_test.go",
+    "note": "并行调用中已配对调用保留；未收到 function_call_output 的悬空 function_call 应丢弃。"
+  },
+  "request": {
+    "model": "claude-sonnet-4-5",
+    "max_output_tokens": 256,
+    "input": [
+      {
+        "type": "message",
+        "role": "user",
+        "content": [{"type": "input_text", "text": "Check both cities."}]
+      },
+      {"type": "function_call", "call_id": "call_a", "name": "get_weather", "arguments": "{\"city\":\"SF\"}"},
+      {"type": "function_call_output", "call_id": "call_a", "output": "sunny"},
+      {"type": "function_call", "call_id": "call_dangling", "name": "get_weather", "arguments": "{\"city\":\"NY\"}"}
+    ]
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "id": "scenario-orphan-tool-result",
+  "class": "parallel-tool-pairing",
+  "side": "request",
+  "inbound": "openai_responses",
+  "outbound": "anthropic",
+  "model": "claude-sonnet-4-5",
+  "stream": false,
+  "source": {
+    "kind": "test",
+    "ref": "sub2api/backend/internal/pkg/apicompat/responses_to_anthropic_tool_pairing_test.go",
+    "note": "已配对的 function_call 与 function_call_output 保留，额外孤儿 function_call_output 应丢弃。"
+  },
+  "request": {
+    "model": "claude-sonnet-4-5",
+    "max_output_tokens": 256,
+    "input": [
+      {
+        "type": "message",
+        "role": "user",
+        "content": [{"type": "input_text", "text": "Check both cities."}]
+      },
+      {"type": "function_call", "call_id": "call_a", "name": "get_weather", "arguments": "{\"city\":\"SF\"}"},
+      {"type": "function_call_output", "call_id": "call_a", "output": "sunny"},
+      {"type": "function_call_output", "call_id": "call_orphan", "output": "unmatched result"}
+    ]
+  }
+}
