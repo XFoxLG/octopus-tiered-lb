@@ -32,7 +32,7 @@ docs/conformance/audit/     四源经验审计笔记（new-api / higress / CLIPr
 - 一期矩阵：入站 {openai_chat, openai_responses, anthropic} × 出站 {chat,
   responses, anthropic, gemini}，每格至少一个 baseline 样本；场景样本覆盖
   8 类真实缺陷（工具结果图片、尾随 reasoning、多 assistant 分隔、system/developer
-  角色、多轮 reasoning、文本形式工具调用、thinking signature 线形状、并行工具配对）。
+  角色、多轮 reasoning、文本形式工具调用、thinking signature 线形状，以及并行工具配对的正常、孤儿 `function_call_output` 和悬空 `function_call` 场景）。
 
 样本字段：`id`（= 文件名）、`class`、`side`（request/response）、`inbound`、
 `outbound`、`model`、`stream`、`source`（出处：issue / test / baseline / synthetic）、

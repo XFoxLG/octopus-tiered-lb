@@ -54,10 +54,11 @@
 
 - 样本/出处：`responses_to_anthropic_tool_pairing_test.go`（orphan tool_result 丢弃、dangling call 丢弃、并行一答一缺）、`responses_to_anthropic_parallel_tool_test.go`（三并行工具流式打包）
 - 源行为：入站清洗阶段就修复配对——孤儿 tool_result 删除、悬空 tool_use 删除；流式输出时并行工具参数先缓存、在 done 前成块发出，避免「幽灵 delta」。
-- 当前行为（我们）：`scenario-parallel-tool-pairing` 对拍显示我们的配对行为与 axonhub 逐字段一致（干净）；孤儿/悬空场景未入库。
-- 目标行为：保持现有配对逻辑；补孤儿/悬空两类样本防回归。
-- 优先级：P2（现状良好，补样本为主）。
-- triage：**部分修**——新增两个样本（孤儿 tool_result / 悬空 tool_use），先对拍登记；若出现差异再修。
+- 当前行为（候选）：Responses 入站转 Anthropic 时仅保留有匹配结果的 function_call/tool_result，并让结果紧随 tool_use；同协议及其它客户端格式沿用原有转换。
+- 对拍结果：`scenario-parallel-tool-pairing` 与 AxonHub 内容一致，端点前缀不同；孤儿结果和悬空调用均有两份 oracle 的实测差异，已按 run `53237436205` 的精确报告登记。AxonHub 保留孤儿项；CLIProxyAPI 把孤儿结果转为文本，并为悬空调用补合成中断结果。
+- 目标行为：只向 Anthropic 发送有效配对，保留已配对调用、参数、结果和周边内容；其它协议按各自语义处理。
+- 优先级：P2（缓解可达的上游 400，并补回归）。
+- triage：配对清理和回归用例已加入候选 PR；两项 oracle 差异已按精确 run 校准，最终五项 Actions 等待通过。
 
 ### 6. reasoning item 与无效块清洗 [no-change，观察]
 
