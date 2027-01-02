@@ -29,14 +29,14 @@ func TestAnthropicRequestToResponsesPreservesParallelToolPairs(t *testing.T) {
 
 	var body struct {
 		Input []struct {
-			Type      string          json:"type"
-			Role      string          json:"role"
-			Content   json.RawMessage json:"content"
-			CallID    string          json:"call_id"
-			Name      string          json:"name"
-			Arguments string          json:"arguments"
-			Output    json.RawMessage json:"output"
-		} json:"input"
+			Type      string          `json:"type"`
+			Role      string          `json:"role"`
+			Content   json.RawMessage `json:"content"`
+			CallID    string          `json:"call_id"`
+			Name      string          `json:"name"`
+			Arguments string          `json:"arguments"`
+			Output    json.RawMessage `json:"output"`
+		} `json:"input"`
 	}
 	if err := json.Unmarshal(got.Body, &body); err != nil {
 		t.Fatalf("decode Responses request body: %v", err)
@@ -48,8 +48,8 @@ func TestAnthropicRequestToResponsesPreservesParallelToolPairs(t *testing.T) {
 		t.Fatalf("first Responses input role = %q, want user", body.Input[0].Role)
 	}
 	var userContent []struct {
-		Type string json:"type"
-		Text string json:"text"
+		Type string `json:"type"`
+		Text string `json:"text"`
 	}
 	if err := json.Unmarshal(body.Input[0].Content, &userContent); err != nil {
 		t.Fatalf("decode initial user content: %v", err)
