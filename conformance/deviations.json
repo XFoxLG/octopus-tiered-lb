@@ -999,7 +999,7 @@
         "/output/1/type|value_diff",
         "/usage/input_tokens_details/cache_write_tokens|only_oracle"
       ],
-      "note": "PR #157 calibration from exact head 958b844c6387fd91fb03d34047443950158534eb; run 53057216444; artifact digest sha256:750684bc099f9c54d2c675b54187899b39d6d8077d6ce84195f541b894144cb2. This run observed Octopus preserving Anthropic text/tool block order in the non-stream Responses output. AxonHub still emits function_call before message and adds zero-valued input_tokens_details.cache_write_tokens; CLIProxyAPI preserves the message-before-function_call order, with remaining response metadata, generated-ID, logprobs, tool-schema and usage-detail wire differences. The run failed because the prior registry described the pre-PR #158 ordering, so this calibration is pending a new exact-head Actions run."
+      "note": "PR #157 final head 934fb84105aa6e2699daa2ab7ae58cdfe6c3e23e used master base deca254382c3a1a9c7ed0ecac05f1db11df3e066, which includes PR #158's text/tool ordering fix. The exact-head conformance-oracle run 53059004470 passed. Octopus emits message before function_call to preserve the Anthropic text/tool order; AxonHub emits function_call before message and includes zero-valued input_tokens_details.cache_write_tokens. The registered paths are the final-head differences. Earlier run 53057216444 on head 958b844c6387fd91fb03d34047443950158534eb failed against the pre-fix registry and is superseded."
     },
     {
       "sample": "response-anthropic-to-responses-tool-nonstream",
@@ -1017,7 +1017,7 @@
         "/tools|only_oracle",
         "/usage/output_tokens_details/reasoning_tokens|only_ours"
       ],
-      "note": "PR #157 calibration from exact head 958b844c6387fd91fb03d34047443950158534eb; run 53057216444; artifact digest sha256:750684bc099f9c54d2c675b54187899b39d6d8077d6ce84195f541b894144cb2. This run observed Octopus preserving Anthropic text/tool block order in the non-stream Responses output. AxonHub still emits function_call before message and adds zero-valued input_tokens_details.cache_write_tokens; CLIProxyAPI preserves the message-before-function_call order, with remaining response metadata, generated-ID, logprobs, tool-schema and usage-detail wire differences. The run failed because the prior registry described the pre-PR #158 ordering, so this calibration is pending a new exact-head Actions run."
+      "note": "PR #157 final head 934fb84105aa6e2699daa2ab7ae58cdfe6c3e23e used master base deca254382c3a1a9c7ed0ecac05f1db11df3e066, which includes PR #158's text/tool ordering fix. The exact-head conformance-oracle run 53059004470 passed. Octopus and CLIProxyAPI both emit message before function_call and preserve the Anthropic text/tool order. The registered paths are the final-head differences in response metadata, generated IDs, logprobs, tool schema and usage details. Earlier run 53057216444 on head 958b844c6387fd91fb03d34047443950158534eb failed against the pre-fix registry and is superseded."
     },
     {
       "sample": "response-anthropic-to-responses-tool-stream",
